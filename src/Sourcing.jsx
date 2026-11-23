@@ -1,0 +1,1146 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// Sourcing — vendor-tour catalogues, price structures, shortlist & funds.
+//
+//  1. Catalogue   every product with photo, pack size, quoted prices and the
+//                 full price walk (discounts → GST → freight → landing cost →
+//                 % of MRP → selling price at our margin).
+//  2. Vendors     contact + default price terms per vendor (products inherit
+//                 them; any term can be overridden on a single product).
+//  3. Shortlist   products of interest, order qty in packs, finalise, and the
+//                 fund requirement (per vendor and overall, vs a budget).
+//  4. Notes       what was discussed with each vendor during the visit.
+//
+// All maths lives in sourcingCalc.js. Data lives in state.sourcing* (store.js).
+// Saves here are silent (see store.js) so open forms are never remounted;
+// this module re-renders itself through `bump`.
+// ─────────────────────────────────────────────────────────────────────────────
+import { useState, useRef, useEffect } from 'react';
+import * as XLSX from 'xlsx';
+import { C, fmt, fmtD, today } from './constants.js';
+import { DB } from './db.js';
+import { supabase } from './supabaseClient.js';
+import { state, save } from './store.js';
+import { Btn, IconBtn, Inp, Sel, Modal, Grid2, SectionHead, StatCard, Chip, Badge, CardTable, useToast, useIsMobile, usePersistedTab } from './App.jsx';
+import { DEFAULT_SETTINGS, TERM_KEYS, has, num, resolveTerms, computePrice, sellAtMargin, computePlan } from './sourcingCalc.js';
+
+// ── small helpers ────────────────────────────────────────────────────────────
+const nid = p => p + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 6).toUpperCase();
+const getSettings = () => ({ ...DEFAULT_SETTINGS, ...(state.sourcingSettings || {}) });
+const vendorById = id => state.sourcingVendors.find(v => v.id === id);
+const rs = n => n == null || isNaN(n) ? '—' : '₹' + Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const rs0 = n => n == null || isNaN(n) ? '—' : fmt(Math.round(n));
+const pc = (n, d = 1) => n == null || isNaN(n) ? '—' : Number(n).toFixed(d) + '%';
+const buildRows = () => { const S = getSettings(); return state.sourcingProducts.map(p => { const v = vendorById(p.vendorId); return { p, v, calc: computePrice(p, v, S) }; }); };
+const isShort = p => p.status === 'shortlist' || p.status === 'final';
+
+const NOTE_TAGS = ['Pricing', 'Terms', 'Credit / payment', 'Freight / delivery', 'Sample', 'Exclusivity / territory', 'Scheme / offer', 'Quality', 'Follow-up', 'Other'];
+const TAG_COLOR = { 'Pricing': 'blue', 'Terms': 'purple', 'Credit / payment': 'amber', 'Freight / delivery': 'gray', 'Sample': 'green', 'Exclusivity / territory': 'purple', 'Scheme / offer': 'green', 'Quality': 'red', 'Follow-up': 'amber', 'Other': 'gray' };
+
+// ── photos ───────────────────────────────────────────────────────────────────
+// Photos go to Supabase Storage (same bucket the Inventory catalogue uses) when
+// cloud sync is on, so only a URL lives in the product. Otherwise — or if the
+// upload fails — a small compressed copy is kept in state.sourcingPhotos under
+// a 'loc:<id>' reference.
+const photoSrc = ref => !ref ? '' : ref.startsWith('loc:') ? (state.sourcingPhotos[ref] || '') : ref;
+function compressImage(file, maxDim, quality) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const cv = document.createElement('canvas');
+      cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      URL.revokeObjectURL(url);
+      cv.toBlob(b => b ? resolve(b) : reject(new Error('Could not process image')), 'image/jpeg', quality);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Not a readable image')); };
+    img.src = url;
+  });
+}
+const blobToDataUrl = b => new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(b); });
+async function addPhotoFile(file, key) {
+  if (supabase) {
+    try {
+      const blob = await compressImage(file, 1000, 0.78);
+      return await DB.uploadPhoto(new File([blob], 'photo.jpg', { type: 'image/jpeg' }), 'sourcing-' + key);
+    } catch (e) { /* fall through to a local copy */ }
+  }
+  const dataUrl = await blobToDataUrl(await compressImage(file, 640, 0.6));
+  const id = 'loc:' + nid('PH');
+  state.sourcingPhotos = { ...state.sourcingPhotos, [id]: dataUrl };
+  const ok = await save.sourcingPhotos();
+  if (!ok) { const { [id]: _, ...rest } = state.sourcingPhotos; state.sourcingPhotos = rest; throw new Error('Browser storage is full — sign in with cloud sync or remove some photos'); }
+  return id;
+}
+function dropPhotoRefs(refs) {
+  const loc = refs.filter(r => r.startsWith('loc:'));
+  if (loc.length) { const next = { ...state.sourcingPhotos }; loc.forEach(r => delete next[r]); state.sourcingPhotos = next; save.sourcingPhotos(); }
+  refs.filter(r => !r.startsWith('loc:')).forEach(r => DB.deletePhoto(r));
+}
+
+function Thumb({ refs, size = 42, onClick }) {
+  const src = photoSrc((refs || [])[0]);
+  return <div onClick={onClick} style={{ width: size, height: size, flexShrink: 0, borderRadius: 7, border: `1px solid ${C.bdr}`, background: C.bg, overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: size * 0.45, color: C.muted, cursor: onClick ? 'pointer' : 'default' }}>
+    {src ? <img src={src} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : '📦'}
+  </div>;
+}
+
+// ── tiny form bits ───────────────────────────────────────────────────────────
+function Label({ children }) { return <label style={{ fontSize: 11, fontWeight: 700, color: C.sub, textTransform: 'uppercase', letterSpacing: .5 }}>{children}</label>; }
+function TextArea({ label, value, onChange, placeholder, rows = 3 }) {
+  return <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+    {label && <Label>{label}</Label>}
+    <textarea value={value || ''} onChange={e => onChange(e.target.value)} placeholder={placeholder} rows={rows}
+      style={{ padding: '8px 12px', borderRadius: 7, border: `1.5px solid ${C.bdr}`, fontSize: 13, color: C.txt, outline: 'none', fontFamily: 'inherit', background: C.surf, resize: 'vertical' }} />
+  </div>;
+}
+function ListInp({ label, value, onChange, options, placeholder }) {
+  const id = useRef('dl' + Math.random().toString(36).slice(2)).current;
+  return <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+    {label && <Label>{label}</Label>}
+    <input list={id} value={value || ''} onChange={e => onChange(e.target.value)} placeholder={placeholder}
+      style={{ padding: '8px 12px', borderRadius: 7, border: `1.5px solid ${C.bdr}`, fontSize: 13, color: C.txt, outline: 'none', fontFamily: 'inherit', background: C.surf }} />
+    <datalist id={id}>{options.map(o => <option key={o} value={o} />)}</datalist>
+  </div>;
+}
+// number box that commits on blur / Enter (so we don't write to cloud per keystroke)
+function QtyInput({ value, onCommit, width = 70 }) {
+  const [v, setV] = useState(value == null || value === 0 ? '' : String(value));
+  useEffect(() => { setV(value == null || value === 0 ? '' : String(value)); }, [value]);
+  const commit = () => { const n = num(v); if ((n ?? 0) !== (value ?? 0)) onCommit(n ?? 0); };
+  return <input type="number" min="0" value={v} onChange={e => setV(e.target.value)} onBlur={commit}
+    onKeyDown={e => { if (e.key === 'Enter') e.target.blur(); }} onClick={e => e.stopPropagation()}
+    style={{ width, padding: '6px 8px', borderRadius: 6, border: `1.5px solid ${C.bdr}`, fontSize: 13, textAlign: 'right', fontFamily: 'inherit' }} />;
+}
+const cardBox = { background: C.surf, border: `1px solid ${C.bdr}`, borderRadius: 8, padding: 16 };
+
+// ═════════════════════════════════════════════════════════════════════════════
+// MODULE
+// ═════════════════════════════════════════════════════════════════════════════
+export default function SourcingModule() {
+  const { toast, TC } = useToast();
+  const mobile = useIsMobile();
+  const [, setTick] = useState(0);
+  const bump = () => setTick(t => t + 1);
+  const [tab, setTab] = usePersistedTab('sourcing.tab', 'catalogue');
+  const [vendorF, setVendorF] = usePersistedTab('sourcing.vendorF', '');
+  const [noteVendor, setNoteVendor] = useState('');
+  const [modal, setModal] = useState(null); // {type:'product'|'detail'|'vendor'|'settings'|'import', ...}
+
+  const S = getSettings();
+  const rows = buildRows();
+  const nShort = rows.filter(r => isShort(r.p)).length;
+  const openFU = state.sourcingNotes.filter(n => n.followUp && !n.done).length;
+
+  const tabs = [
+    ['catalogue', `Catalogue (${rows.length})`],
+    ['compare', `Compare (${new Set(rows.filter(r => r.p.group).map(r => r.p.group)).size} groups)`],
+    ['vendors', `Vendors (${state.sourcingVendors.length})`],
+    ['plan', `Shortlist & Order (${nShort})`],
+    ['notes', `Visit Notes (${state.sourcingNotes.length})`],
+  ];
+  const ctx = { rows, S, bump, toast, mobile, setModal, vendorF, setVendorF };
+
+  return <div>
+    <TC />
+    <SectionHead title="Sourcing" sub="Vendor catalogues, price structure, shortlist and fund requirement"
+      action={<div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <Btn variant="secondary" onClick={() => setModal({ type: 'settings' })}>⚙ Defaults: {S.marginPct}% margin</Btn>
+        <Btn onClick={() => state.sourcingVendors.length ? setModal({ type: 'product', vendorId: vendorF }) : setModal({ type: 'vendor', then: 'product' })}>+ Add product</Btn>
+      </div>} />
+
+    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 16 }}>
+      {tabs.map(([id, label]) => <Chip key={id} v={label} active={tab === id} onClick={() => setTab(id)} />)}
+      {openFU > 0 && <span style={{ alignSelf: 'center', fontSize: 11, color: C.amber, fontWeight: 700 }}>● {openFU} open follow-up{openFU > 1 ? 's' : ''}</span>}
+    </div>
+
+    {tab === 'catalogue' && <CatalogueTab {...ctx} />}
+    {tab === 'compare' && <CompareTab {...ctx} />}
+    {tab === 'vendors' && <VendorsTab {...ctx} setTab={setTab} setNoteVendor={setNoteVendor} />}
+    {tab === 'plan' && <PlanTab {...ctx} />}
+    {tab === 'notes' && <NotesTab {...ctx} noteVendor={noteVendor} setNoteVendor={setNoteVendor} />}
+
+    {modal?.type === 'product' && <ProductModal {...ctx} init={modal.product} vendorId={modal.vendorId} onClose={() => setModal(null)} />}
+    {modal?.type === 'detail' && <ProductDetailModal {...ctx} id={modal.id} onClose={() => setModal(null)} />}
+    {modal?.type === 'vendor' && <VendorModal {...ctx} init={modal.vendor} then={modal.then} onClose={() => setModal(null)} />}
+    {modal?.type === 'settings' && <SettingsModal {...ctx} onClose={() => setModal(null)} />}
+    {modal?.type === 'import' && <ImportModal {...ctx} onClose={() => setModal(null)} />}
+  </div>;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// CATALOGUE TAB
+// ═════════════════════════════════════════════════════════════════════════════
+function setProductStatus(id, status) {
+  state.sourcingProducts = state.sourcingProducts.map(p => p.id === id ? { ...p, status } : p);
+  save.sourcingProducts();
+}
+
+function CatalogueTab({ rows, S, bump, toast, mobile, setModal, vendorF, setVendorF }) {
+  const [q, setQ] = useState('');
+  const [cat, setCat] = useState('');
+  const [st, setSt] = useState('all');
+  const [sort, setSort] = useState('recent');
+  const [limit, setLimit] = useState(150);
+
+  const cats = [...new Set(state.sourcingProducts.map(p => (p.category || '').trim()).filter(Boolean))].sort();
+  let list = rows.filter(r =>
+    (!vendorF || r.p.vendorId === vendorF) && (!cat || (r.p.category || '').trim() === cat) &&
+    (st === 'all' || (st === 'short' && isShort(r.p)) || (st === 'final' && r.p.status === 'final') || (st === 'open' && !isShort(r.p))) &&
+    (!q || `${r.p.name} ${r.p.code || ''} ${r.v?.name || ''} ${r.p.category || ''} ${r.p.group || ''}`.toLowerCase().includes(q.toLowerCase())));
+  const sorters = {
+    recent: (a, b) => (b.p.createdAt || '').localeCompare(a.p.createdAt || ''),
+    name: (a, b) => a.p.name.localeCompare(b.p.name),
+    vendor: (a, b) => (a.v?.name || '').localeCompare(b.v?.name || '') || a.p.name.localeCompare(b.p.name),
+    landing: (a, b) => (a.calc?.pct.cost ?? 1e9) - (b.calc?.pct.cost ?? 1e9),
+    margin: (a, b) => (b.calc?.marginAtMrpPct ?? -1e9) - (a.calc?.marginAtMrpPct ?? -1e9),
+  };
+  list = [...list].sort(sorters[sort]);
+
+  const withPct = list.filter(r => r.calc?.pct.cost != null);
+  const avgLanding = withPct.length ? withPct.reduce((a, r) => a + r.calc.pct.cost, 0) / withPct.length : null;
+
+  const toggleShort = (r, e) => { e.stopPropagation(); setProductStatus(r.p.id, isShort(r.p) ? 'new' : 'shortlist'); bump(); };
+
+  const exportCatalogue = () => {
+    const out = list.map(({ p, v, calc: c }) => ({
+      Vendor: v?.name || '', Product: p.name, Code: p.code || '', Category: p.category || '', 'Pcs per pack': c?.packQty ?? p.packQty ?? '',
+      'MRP /pc': c?.mrpPc ?? '', 'Dealer price /pc': c?.dealerPc ?? '', 'Discount base': c?.basis ?? '',
+      'Distributor disc %': c?.t.distPct ?? '', 'Additional disc %': c?.t.addlPct ?? '', 'Cash disc %': c?.t.cashPct ?? '',
+      'Net price /pc': c?.net ?? '', 'GST %': c?.t.gstPct ?? '', 'GST in quoted price': c ? (c.gstIncluded ? 'Included' : 'Extra') : '',
+      'Taxable /pc': c?.taxable ?? '', 'GST /pc': c?.gstAmt ?? '', 'Invoice /pc': c?.invoice ?? '', 'Freight /pc': c?.freight ?? '',
+      'Landing incl GST /pc': c?.landingIncl ?? '', 'Landing ex GST /pc': c?.landingEx ?? '', 'Effective landing /pc': c?.cost ?? '',
+      'Landing % of MRP': c?.pct.cost ?? '', 'Landing incl GST % of MRP': c?.pct.landingIncl ?? '',
+      'Target margin %': c?.t.marginPct ?? '', 'Selling ex GST /pc': c?.sellEx ?? '', 'Billed incl GST /pc': c?.sellIncl ?? '',
+      'Margin ₹ /pc': c?.marginAmt ?? '', 'Margin % at MRP': c?.marginAtMrpPct ?? '',
+      'Landing /pack': c ? c.cost * c.packQty : '', 'Status': p.status === 'final' ? 'Finalised' : p.status === 'shortlist' ? 'Shortlisted' : '', 'Order packs': p.orderPacks || '', Notes: p.notes || '',
+    }));
+    const ws = XLSX.utils.json_to_sheet(out); const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Catalogue'); XLSX.writeFile(wb, `sourcing-catalogue-${today()}.xlsx`);
+  };
+
+  const cols = [
+    { key: 'p', label: '', hideOnMobile: true, render: r => <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+      <button title={isShort(r.p) ? 'Remove from shortlist' : 'Shortlist'} onClick={e => toggleShort(r, e)} style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 18, color: isShort(r.p) ? C.amber : C.muted, padding: 0 }}>{isShort(r.p) ? '★' : '☆'}</button>
+      <Thumb refs={r.p.photos} />
+    </div> },
+    { key: 'name', label: 'Product', render: r => <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+      {mobile && <Thumb refs={r.p.photos} />}
+      <div style={{ minWidth: 0, textAlign: 'left' }}>
+        <div style={{ fontWeight: 600 }}>{r.p.name}{r.p.status === 'final' && <span style={{ marginLeft: 6 }}><Badge v="Final" color="green" /></span>}</div>
+        <div style={{ fontSize: 11, color: C.sub }}>{r.v?.name || '—'}{r.p.code ? ` · ${r.p.code}` : ''}{r.p.category ? ` · ${r.p.category}` : ''}</div>
+        {r.calc?.warnings.length > 0 && <div style={{ fontSize: 11, color: C.amber }}>⚠ {r.calc.warnings[0]}</div>}
+        {!r.calc && <div style={{ fontSize: 11, color: C.red }}>No price entered</div>}
+      </div></div> },
+    { key: 'pack', label: 'Pack', align: 'right', render: r => `${r.p.packQty || 1} pcs` },
+    { key: 'mrp', label: 'MRP /pc', align: 'right', render: r => r.calc ? rs(r.calc.mrpPc) : '—' },
+    { key: 'dealer', label: 'Dealer /pc', align: 'right', render: r => r.calc ? rs(r.calc.dealerPc) : '—' },
+    { key: 'cost', label: 'Landing /pc', align: 'right', render: r => r.calc ? <div><b>{rs(r.calc.cost)}</b><div style={{ fontSize: 11, color: C.sub }}>incl GST {rs(r.calc.landingIncl)}</div></div> : '—' },
+    { key: 'pm', label: '% of MRP', align: 'right', render: r => r.calc ? <div><b style={{ color: C.blue }}>{pc(r.calc.pct.cost)}</b><div style={{ fontSize: 11, color: C.sub }}>incl GST {pc(r.calc.pct.landingIncl)}</div></div> : '—' },
+    { key: 'sell', label: 'Sell /pc', align: 'right', render: r => r.calc ? <div><b>{rs(r.calc.sellEx)}</b><div style={{ fontSize: 11, color: C.sub }}>billed {rs(r.calc.sellIncl)}</div></div> : '—' },
+    { key: 'mg', label: 'Margin', align: 'right', render: r => r.calc ? <div><b style={{ color: C.green }}>{r.calc.t.marginPct}%</b> · {rs(r.calc.marginAmt)}<div style={{ fontSize: 11, color: r.calc.marginAtMrpPct != null && r.calc.marginAtMrpPct < r.calc.t.marginPct ? C.red : C.sub }}>at MRP {pc(r.calc.marginAtMrpPct)}</div></div> : '—' },
+  ];
+
+  if (!state.sourcingVendors.length) return <EmptyState setModal={setModal} />;
+
+  return <div>
+    <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr 1fr' : 'repeat(4,1fr)', gap: 12, marginBottom: 14 }}>
+      <StatCard label="Vendors" value={state.sourcingVendors.length} color={C.blue} />
+      <StatCard label="Products" value={rows.length} sub={`${list.length} shown`} color={C.purple} />
+      <StatCard label="Shortlisted" value={rows.filter(r => isShort(r.p)).length} sub={`${rows.filter(r => r.p.status === 'final').length} finalised`} color={C.amber} />
+      <StatCard label="Avg landing / MRP" value={pc(avgLanding)} sub="of products shown" color={C.green} />
+    </div>
+    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 12 }}>
+      <div style={{ flex: '1 1 200px' }}><Inp value={q} onChange={setQ} placeholder="Search product, code, vendor…" /></div>
+      <div style={{ flex: '0 1 170px' }}><Sel value={vendorF} onChange={setVendorF} placeholder="All vendors" options={state.sourcingVendors.map(v => ({ value: v.id, label: v.name }))} /></div>
+      <div style={{ flex: '0 1 150px' }}><Sel value={cat} onChange={setCat} placeholder="All categories" options={cats} /></div>
+      <div style={{ flex: '0 1 170px' }}><Sel value={sort} onChange={setSort} options={[{ value: 'recent', label: 'Newest first' }, { value: 'name', label: 'Name A–Z' }, { value: 'vendor', label: 'Vendor' }, { value: 'landing', label: 'Lowest landing % of MRP' }, { value: 'margin', label: 'Highest margin at MRP' }]} /></div>
+      <Btn variant="secondary" onClick={() => setModal({ type: 'import' })}>⬆ Import Excel</Btn>
+      <Btn variant="secondary" onClick={exportCatalogue} disabled={!list.length}>⬇ Export</Btn>
+    </div>
+    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
+      {[['all', 'All'], ['open', 'Not shortlisted'], ['short', 'Shortlisted'], ['final', 'Finalised']].map(([k, l]) => <Chip key={k} v={l} active={st === k} onClick={() => setSt(k)} />)}
+    </div>
+    <div style={{ ...cardBox, padding: mobile ? 10 : 6, overflowX: 'auto' }}>
+      <CardTable mobile={mobile} rows={list.slice(0, limit)} keyFn={r => r.p.id} columns={cols} onRowClick={r => setModal({ type: 'detail', id: r.p.id })}
+        emptyLabel={rows.length ? 'No products match these filters' : 'No products yet — add one or import an Excel price list'} />
+      {list.length > limit && <div style={{ textAlign: 'center', padding: 12 }}><Btn variant="secondary" onClick={() => setLimit(l => l + 200)}>Show more ({list.length - limit} remaining)</Btn></div>}
+    </div>
+  </div>;
+}
+
+function EmptyState({ setModal }) {
+  return <div style={{ ...cardBox, textAlign: 'center', padding: '48px 20px' }}>
+    <div style={{ fontSize: 34 }}>🧭</div>
+    <div style={{ fontSize: 15, fontWeight: 700, color: C.txt, margin: '8px 0 4px' }}>Start with a vendor</div>
+    <div style={{ fontSize: 13, color: C.sub, maxWidth: 420, margin: '0 auto 14px' }}>Add each vendor you visited with their default discount, GST and freight terms. Then add (or import) their products and every price breakup is calculated for you.</div>
+    <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
+      <Btn onClick={() => setModal({ type: 'vendor' })}>+ Add first vendor</Btn>
+      <Btn variant="secondary" onClick={() => setModal({ type: 'import' })}>⬆ Import price lists / data</Btn>
+    </div>
+  </div>;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// PRICE BREAKDOWN (used in detail modal)
+// ═════════════════════════════════════════════════════════════════════════════
+const BASIS_LABEL = { mrp: 'MRP', dealer: 'Dealer price' };
+function BreakdownTable({ c }) {
+  const g = c.t.gstPct;
+  const R = [];
+  if (c.mrpPc != null) R.push({ l: 'MRP (incl. GST)', v: c.mrpPc, p: c.mrpPc, soft: true });
+  if (c.dealerPc != null) R.push({ l: 'Dealer price', v: c.dealerPc, soft: true });
+  R.push({ l: `Base for discounts — ${BASIS_LABEL[c.basis]}${c.gstIncluded ? ' (GST included)' : ' (GST extra)'}`, v: c.base, b: true });
+  if (c.t.distPct) R.push({ l: `Distributor discount ${c.t.distPct}%`, v: -c.distAmt, neg: true });
+  if (c.t.addlPct) R.push({ l: `Additional discount ${c.t.addlPct}%`, v: -c.addlAmt, neg: true });
+  if (c.t.cashPct) R.push({ l: `Cash discount ${c.t.cashPct}%`, v: -c.cashAmt, neg: true });
+  R.push({ l: 'Net price after discounts', v: c.net, b: true, top: true });
+  R.push({ l: 'Taxable value (ex-GST)', v: c.taxable });
+  R.push({ l: `GST ${g}% ${c.gstIncluded ? '(was inside the price)' : '(added on top)'}`, v: c.gstAmt, plus: true });
+  R.push({ l: 'Invoice price (incl. GST)', v: c.invoice, b: true, top: true });
+  if (c.freight) R.push({ l: `Freight (${c.t.freightMode === 'pct' ? c.t.freightVal + '% of taxable' : c.t.freightMode === 'pc' ? '₹' + c.t.freightVal + ' per pc' : '₹' + c.t.freightVal + ' per pack'})`, v: c.freight, plus: true });
+  R.push({ l: 'Landing cost incl. GST (cash we pay)', v: c.landingIncl, b: true, top: true });
+  if (c.t.itc) R.push({ l: 'Less GST input credit', v: -c.gstAmt, neg: true });
+  R.push({ l: 'Effective landing cost', v: c.cost, key: true });
+  if (c.sellEx != null) {
+    R.push({ l: `Margin ${c.t.marginPct}% ${c.t.marginMode === 'markup' ? 'markup on cost' : 'on selling price'}`, v: c.marginAmt, plus: true, gap: true });
+    R.push({ l: 'Selling price (ex-GST)', v: c.sellEx, key: true });
+    R.push({ l: `GST on sale ${g}%`, v: c.sellIncl - c.sellEx, plus: true });
+    R.push({ l: 'Billed price (incl. GST)', v: c.sellIncl, key: true });
+  }
+  const td = { padding: '7px 10px', fontSize: 13, textAlign: 'right', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' };
+  return <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse' }}>
+    <thead><tr style={{ borderBottom: `1.5px solid ${C.bdr}` }}>
+      {['', '₹ per pc', '% of MRP', `₹ per pack (${c.packQty} pcs)`].map((h, i) => <th key={i} style={{ ...td, textAlign: i ? 'right' : 'left', fontSize: 11, color: C.sub, textTransform: 'uppercase', letterSpacing: .5 }}>{h}</th>)}
+    </tr></thead>
+    <tbody>{R.map((r, i) => {
+      const pctv = r.p != null ? 100 : (c.mrpPc ? Math.abs(r.v) / c.mrpPc * 100 : null);
+      const sign = r.neg ? '−' : r.plus ? '+' : '';
+      const col = r.neg ? C.red : r.key ? C.blueBright : r.soft ? C.sub : C.txt;
+      return <tr key={i} style={{ borderTop: r.top || r.gap ? `1px solid ${C.bdr}` : 'none', background: r.key ? C.blueSoft : 'transparent' }}>
+        <td style={{ ...td, textAlign: 'left', whiteSpace: 'normal', fontWeight: r.b || r.key ? 700 : 400, color: r.soft ? C.sub : C.txt }}>{r.l}</td>
+        <td style={{ ...td, fontWeight: r.b || r.key ? 700 : 400, color: col }}>{sign}{rs(Math.abs(r.v))}</td>
+        <td style={{ ...td, color: col }}>{pctv == null ? '—' : sign + pctv.toFixed(1) + '%'}</td>
+        <td style={{ ...td, color: col }}>{sign}{rs(Math.abs(r.v) * c.packQty)}</td>
+      </tr>;
+    })}</tbody>
+  </table></div>;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// PRODUCT DETAIL
+// ═════════════════════════════════════════════════════════════════════════════
+function ProductDetailModal({ id, S, bump, toast, mobile, setModal, onClose }) {
+  const p = state.sourcingProducts.find(x => x.id === id);
+  const [marginStr, setMarginStr] = useState(null);
+  const [big, setBig] = useState(0);
+  if (!p) return null;
+  const v = vendorById(p.vendorId);
+  const live = marginStr != null && has(marginStr) ? { ...p, ov: { ...(p.ov || {}), marginPct: num(marginStr) } } : p;
+  const c = computePrice(live, v, S);
+  const inh = resolveTerms({ ...p, ov: { ...(p.ov || {}), marginPct: undefined } }, v, S);
+
+  const patch = obj => { state.sourcingProducts = state.sourcingProducts.map(x => x.id === id ? { ...x, ...obj } : x); save.sourcingProducts(); bump(); };
+  const commitMargin = val => {
+    const ov = { ...(p.ov || {}) };
+    if (has(val)) ov.marginPct = Number(val); else delete ov.marginPct;
+    patch({ ov }); setMarginStr(null);
+  };
+  const del = () => {
+    if (!window.confirm(`Delete "${p.name}" from the catalogue?`)) return;
+    dropPhotoRefs(p.photos || []);
+    state.sourcingProducts = state.sourcingProducts.filter(x => x.id !== id); save.sourcingProducts(); bump(); onClose();
+  };
+  const photos = p.photos || [];
+  const overridden = Object.keys(p.ov || {}).filter(k => has(p.ov[k]) && k !== 'marginPct');
+
+  return <Modal title={p.name} onClose={onClose} width={860}>
+    <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : '220px 1fr', gap: 18 }}>
+      <div>
+        {photos.length ? <>
+          <img src={photoSrc(photos[big])} alt="" style={{ width: '100%', borderRadius: 8, border: `1px solid ${C.bdr}`, objectFit: 'cover', aspectRatio: '1' }} />
+          {photos.length > 1 && <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>{photos.map((r, i) => <div key={r} style={{ outline: i === big ? `2px solid ${C.blue}` : 'none', borderRadius: 7 }}><Thumb refs={[r]} size={40} onClick={() => setBig(i)} /></div>)}</div>}
+        </> : <div style={{ aspectRatio: '1', borderRadius: 8, border: `1px dashed ${C.bdr}`, display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.muted, fontSize: 40 }}>📦</div>}
+        <div style={{ marginTop: 12, fontSize: 12, color: C.sub, lineHeight: 1.7 }}>
+          <div><b>Vendor:</b> {v?.name || '—'}</div>
+          {p.code && <div><b>Code:</b> {p.code}</div>}
+          {p.category && <div><b>Category:</b> {p.category}</div>}
+          {p.group && <div><b>Compare group:</b> {p.group}</div>}
+          <div><b>Std pack:</b> {p.packQty || 1} pcs</div>
+          <div><b>Quoted per:</b> {p.quotedPer === 'pack' ? 'pack' : 'pc'}{p.mrp ? ` · MRP ${rs(p.mrp)}` : ''}{p.dealer ? ` · Dealer ${rs(p.dealer)}` : ''}</div>
+          {overridden.length > 0 && <div style={{ color: C.amber }}>Product-specific terms: {overridden.join(', ')}</div>}
+          {p.notes && <div style={{ marginTop: 6, color: C.txt }}>{p.notes}</div>}
+        </div>
+      </div>
+
+      <div style={{ minWidth: 0 }}>
+        {!c ? <div style={{ color: C.red, fontSize: 13 }}>No usable price entered. Edit the product and add an MRP or dealer price.</div> : <>
+          {c.warnings.map((w, i) => <div key={i} style={{ background: C.amberSoft, color: C.amberBright, fontSize: 12, padding: '7px 10px', borderRadius: 7, marginBottom: 8 }}>⚠ {w}</div>)}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 10, marginBottom: 14 }}>
+            <StatCard label="Effective landing" value={rs(c.cost)} sub={`${pc(c.pct.cost)} of MRP · ${rs(c.cost * c.packQty)}/pack`} color={C.blue} />
+            <StatCard label="Landing incl. GST" value={rs(c.landingIncl)} sub={`${pc(c.pct.landingIncl)} of MRP`} color={C.purple} />
+            <StatCard label="Selling (ex-GST)" value={rs(c.sellEx)} sub={`billed ${rs(c.sellIncl)} · ${pc(c.pct.sellIncl)} of MRP`} color={C.green} />
+          </div>
+
+          <div style={{ ...cardBox, padding: 12, marginBottom: 14, display: 'flex', alignItems: 'flex-end', gap: 12, flexWrap: 'wrap' }}>
+            <div style={{ width: 130 }}><Inp label={`Margin % (${S.marginMode === 'markup' ? 'markup' : 'on sale'})`} type="number" value={marginStr ?? String(c.t.marginPct)} onChange={setMarginStr}
+              onKeyDown={e => { if (e.key === 'Enter') commitMargin(marginStr); }} /></div>
+            <Btn size="sm" onClick={() => commitMargin(marginStr)} disabled={marginStr == null}>Apply</Btn>
+            {has(p.ov?.marginPct) && <Btn size="sm" variant="ghost" onClick={() => commitMargin('')}>Reset to default ({inh.marginPct}%)</Btn>}
+            <div style={{ fontSize: 12, color: C.sub, flex: 1, minWidth: 180 }}>
+              Margin ₹ <b>{rs(c.marginAmt)}</b>/pc · <b>{pc(c.marginPctOnSale)}</b> of sale · <b>{pc(c.markupPct)}</b> on cost.
+              At MRP the margin would be <b style={{ color: c.marginAtMrpPct < c.t.marginPct ? C.red : C.green }}>{pc(c.marginAtMrpPct)}</b>.
+            </div>
+          </div>
+
+          <BreakdownTable c={c} />
+
+          <div style={{ marginTop: 16, fontSize: 11, fontWeight: 700, color: C.sub, textTransform: 'uppercase', letterSpacing: .5, marginBottom: 6 }}>If we change the margin</div>
+          <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
+            <thead><tr style={{ borderBottom: `1.5px solid ${C.bdr}` }}>{['Margin', 'Sell ex-GST', 'Billed incl. GST', '% of MRP', 'Profit /pc', 'Profit /pack'].map((h, i) => <th key={h} style={{ textAlign: i ? 'right' : 'left', padding: '6px 8px', color: C.sub, fontSize: 11, textTransform: 'uppercase' }}>{h}</th>)}</tr></thead>
+            <tbody>{[10, 15, 20, 25, 30, 35, 40].map(m => {
+              const s = sellAtMargin(c, m); if (!s) return null;
+              const over = c.mrpPc != null && s.sellIncl > c.mrpPc + 0.005; const cur = Math.abs(m - c.t.marginPct) < 1e-9;
+              return <tr key={m} onClick={() => commitMargin(String(m))} style={{ cursor: 'pointer', borderBottom: `1px solid ${C.bdr}`, background: cur ? C.blueSoft : 'transparent' }}>
+                <td style={{ padding: '6px 8px', fontWeight: 700 }}>{m}%</td>
+                <td style={{ padding: '6px 8px', textAlign: 'right' }}>{rs(s.sellEx)}</td>
+                <td style={{ padding: '6px 8px', textAlign: 'right', color: over ? C.red : C.txt }}>{rs(s.sellIncl)}{over ? ' ⚠' : ''}</td>
+                <td style={{ padding: '6px 8px', textAlign: 'right', color: over ? C.red : C.txt }}>{pc(s.pctMrp)}</td>
+                <td style={{ padding: '6px 8px', textAlign: 'right' }}>{rs(s.marginAmt)}</td>
+                <td style={{ padding: '6px 8px', textAlign: 'right' }}>{rs(s.marginAmt * c.packQty)}</td>
+              </tr>;
+            })}</tbody>
+          </table></div>
+          <div style={{ fontSize: 11, color: C.muted, marginTop: 4 }}>Click a row to use that margin for this product. ⚠ = billed price would be above MRP.</div>
+        </>}
+
+        <div style={{ ...cardBox, marginTop: 16, display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+          <div style={{ width: 170 }}><Sel label="Status" value={p.status || 'new'} onChange={s => patch({ status: s })}
+            options={[{ value: 'new', label: 'Not shortlisted' }, { value: 'shortlist', label: '★ Shortlisted' }, { value: 'final', label: '✔ Finalised to order' }]} /></div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}><Label>{`Order qty (packs of ${p.packQty || 1})`}</Label>
+            <QtyInput width={130} value={p.orderPacks} onCommit={n => patch({ orderPacks: n, status: (p.status || 'new') === 'new' && n > 0 ? 'shortlist' : p.status })} /></div>
+          {c && p.orderPacks > 0 && <div style={{ fontSize: 12, color: C.sub }}>= {(p.orderPacks * c.packQty).toLocaleString('en-IN')} pcs · pay <b style={{ color: C.txt }}>{rs0(c.landingIncl * c.packQty * p.orderPacks)}</b></div>}
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, marginTop: 16, justifyContent: 'space-between', flexWrap: 'wrap' }}>
+          <Btn variant="danger" onClick={del}>Delete</Btn>
+          <Btn onClick={() => setModal({ type: 'product', product: p })}>✎ Edit product</Btn>
+        </div>
+      </div>
+    </div>
+  </Modal>;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// TERMS FIELDS (shared by vendor + product forms)
+// ═════════════════════════════════════════════════════════════════════════════
+function TermsFields({ terms, set, inh, level }) {
+  const parent = level === 'product' ? 'vendor default' : 'default';
+  const ph = k => String(inh[k]);
+  const N = (key, label) => <Inp label={label} type="number" value={terms[key] ?? ''} onChange={x => set(key, x)} placeholder={ph(key)} />;
+  const inheritLabel = lab => `${level === 'product' ? 'Vendor default' : 'Default'} — ${lab}`;
+  const basisName = { auto: 'dealer price if given, else MRP', mrp: 'MRP', dealer: 'dealer price' }[inh.basis];
+  const gstName = { auto: 'auto', incl: 'included in price', excl: 'extra on top' }[inh.gstIncl];
+  const frName = { none: 'none', pct: `${inh.freightVal}% of taxable`, pc: `₹${inh.freightVal}/pc`, pack: `₹${inh.freightVal}/pack` }[inh.freightMode];
+  return <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div style={{ fontSize: 11, color: C.muted }}>Leave a box empty to use the {parent} (shown faded).</div>
+    <Grid2>
+      <Sel label="Discounts are given on" value={terms.basis || ''} onChange={x => set('basis', x)} placeholder={inheritLabel(basisName)}
+        options={[{ value: 'mrp', label: 'MRP' }, { value: 'dealer', label: 'Dealer price' }]} />
+      <Sel label="GST in the quoted price" value={terms.gstIncl || ''} onChange={x => set('gstIncl', x)} placeholder={inheritLabel(gstName === 'auto' ? 'auto: MRP incl., dealer excl.' : gstName)}
+        options={[{ value: 'incl', label: 'Included in price' }, { value: 'excl', label: 'Extra on top' }]} />
+    </Grid2>
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(130px,1fr))', gap: 12 }}>
+      {N('distPct', 'Distributor disc %')}{N('addlPct', 'Additional / scheme %')}{N('cashPct', 'Cash disc %')}{N('gstPct', 'GST %')}
+    </div>
+    <Grid2>
+      <Sel label="Freight on us" value={terms.freightMode || ''} onChange={x => set('freightMode', x)} placeholder={inheritLabel(frName)}
+        options={[{ value: 'none', label: 'No freight' }, { value: 'pct', label: '% of taxable value' }, { value: 'pc', label: '₹ per pc' }, { value: 'pack', label: '₹ per pack' }]} />
+      <Inp label={`Freight value ${terms.freightMode === 'pct' || (!terms.freightMode && inh.freightMode === 'pct') ? '(%)' : '(₹)'}`} type="number" value={terms.freightVal ?? ''} onChange={x => set('freightVal', x)} placeholder={ph('freightVal')} />
+    </Grid2>
+    <div style={{ maxWidth: 220 }}>{N('marginPct', 'Our margin %')}</div>
+  </div>;
+}
+const cleanTerms = terms => {
+  const out = {};
+  for (const k of TERM_KEYS) {
+    const v = terms[k]; if (!has(v)) continue;
+    out[k] = ['basis', 'gstIncl', 'freightMode'].includes(k) ? v : Number(v);
+  }
+  return out;
+};
+const termsToForm = t => Object.fromEntries(Object.entries(t || {}).map(([k, v]) => [k, has(v) ? String(v) : '']));
+
+// ═════════════════════════════════════════════════════════════════════════════
+// PRODUCT FORM
+// ═════════════════════════════════════════════════════════════════════════════
+function ProductModal({ init, vendorId, S, bump, toast, mobile, setModal, onClose }) {
+  const blank = { vendorId: vendorId || init?.vendorId || state.sourcingVendors[0]?.id || '', name: '', code: '', category: '', group: '', packQty: '1', quotedPer: 'pc', mrp: '', dealer: '', notes: '', photos: [], ov: {} };
+  const [f, setF] = useState(() => init ? { ...blank, ...init, packQty: String(init.packQty ?? 1), mrp: has(init.mrp) ? String(init.mrp) : '', dealer: has(init.dealer) ? String(init.dealer) : '', ov: termsToForm(init.ov), photos: [...(init.photos || [])] } : blank);
+  const [busy, setBusy] = useState(false);
+  const [showTerms, setShowTerms] = useState(() => !!init && Object.keys(init.ov || {}).some(k => has(init.ov[k])));
+  const added = useRef([]);           // photos uploaded in this session (cleaned up if cancelled)
+  const keyRef = useRef(init?.id || nid('P'));
+  const fileRef = useRef(null);
+  const set = (k, v) => setF(x => ({ ...x, [k]: v }));
+  const setOv = (k, v) => setF(x => ({ ...x, ov: { ...x.ov, [k]: v } }));
+
+  const vendor = vendorById(f.vendorId);
+  const inh = resolveTerms({}, vendor, S);
+  const toProduct = () => ({ ...(init || {}), id: keyRef.current, vendorId: f.vendorId, name: f.name.trim(), code: f.code.trim(), category: f.category.trim(), group: (f.group || '').trim(), packQty: Math.max(1, num(f.packQty) || 1), quotedPer: f.quotedPer, mrp: num(f.mrp), dealer: num(f.dealer), notes: f.notes.trim(), photos: f.photos, ov: cleanTerms(f.ov) });
+  const preview = computePrice(toProduct(), vendor, S);
+
+  const onFiles = async files => {
+    setBusy(true);
+    try {
+      for (const file of Array.from(files)) {
+        const ref = await addPhotoFile(file, keyRef.current);
+        added.current.push(ref); setF(x => ({ ...x, photos: [...x.photos, ref] }));
+      }
+    } catch (e) { toast(e.message || 'Photo failed', 'error'); }
+    setBusy(false); if (fileRef.current) fileRef.current.value = '';
+  };
+  const removePhoto = ref => setF(x => ({ ...x, photos: x.photos.filter(r => r !== ref) }));
+  const closeAndClean = () => { const keep = new Set(f.photos); const orphan = added.current.filter(r => !keep.has(r)); if (orphan.length) dropPhotoRefs(orphan); onClose(); };
+
+  const submit = next => {
+    if (!f.vendorId) { toast('Choose a vendor', 'error'); return; }
+    if (!f.name.trim()) { toast('Enter the product name', 'error'); return; }
+    if (!has(num(f.mrp)) && !has(num(f.dealer))) { toast('Enter an MRP or a dealer price', 'error'); return; }
+    const p = toProduct();
+    if (init) {
+      const removed = (init.photos || []).filter(r => !p.photos.includes(r)); if (removed.length) dropPhotoRefs(removed);
+      state.sourcingProducts = state.sourcingProducts.map(x => x.id === init.id ? p : x);
+    } else {
+      state.sourcingProducts = [{ ...p, status: 'new', orderPacks: 0, createdAt: new Date().toISOString() }, ...state.sourcingProducts];
+    }
+    save.sourcingProducts(); bump();
+    if (next) {
+      added.current = []; keyRef.current = nid('P');
+      setF(x => ({ ...blank, vendorId: x.vendorId, category: x.category, quotedPer: x.quotedPer, ov: x.ov, packQty: x.packQty }));
+      toast('Saved — add the next one');
+    } else { toast(init ? 'Product updated' : 'Product added'); onClose(); }
+  };
+
+  return <Modal title={init ? 'Edit product' : 'Add product'} onClose={closeAndClean} width={920}>
+    <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : '1fr 330px', gap: 20 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
+        <Sel label="Vendor" required value={f.vendorId} onChange={v => set('vendorId', v)} placeholder="Choose vendor" options={state.sourcingVendors.map(v => ({ value: v.id, label: v.name }))} />
+        <Grid2>
+          <Inp label="Product name" required value={f.name} onChange={v => set('name', v)} autoFocus placeholder="e.g. Steel Tiffin 3 Tier" />
+          <Inp label="Item code / model" value={f.code} onChange={v => set('code', v)} />
+        </Grid2>
+        <Grid2>
+          <ListInp label="Category" value={f.category} onChange={v => set('category', v)} options={[...new Set(state.sourcingProducts.map(p => (p.category || '').trim()).filter(Boolean))]} placeholder="e.g. Tiffin, Cookware" />
+          <Inp label="Pcs per standard pack" required type="number" value={f.packQty} onChange={v => set('packQty', v)} hint="Orders are placed in packs" />
+        </Grid2>
+        <ListInp label="Comparison group" value={f.group} onChange={v => set('group', v)} options={[...new Set(state.sourcingProducts.map(p => (p.group || '').trim()).filter(Boolean))].sort()} placeholder="e.g. Casserole 2000 ml (steel body) — same text on like-for-like items from different vendors" />
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(130px,1fr))', gap: 12 }}>
+          <Inp label="MRP (₹)" type="number" value={f.mrp} onChange={v => set('mrp', v)} />
+          <Inp label="Dealer price (₹)" type="number" value={f.dealer} onChange={v => set('dealer', v)} />
+          <Sel label="Prices quoted per" value={f.quotedPer} onChange={v => set('quotedPer', v)} options={[{ value: 'pc', label: 'Piece' }, { value: 'pack', label: 'Standard pack' }]} />
+        </div>
+        <div>
+          <Label>Photos</Label>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
+            {f.photos.map(r => <div key={r} style={{ position: 'relative' }}>
+              <Thumb refs={[r]} size={64} />
+              <button onClick={() => removePhoto(r)} title="Remove" style={{ position: 'absolute', top: -6, right: -6, width: 18, height: 18, borderRadius: 9, border: 'none', background: C.red, color: '#fff', fontSize: 11, cursor: 'pointer', lineHeight: 1 }}>×</button>
+            </div>)}
+            <button onClick={() => fileRef.current?.click()} disabled={busy} style={{ width: 64, height: 64, borderRadius: 7, border: `1.5px dashed ${C.bdrStrong}`, background: C.bg, color: C.sub, cursor: 'pointer', fontSize: 12 }}>{busy ? '…' : '+ Photo'}</button>
+            <input ref={fileRef} type="file" accept="image/*" multiple style={{ display: 'none' }} onChange={e => onFiles(e.target.files)} />
+          </div>
+        </div>
+        <TextArea label="Notes" value={f.notes} onChange={v => set('notes', v)} rows={2} placeholder="Colour/size options, MOQ, scheme, quality remarks…" />
+        <div style={{ border: `1px solid ${C.bdr}`, borderRadius: 8 }}>
+          <div onClick={() => setShowTerms(s => !s)} style={{ padding: '10px 14px', cursor: 'pointer', fontSize: 13, fontWeight: 700, color: C.txt, display: 'flex', justifyContent: 'space-between' }}>
+            <span>Price terms for this product <span style={{ fontWeight: 400, color: C.sub }}>— only if different from {vendor?.name || 'the vendor'}</span></span><span>{showTerms ? '▾' : '▸'}</span>
+          </div>
+          {showTerms && <div style={{ padding: '0 14px 14px' }}><TermsFields terms={f.ov} set={setOv} inh={inh} level="product" /></div>}
+        </div>
+      </div>
+
+      <div style={{ alignSelf: 'start', position: mobile ? 'static' : 'sticky', top: 70 }}>
+        <div style={{ ...cardBox, background: C.bg }}>
+          <div style={{ fontSize: 11, fontWeight: 700, color: C.sub, textTransform: 'uppercase', letterSpacing: .5, marginBottom: 8 }}>Live price check</div>
+          {!preview ? <div style={{ fontSize: 12.5, color: C.sub }}>Enter an MRP or dealer price to see the landing cost and selling price.</div> : <div style={{ fontSize: 13, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {preview.warnings.map((w, i) => <div key={i} style={{ color: C.amberBright, fontSize: 12 }}>⚠ {w}</div>)}
+            {[['Base (' + BASIS_LABEL[preview.basis] + ')', rs(preview.base)], ['Net after discounts', rs(preview.net)], ['Invoice incl. GST', rs(preview.invoice)], ['Freight', rs(preview.freight)]].map(([l, v]) => <div key={l} style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: C.sub }}>{l}</span><span>{v}</span></div>)}
+            <div style={{ borderTop: `1px solid ${C.bdr}`, paddingTop: 6, display: 'flex', justifyContent: 'space-between' }}><b>Landing (effective)</b><b style={{ color: C.blue }}>{rs(preview.cost)}</b></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: C.sub }}>% of MRP</span><b>{pc(preview.pct.cost)}</b></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: C.sub }}>Per pack ({preview.packQty} pcs)</span><span>{rs(preview.cost * preview.packQty)}</span></div>
+            <div style={{ borderTop: `1px solid ${C.bdr}`, paddingTop: 6, display: 'flex', justifyContent: 'space-between' }}><b>Sell @ {preview.t.marginPct}%</b><b style={{ color: C.green }}>{rs(preview.sellEx)}</b></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: C.sub }}>Billed incl. GST</span><span>{rs(preview.sellIncl)} ({pc(preview.pct.sellIncl)} MRP)</span></div>
+          </div>}
+          <div style={{ fontSize: 11, color: C.muted, marginTop: 10 }}>Terms in use — disc {inh.distPct}%{inh.addlPct ? ` + ${inh.addlPct}%` : ''}{inh.cashPct ? ` + cash ${inh.cashPct}%` : ''}, GST {inh.gstPct}% (from {vendor?.name || 'defaults'} unless overridden).</div>
+        </div>
+      </div>
+    </div>
+    <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20, flexWrap: 'wrap' }}>
+      <Btn variant="secondary" onClick={closeAndClean}>Cancel</Btn>
+      {!init && <Btn variant="secondary" onClick={() => submit(true)} disabled={busy}>Save & add next</Btn>}
+      <Btn onClick={() => submit(false)} disabled={busy}>{init ? 'Save changes' : 'Save product'}</Btn>
+    </div>
+  </Modal>;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// VENDORS
+// ═════════════════════════════════════════════════════════════════════════════
+function termsSummary(v, S) {
+  const t = resolveTerms({}, v, S);
+  const parts = [`${t.basis === 'mrp' ? 'MRP' : t.basis === 'dealer' ? 'Dealer' : 'Dealer/MRP'}`];
+  if (t.distPct) parts.push(`−${t.distPct}%`); if (t.addlPct) parts.push(`−${t.addlPct}%`); if (t.cashPct) parts.push(`cash −${t.cashPct}%`);
+  parts.push(`GST ${t.gstPct}% ${t.gstIncl === 'incl' ? 'incl' : t.gstIncl === 'excl' ? 'extra' : ''}`.trim());
+  if (t.freightMode !== 'none') parts.push(`freight ${t.freightMode === 'pct' ? t.freightVal + '%' : '₹' + t.freightVal + (t.freightMode === 'pc' ? '/pc' : '/pack')}`);
+  return parts;
+}
+
+function VendorsTab({ rows, S, bump, toast, mobile, setModal, setVendorF, setTab, setNoteVendor }) {
+  const del = v => {
+    const n = state.sourcingProducts.filter(p => p.vendorId === v.id).length, nn = state.sourcingNotes.filter(x => x.vendorId === v.id).length;
+    if (!window.confirm(`Delete ${v.name}${n || nn ? ` along with its ${n} product(s) and ${nn} note(s)` : ''}? This cannot be undone.`)) return;
+    dropPhotoRefs(state.sourcingProducts.filter(p => p.vendorId === v.id).flatMap(p => p.photos || []));
+    state.sourcingProducts = state.sourcingProducts.filter(p => p.vendorId !== v.id); save.sourcingProducts();
+    state.sourcingNotes = state.sourcingNotes.filter(x => x.vendorId !== v.id); save.sourcingNotes();
+    state.sourcingVendors = state.sourcingVendors.filter(x => x.id !== v.id); save.sourcingVendors(); bump();
+  };
+  if (!state.sourcingVendors.length) return <EmptyState setModal={setModal} />;
+  return <div>
+    <div style={{ marginBottom: 12 }}><Btn onClick={() => setModal({ type: 'vendor' })}>+ Add vendor</Btn></div>
+    <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : 'repeat(auto-fill,minmax(380px,1fr))', gap: 14 }}>
+      {[...state.sourcingVendors].sort((a, b) => a.name.localeCompare(b.name)).map(v => {
+        const mine = rows.filter(r => r.p.vendorId === v.id);
+        const notes = state.sourcingNotes.filter(n => n.vendorId === v.id).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+        return <div key={v.id} style={cardBox}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 15, fontWeight: 800, color: C.txt }}>{v.name}</div>
+              <div style={{ fontSize: 12, color: C.sub }}>{[v.market, v.contact].filter(Boolean).join(' · ') || '—'}{v.visitDate ? ` · visited ${fmtD(v.visitDate)}` : ''}</div>
+              {v.phone && <a href={`tel:${v.phone}`} style={{ fontSize: 12, color: C.blue, textDecoration: 'none' }}>📞 {v.phone}</a>}
+              {v.supplies && <div style={{ fontSize: 12, color: C.sub, marginTop: 2 }}>Supplies: {v.supplies}</div>}
+            </div>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'flex-start' }}>
+              <IconBtn title="Edit" onClick={() => setModal({ type: 'vendor', vendor: v })}>✎</IconBtn>
+              <IconBtn title="Delete" color={C.red} onClick={() => del(v)}>🗑</IconBtn>
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', margin: '10px 0' }}>{termsSummary(v, S).map((t, i) => <Badge key={i} v={t} color="gray" />)}</div>
+          <div style={{ fontSize: 12, color: C.sub, lineHeight: 1.6 }}>
+            {[v.minOrder ? `Min order ${rs0(v.minOrder)}` : '', v.lumpFreight ? `Lump freight ${rs0(v.lumpFreight)}` : '', has(v.advancePct) && Number(v.advancePct) < 100 ? `${v.advancePct}% advance` : '', v.paymentTerms].filter(Boolean).join(' · ')}
+          </div>
+          {notes[0] && <div style={{ marginTop: 8, padding: '8px 10px', background: C.bg, borderRadius: 7, fontSize: 12, color: C.sub }}>
+            <b style={{ color: C.txt }}>{notes[0].tag}:</b> {notes[0].text.length > 110 ? notes[0].text.slice(0, 110) + '…' : notes[0].text}</div>}
+          <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+            <Btn size="sm" variant="secondary" onClick={() => { setVendorF(v.id); setTab('catalogue'); }}>{mine.length} product{mine.length === 1 ? '' : 's'} · {mine.filter(r => isShort(r.p)).length} ★</Btn>
+            <Btn size="sm" variant="secondary" onClick={() => { setNoteVendor(v.id); setTab('notes'); }}>Notes ({notes.length})</Btn>
+            <Btn size="sm" onClick={() => setModal({ type: 'product', vendorId: v.id })}>+ Product</Btn>
+          </div>
+        </div>;
+      })}
+    </div>
+  </div>;
+}
+
+function VendorModal({ init, then, S, bump, toast, mobile, setModal, onClose }) {
+  const [f, setF] = useState(() => ({ name: '', market: '', contact: '', phone: '', visitDate: today(), supplies: '', lumpFreight: '', minOrder: '', advancePct: '', paymentTerms: '', ...(init || {}), ...Object.fromEntries(['lumpFreight', 'minOrder', 'advancePct'].map(k => [k, has(init?.[k]) ? String(init[k]) : ''])) }));
+  const [terms, setTerms] = useState(() => termsToForm(init?.terms));
+  const set = (k, v) => setF(x => ({ ...x, [k]: v }));
+  const inh = resolveTerms({}, null, S);
+  const submit = () => {
+    if (!f.name.trim()) { toast('Enter the vendor name', 'error'); return; }
+    const v = { ...(init || {}), id: init?.id || nid('V'), name: f.name.trim(), market: f.market.trim(), contact: f.contact.trim(), phone: f.phone.trim(), visitDate: f.visitDate, supplies: f.supplies.trim(), paymentTerms: f.paymentTerms.trim(), lumpFreight: num(f.lumpFreight), minOrder: num(f.minOrder), advancePct: num(f.advancePct), terms: cleanTerms(terms), createdAt: init?.createdAt || new Date().toISOString() };
+    state.sourcingVendors = init ? state.sourcingVendors.map(x => x.id === init.id ? v : x) : [...state.sourcingVendors, v];
+    save.sourcingVendors(); bump(); onClose();
+    if (then === 'product') setTimeout(() => setModal({ type: 'product', vendorId: v.id }), 0);
+    toast(init ? 'Vendor updated' : 'Vendor added');
+  };
+  return <Modal title={init ? 'Edit vendor' : 'Add vendor'} onClose={onClose} width={680}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <Grid2>
+        <Inp label="Vendor / company" required value={f.name} onChange={v => set('name', v)} autoFocus />
+        <Inp label="Market / area" value={f.market} onChange={v => set('market', v)} placeholder="e.g. Sadar Bazar, Delhi" />
+        <Inp label="Contact person" value={f.contact} onChange={v => set('contact', v)} />
+        <Inp label="Phone" value={f.phone} onChange={v => set('phone', v)} />
+        <Inp label="Visit date" type="date" value={f.visitDate} onChange={v => set('visitDate', v)} />
+        <Inp label="Supplies" value={f.supplies} onChange={v => set('supplies', v)} placeholder="e.g. Steel utensils, plasticware" />
+      </Grid2>
+      <div style={{ fontSize: 12, fontWeight: 700, color: C.sub, textTransform: 'uppercase', letterSpacing: .5, marginTop: 4 }}>Default price terms (apply to all this vendor's products)</div>
+      <TermsFields terms={terms} set={(k, v) => setTerms(t => ({ ...t, [k]: v }))} inh={inh} level="vendor" />
+      <div style={{ fontSize: 12, fontWeight: 700, color: C.sub, textTransform: 'uppercase', letterSpacing: .5, marginTop: 4 }}>Order terms</div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 12 }}>
+        <Inp label="Min order value (₹)" type="number" value={f.minOrder} onChange={v => set('minOrder', v)} />
+        <Inp label="Lump-sum freight (₹)" type="number" value={f.lumpFreight} onChange={v => set('lumpFreight', v)} hint="Once per consignment" />
+        <Inp label="Advance at order (%)" type="number" value={f.advancePct} onChange={v => set('advancePct', v)} placeholder="100" />
+      </div>
+      <Inp label="Payment terms" value={f.paymentTerms} onChange={v => set('paymentTerms', v)} placeholder="e.g. 30 days credit after first order" />
+    </div>
+    <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}>
+      <Btn variant="secondary" onClick={onClose}>Cancel</Btn>
+      <Btn onClick={submit}>{init ? 'Save changes' : then === 'product' ? 'Save & add product' : 'Save vendor'}</Btn>
+    </div>
+  </Modal>;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// SHORTLIST & ORDER
+// ═════════════════════════════════════════════════════════════════════════════
+function PlanTab({ rows, S, bump, toast, mobile, setModal }) {
+  const sl = rows.filter(r => isShort(r.p));
+  const fin = sl.filter(r => r.p.status === 'final');
+  const mkPlan = list => computePlan(list.filter(r => r.calc && r.p.orderPacks > 0).map(r => ({ product: r.p, vendor: r.v, calc: r.calc, packs: r.p.orderPacks })));
+  const planS = mkPlan(sl), planF = mkPlan(fin);
+  const gS = planS.grand, gF = planF.grand;
+  const budget = num(S.budget) || 0;
+
+  const setBudget = v => { state.sourcingSettings = { ...state.sourcingSettings, budget: num(v) ?? 0 }; save.sourcingSettings(); bump(); };
+  const setPacks = (id, n) => { state.sourcingProducts = state.sourcingProducts.map(p => p.id === id ? { ...p, orderPacks: n } : p); save.sourcingProducts(); bump(); };
+  const setStatus = (id, s) => { setProductStatus(id, s); bump(); };
+  const finalizeVendor = vid => {
+    const mine = sl.filter(r => r.p.vendorId === vid && r.p.status !== 'final');
+    const ok = mine.filter(r => r.p.orderPacks > 0), skipped = mine.length - ok.length;
+    state.sourcingProducts = state.sourcingProducts.map(p => ok.some(r => r.p.id === p.id) ? { ...p, status: 'final' } : p); save.sourcingProducts(); bump();
+    toast(skipped ? `Finalised ${ok.length}; ${skipped} skipped (no quantity)` : `Finalised ${ok.length} product(s)`, skipped ? 'error' : 'success');
+  };
+
+  const vendorsInPlan = [...new Map(sl.map(r => [r.p.vendorId, r.v])).values()].filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+  const grp = (plan, vid) => plan.groups.find(g => g.vendor?.id === vid);
+
+  const poText = v => {
+    const lines = fin.filter(r => r.p.vendorId === v.id && r.p.orderPacks > 0 && r.calc);
+    if (!lines.length) { toast('No finalised lines for this vendor', 'error'); return; }
+    const g = grp(planF, v.id);
+    const body = lines.map((r, i) => `${i + 1}. ${r.p.name}${r.p.code ? ` [${r.p.code}]` : ''} — ${r.p.orderPacks} pack${r.p.orderPacks > 1 ? 's' : ''} × ${r.calc.packQty} pcs = ${r.p.orderPacks * r.calc.packQty} pcs @ ${rs(r.calc.net)}/pc${r.calc.gstIncluded ? ' (GST incl.)' : ` + ${r.calc.t.gstPct}% GST`}`).join('\n');
+    const txt = `Order — ${v.name}\nDate: ${fmtD(today())}\n\n${body}\n\nTotal payable (incl. GST${g.freight || g.lump ? ' & freight' : ''}): ${rs0(g.payable)}${v.paymentTerms ? `\nPayment: ${v.paymentTerms}` : ''}`;
+    navigator.clipboard?.writeText(txt).then(() => toast('Order text copied'), () => toast('Could not copy', 'error'));
+  };
+
+  const exportPlan = () => {
+    const sheet1 = sl.map(({ p, v, calc: c }) => { const ln = c ? { pcs: (p.orderPacks || 0) * c.packQty, pay: c.landingIncl * c.packQty * (p.orderPacks || 0) } : { pcs: 0, pay: 0 }; return {
+      Vendor: v?.name || '', Product: p.name, Code: p.code || '', Status: p.status === 'final' ? 'Finalised' : 'Shortlisted', 'Pcs per pack': c?.packQty ?? '', 'Order packs': p.orderPacks || 0, 'Order pcs': ln.pcs,
+      'Net rate /pc': c?.net ?? '', 'GST %': c?.t.gstPct ?? '', 'Landing incl GST /pc': c?.landingIncl ?? '', 'Amount payable': ln.pay, 'Effective landing /pc': c?.cost ?? '', 'Sell ex GST /pc': c?.sellEx ?? '', 'Expected profit': c ? (c.marginAmt || 0) * ln.pcs : '' }; });
+    const sheet2 = [...planS.groups.map(g => ({ g, kind: 'Shortlisted' })), ...planF.groups.map(g => ({ g, kind: 'Finalised' }))].map(({ g, kind }) => ({
+      Vendor: g.vendor?.name || '', Scope: kind, Goods: Math.round(g.goods), 'Lump freight': g.lump, 'Total payable': Math.round(g.payable), 'Advance %': g.advPct, 'Pay at order': Math.round(g.advance), 'Balance later': Math.round(g.balance), 'Min order': g.mov || '', 'Below min order': g.belowMov ? 'YES' : '' }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sheet1), 'Lines'); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sheet2), 'By vendor');
+    XLSX.writeFile(wb, `sourcing-order-plan-${today()}.xlsx`);
+  };
+
+  if (!sl.length) return <div style={{ ...cardBox, textAlign: 'center', padding: '40px 20px', color: C.sub, fontSize: 13 }}>
+    <div style={{ fontSize: 30 }}>☆</div>Nothing shortlisted yet. Tap the ☆ next to a product in the Catalogue to shortlist it, then come back to set quantities and finalise.</div>;
+
+  const metric = (label, a, b, opts = {}) => <tr style={{ borderTop: `1px solid ${C.bdr}`, fontWeight: opts.b ? 700 : 400 }}>
+    <td style={{ padding: '8px 10px', fontSize: 13 }}>{label}</td>
+    <td style={{ padding: '8px 10px', textAlign: 'right', fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>{opts.raw ? a : rs0(a)}</td>
+    <td style={{ padding: '8px 10px', textAlign: 'right', fontSize: 13, fontVariantNumeric: 'tabular-nums', color: opts.b ? C.blueBright : C.txt }}>{opts.raw ? b : rs0(b)}</td></tr>;
+  const overBudget = budget > 0 && gF.payable > budget;
+
+  return <div>
+    <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : '1.3fr 1fr', gap: 14, marginBottom: 16 }}>
+      <div style={{ ...cardBox, padding: 0, overflowX: 'auto' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <thead><tr><th style={{ padding: '10px', textAlign: 'left', fontSize: 11, color: C.sub, textTransform: 'uppercase' }}>Fund requirement</th>
+            <th style={{ padding: '10px', textAlign: 'right', fontSize: 11, color: C.sub, textTransform: 'uppercase' }}>Shortlisted</th>
+            <th style={{ padding: '10px', textAlign: 'right', fontSize: 11, color: C.blueBright, textTransform: 'uppercase' }}>Finalised</th></tr></thead>
+          <tbody>
+            {metric('Products (with qty)', gS.skus, gF.skus, { raw: true })}
+            {metric('Total pcs', gS.pcs.toLocaleString('en-IN'), gF.pcs.toLocaleString('en-IN'), { raw: true })}
+            {metric('Goods value (ex-GST)', gS.taxable, gF.taxable)}
+            {metric('+ GST', gS.gst, gF.gst)}
+            {metric('+ Freight (per-product + lump-sum)', gS.freight + gS.lump, gF.freight + gF.lump)}
+            {metric('Total payable', gS.payable, gF.payable, { b: true })}
+            {metric('Pay at order (advance)', gS.advance, gF.advance)}
+            {metric('Balance / on credit', gS.payable - gS.advance, gF.payable - gF.advance)}
+            {metric('Expected sales (ex-GST)', gS.revenueEx, gF.revenueEx)}
+            {metric('Expected gross profit', gS.margin, gF.margin)}
+            {metric('Profit % of sales', gS.revenueEx ? pc(gS.margin / gS.revenueEx * 100) : '—', gF.revenueEx ? pc(gF.margin / gF.revenueEx * 100) : '—', { raw: true })}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ ...cardBox, display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}><Label>Funds available / budget (₹)</Label>
+          <QtyInput width="100%" value={budget} onCommit={setBudget} />
+          <span style={{ fontSize: 11, color: C.muted }}>Compared against the finalised order</span></div>
+        {budget > 0 && <div style={{ padding: 12, borderRadius: 8, background: overBudget ? C.redSoft : C.greenSoft, color: overBudget ? C.redBright : C.greenBright }}>
+          <div style={{ fontSize: 12, fontWeight: 700 }}>{overBudget ? 'OVER BUDGET BY' : 'WITHIN BUDGET — LEFT'}</div>
+          <div style={{ fontSize: 22, fontWeight: 800 }}>{rs0(Math.abs(budget - gF.payable))}</div>
+          <div style={{ fontSize: 12 }}>Finalised {rs0(gF.payable)} = {pc(gF.payable / budget * 100, 0)} of budget · shortlisted {rs0(gS.payable)} = {pc(gS.payable / budget * 100, 0)}</div>
+        </div>}
+        <div style={{ fontSize: 11.5, color: C.sub, lineHeight: 1.6 }}>"Total payable" is cash out: invoice incl. GST plus freight. Expected profit uses each product's margin %, less lump-sum freight. Quantities are in standard packs.</div>
+        <Btn variant="secondary" onClick={exportPlan}>⬇ Export order plan (Excel)</Btn>
+      </div>
+    </div>
+
+    {vendorsInPlan.map(v => {
+      const lines = sl.filter(r => r.p.vendorId === v.id).sort((a, b) => a.p.name.localeCompare(b.p.name));
+      const gs = grp(planS, v.id), gf = grp(planF, v.id);
+      const cols = [
+        { key: 'name', label: 'Product', render: r => <div style={{ display: 'flex', gap: 10, alignItems: 'center', textAlign: 'left' }}>
+          <Thumb refs={r.p.photos} size={36} /><div><div style={{ fontWeight: 600 }}>{r.p.name}</div><div style={{ fontSize: 11, color: r.calc ? C.sub : C.red }}>{r.calc ? `${r.calc.packQty} pcs/pack${r.p.code ? ' · ' + r.p.code : ''}` : 'No price entered'}</div></div></div> },
+        { key: 'rate', label: 'Cost / pack', align: 'right', render: r => r.calc ? <div>{rs(r.calc.landingIncl * r.calc.packQty)}<div style={{ fontSize: 11, color: C.sub }}>{rs(r.calc.landingIncl)}/pc incl GST</div></div> : '—' },
+        { key: 'qty', label: 'Qty (packs)', align: 'right', render: r => <QtyInput value={r.p.orderPacks} onCommit={n => setPacks(r.p.id, n)} /> },
+        { key: 'pcs', label: 'Pcs', align: 'right', render: r => r.calc ? ((r.p.orderPacks || 0) * r.calc.packQty).toLocaleString('en-IN') : '—' },
+        { key: 'amt', label: 'Payable', align: 'right', render: r => r.calc && r.p.orderPacks > 0 ? <b>{rs0(r.calc.landingIncl * r.calc.packQty * r.p.orderPacks)}</b> : <span style={{ color: C.amber, fontSize: 11 }}>set qty</span> },
+        { key: 'st', label: 'Status', render: r => <select value={r.p.status} onClick={e => e.stopPropagation()} onChange={e => setStatus(r.p.id, e.target.value)} style={{ padding: '5px 6px', borderRadius: 6, border: `1.5px solid ${r.p.status === 'final' ? C.green : C.bdr}`, fontSize: 12, fontFamily: 'inherit', background: r.p.status === 'final' ? C.greenSoft : C.surf }}>
+          <option value="shortlist">★ Shortlisted</option><option value="final">✔ Finalised</option><option value="new">✕ Remove</option></select> },
+      ];
+      const foot = (label, g, strong) => g && <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', fontSize: 12.5, padding: '4px 0', fontWeight: strong ? 700 : 400, color: strong ? C.blueBright : C.sub }}>
+        <span>{label}: goods {rs0(g.goods)}{g.lump ? ` + lump freight ${rs0(g.lump)}` : ''} = <b style={{ color: C.txt }}>{rs0(g.payable)}</b></span>
+        <span>pay at order {rs0(g.advance)} ({g.advPct}%){g.balance > 0 ? ` · balance ${rs0(g.balance)}` : ''}</span></div>;
+      const movBad = [gs, gf].find(g => g?.belowMov);
+      return <div key={v.id} style={{ ...cardBox, marginBottom: 14, padding: mobile ? 12 : 16 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 8 }}>
+          <div><span style={{ fontSize: 15, fontWeight: 800 }}>{v.name}</span> <span style={{ fontSize: 12, color: C.sub }}>{v.market}</span></div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <Btn size="sm" variant="success" onClick={() => finalizeVendor(v.id)}>✔ Finalise all with qty</Btn>
+            <Btn size="sm" variant="secondary" onClick={() => poText(v)}>Copy order text</Btn>
+          </div>
+        </div>
+        <div style={{ overflowX: 'auto' }}><CardTable mobile={mobile} rows={lines} keyFn={r => r.p.id} columns={cols} onRowClick={r => setModal({ type: 'detail', id: r.p.id })} /></div>
+        <div style={{ borderTop: `1px solid ${C.bdr}`, marginTop: 8, paddingTop: 8 }}>
+          {foot('Shortlisted', gs)}{foot('Finalised', gf, true)}
+          {movBad && <div style={{ marginTop: 4, fontSize: 12, color: C.redBright, background: C.redSoft, padding: '6px 10px', borderRadius: 6 }}>⚠ Below {v.name}'s minimum order of {rs0(v.minOrder)} — {rs0(movBad.movShort)} short{movBad === gf ? ' (finalised order)' : ' (shortlist)'}.</div>}
+        </div>
+      </div>;
+    })}
+  </div>;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// VISIT NOTES
+// ═════════════════════════════════════════════════════════════════════════════
+function NotesTab({ S, bump, toast, mobile, noteVendor, setNoteVendor }) {
+  const [f, setF] = useState({ vendorId: noteVendor || '', date: today(), tag: 'Pricing', text: '', followUp: '' });
+  const [only, setOnly] = useState('all');
+  useEffect(() => { if (noteVendor) setF(x => ({ ...x, vendorId: noteVendor })); }, [noteVendor]);
+  const set = (k, v) => setF(x => ({ ...x, [k]: v }));
+
+  const add = () => {
+    if (!f.vendorId) { toast('Choose a vendor', 'error'); return; }
+    if (!f.text.trim()) { toast('Write the note', 'error'); return; }
+    state.sourcingNotes = [{ id: nid('N'), vendorId: f.vendorId, date: f.date, tag: f.tag, text: f.text.trim(), followUp: f.followUp || '', done: false, createdAt: new Date().toISOString() }, ...state.sourcingNotes];
+    save.sourcingNotes(); setF(x => ({ ...x, text: '', followUp: '' })); bump(); toast('Note saved');
+  };
+  const toggleDone = id => { state.sourcingNotes = state.sourcingNotes.map(n => n.id === id ? { ...n, done: !n.done } : n); save.sourcingNotes(); bump(); };
+  const del = id => { if (!window.confirm('Delete this note?')) return; state.sourcingNotes = state.sourcingNotes.filter(n => n.id !== id); save.sourcingNotes(); bump(); };
+
+  if (!state.sourcingVendors.length) return <div style={{ ...cardBox, textAlign: 'center', color: C.sub, fontSize: 13 }}>Add a vendor first, then record what you discussed with them.</div>;
+  const list = state.sourcingNotes.filter(n => (!noteVendor || n.vendorId === noteVendor) && (only === 'all' || (only === 'fu' && n.followUp && !n.done)))
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+  return <div>
+    <div style={{ ...cardBox, marginBottom: 16 }}>
+      <Grid2>
+        <Sel label="Vendor" required value={f.vendorId} onChange={v => set('vendorId', v)} placeholder="Choose vendor" options={state.sourcingVendors.map(v => ({ value: v.id, label: v.name }))} />
+        <Sel label="Topic" value={f.tag} onChange={v => set('tag', v)} options={NOTE_TAGS} />
+        <Inp label="Date" type="date" value={f.date} onChange={v => set('date', v)} />
+        <Inp label="Follow-up on (optional)" type="date" value={f.followUp} onChange={v => set('followUp', v)} />
+      </Grid2>
+      <div style={{ marginTop: 12 }}><TextArea label="What was discussed" value={f.text} onChange={v => set('text', v)} rows={3} placeholder="e.g. Will give extra 3% on 500+ packs. Freight to Raipur on party's account. Sample set to be couriered…" /></div>
+      <div style={{ marginTop: 12 }}><Btn onClick={add}>+ Add note</Btn></div>
+    </div>
+    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 12 }}>
+      <div style={{ flex: '0 1 220px' }}><Sel value={noteVendor} onChange={setNoteVendor} placeholder="All vendors" options={state.sourcingVendors.map(v => ({ value: v.id, label: v.name }))} /></div>
+      <Chip v="All" active={only === 'all'} onClick={() => setOnly('all')} />
+      <Chip v="Open follow-ups" active={only === 'fu'} onClick={() => setOnly('fu')} color={C.amber} />
+    </div>
+    {list.length === 0 ? <div style={{ textAlign: 'center', color: C.sub, fontSize: 13, padding: 24 }}>No notes yet.</div> :
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>{list.map(n => {
+        const v = vendorById(n.vendorId); const due = n.followUp && !n.done && n.followUp <= today();
+        return <div key={n.id} style={{ ...cardBox, padding: 14, borderLeft: `3px solid ${n.followUp && !n.done ? C.amber : C.bdr}` }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <b style={{ fontSize: 13 }}>{v?.name || 'Unknown vendor'}</b><Badge v={n.tag} color={TAG_COLOR[n.tag] || 'gray'} /><span style={{ fontSize: 11, color: C.muted }}>{fmtD(n.date)}</span>
+            </div>
+            <IconBtn title="Delete" color={C.red} onClick={() => del(n.id)}>🗑</IconBtn>
+          </div>
+          <div style={{ fontSize: 13, color: C.txt, marginTop: 6, whiteSpace: 'pre-wrap' }}>{n.text}</div>
+          {n.followUp && <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 12, color: n.done ? C.green : due ? C.red : C.amber, cursor: 'pointer' }}>
+            <input type="checkbox" checked={!!n.done} onChange={() => toggleDone(n.id)} /> Follow-up {fmtD(n.followUp)}{n.done ? ' — done' : due ? ' — due' : ''}</label>}
+        </div>;
+      })}</div>}
+  </div>;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DEFAULTS
+// ═════════════════════════════════════════════════════════════════════════════
+function SettingsModal({ S, bump, toast, onClose }) {
+  const [f, setF] = useState({ marginPct: String(S.marginPct), marginMode: S.marginMode, gstPct: String(S.gstPct), itc: S.itc !== false ? 'yes' : 'no' });
+  const set = (k, v) => setF(x => ({ ...x, [k]: v }));
+  const submit = () => {
+    state.sourcingSettings = { ...state.sourcingSettings, marginPct: num(f.marginPct) ?? DEFAULT_SETTINGS.marginPct, marginMode: f.marginMode, gstPct: num(f.gstPct) ?? DEFAULT_SETTINGS.gstPct, itc: f.itc === 'yes' };
+    save.sourcingSettings(); bump(); toast('Defaults saved'); onClose();
+  };
+  return <Modal title="Sourcing defaults" onClose={onClose} width={520}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <Grid2>
+        <Inp label="Default margin %" type="number" value={f.marginPct} onChange={v => set('marginPct', v)} hint="Vendors and products can override it" />
+        <Sel label="Margin means" value={f.marginMode} onChange={v => set('marginMode', v)} options={[{ value: 'onsale', label: '% of selling price (like Inventory)' }, { value: 'markup', label: 'Markup % on cost' }]} />
+        <Inp label="Default GST %" type="number" value={f.gstPct} onChange={v => set('gstPct', v)} />
+        <Sel label="GST input credit" value={f.itc} onChange={v => set('itc', v)} options={[{ value: 'yes', label: 'We claim it — cost is ex-GST' }, { value: 'no', label: 'We do not — cost includes GST' }]} />
+      </Grid2>
+      <div style={{ fontSize: 12, color: C.sub, lineHeight: 1.6 }}>Selling price = cost ÷ (1 − margin) when margin is on selling price, or cost × (1 + margin) for markup. GST is then added to get the billed price. Changing these updates every product immediately.</div>
+    </div>
+    <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}><Btn variant="secondary" onClick={onClose}>Cancel</Btn><Btn onClick={submit}>Save</Btn></div>
+  </Modal>;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// EXCEL / CSV IMPORT
+// ═════════════════════════════════════════════════════════════════════════════
+const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const ALIASES = {
+  name: ['name', 'product', 'productname', 'item', 'itemname', 'description', 'particulars', 'article', 'articlename'],
+  code: ['code', 'sku', 'itemcode', 'model', 'modelno', 'articleno', 'artno', 'productcode'],
+  category: ['category', 'cat', 'group', 'type', 'segment'],
+  packQty: ['packqty', 'pack', 'pcsperpack', 'qtyperpack', 'stdpack', 'packsize', 'pcspack', 'innerqty', 'inner', 'masterqty', 'pcsbox', 'pcsperbox', 'qtybox'],
+  mrp: ['mrp', 'maxretailprice', 'mrpincl', 'mrpinclgst'],
+  dealer: ['dealer', 'dp', 'dealerprice', 'dealerrate', 'trade', 'tradeprice', 'rate', 'price', 'netrate', 'basicrate', 'distributorprice'],
+  per: ['per', 'unit', 'priceper', 'uom', 'rateper'],
+};
+function mapHeaders(headers) {
+  const map = {}; const used = new Set();
+  for (const key of Object.keys(ALIASES)) {
+    const hit = headers.find(h => !used.has(h) && ALIASES[key].includes(norm(h))) || headers.find(h => !used.has(h) && key !== 'per' && ALIASES[key].some(a => a.length > 3 && norm(h).includes(a)));
+    if (hit) { map[key] = hit; used.add(hit); }
+  }
+  return map;
+}
+
+function ImportModal({ S, bump, toast, onClose }) {
+  const [vendorId, setVendorId] = useState(state.sourcingVendors[0]?.id || '');
+  const [parsed, setParsed] = useState(null);      // Excel: {map, items, total}
+  const [bundle, setBundle] = useState(null);      // JSON: {vendors, products, notes} filtered to what is new
+  const fileRef = useRef(null);
+
+  const template = () => {
+    const ws = XLSX.utils.json_to_sheet([{ Name: 'Steel Tiffin 3 Tier', Code: 'ST-3', Category: 'Tiffin', 'Pcs per pack': 12, MRP: 450, 'Dealer price': 240, 'Price per': 'pc' }]);
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Products'); XLSX.writeFile(wb, 'sourcing-import-template.xlsx');
+  };
+  const onFile = async file => {
+    if (!file) return;
+    setParsed(null); setBundle(null);
+    try {
+      if (/\.json$/i.test(file.name)) {
+        const b = JSON.parse(await file.text());
+        if (!Array.isArray(b.vendors) || !Array.isArray(b.products)) { toast('This JSON is not a sourcing data bundle', 'error'); return; }
+        const haveV = new Set(state.sourcingVendors.map(v => v.id)), haveP = new Set(state.sourcingProducts.map(p => p.id)), haveN = new Set(state.sourcingNotes.map(n => n.id));
+        setBundle({
+          vendors: b.vendors.filter(v => !haveV.has(v.id)), products: b.products.filter(p => !haveP.has(p.id)), notes: (b.notes || []).filter(n => !haveN.has(n.id)),
+          total: { vendors: b.vendors.length, products: b.products.length, notes: (b.notes || []).length }, source: b.source,
+        });
+        return;
+      }
+      const wb = XLSX.read(await file.arrayBuffer());
+      const json = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
+      if (!json.length) { toast('The sheet is empty', 'error'); return; }
+      const map = mapHeaders(Object.keys(json[0]));
+      if (!map.name) { toast('Could not find a product-name column (try a header called "Name")', 'error'); return; }
+      const items = json.map(r => {
+        const per = String(r[map.per] || '').toLowerCase();
+        return { name: String(r[map.name]).trim(), code: map.code ? String(r[map.code]).trim() : '', category: map.category ? String(r[map.category]).trim() : '', packQty: Math.max(1, num(r[map.packQty]) || 1), mrp: map.mrp ? num(r[map.mrp]) : null, dealer: map.dealer ? num(r[map.dealer]) : null, quotedPer: /pack|box|doz|set|ctn|carton/.test(per) ? 'pack' : 'pc' };
+      }).filter(x => x.name && (x.mrp != null || x.dealer != null));
+      setParsed({ map, items, total: json.length });
+    } catch (e) { toast('Could not read that file', 'error'); }
+  };
+  const doImport = () => {
+    if (bundle) {
+      state.sourcingVendors = [...state.sourcingVendors, ...bundle.vendors]; save.sourcingVendors();
+      state.sourcingProducts = [...bundle.products, ...state.sourcingProducts]; save.sourcingProducts();
+      if (bundle.notes.length) { state.sourcingNotes = [...bundle.notes, ...state.sourcingNotes]; save.sourcingNotes(); }
+      bump(); toast(`Imported ${bundle.products.length} products from ${bundle.vendors.length} vendors`); onClose(); return;
+    }
+    if (!vendorId) { toast('Choose a vendor', 'error'); return; }
+    const now = new Date().toISOString();
+    state.sourcingProducts = [...parsed.items.map(x => ({ ...x, id: nid('P'), vendorId, notes: '', photos: [], ov: {}, status: 'new', orderPacks: 0, createdAt: now })), ...state.sourcingProducts];
+    save.sourcingProducts(); bump(); toast(`Imported ${parsed.items.length} products`); onClose();
+  };
+  const ready = bundle ? (bundle.products.length + bundle.vendors.length + bundle.notes.length) > 0 : !!parsed?.items.length;
+  return <Modal title="Import price list" onClose={onClose} width={640}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div style={{ fontSize: 12.5, color: C.sub, lineHeight: 1.6 }}>
+        <b>Excel / CSV</b> — first sheet, one product per row. Recognised columns: <b>Name</b>, Code, Category, <b>Pcs per pack</b>, <b>MRP</b>, <b>Dealer price</b>, Price per (pc / pack). Rows with no price are skipped. Discounts, GST and freight come from the vendor's terms.<br />
+        <b>JSON</b> — a sourcing data bundle (vendors, products and notes). Anything already imported is skipped, so it is safe to import twice.
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}><Label>File (.xlsx, .xls, .csv or .json)</Label><input ref={fileRef} type="file" accept=".xlsx,.xls,.csv,.json" onChange={e => onFile(e.target.files[0])} style={{ fontSize: 13 }} /></div>
+      {!bundle && <Grid2>
+        <Sel label="Import Excel rows into vendor" value={vendorId} onChange={setVendorId} placeholder="Choose vendor" options={state.sourcingVendors.map(v => ({ value: v.id, label: v.name }))} />
+        <div style={{ alignSelf: 'end' }}><Btn size="sm" variant="ghost" onClick={template}>⬇ Download Excel template</Btn></div>
+      </Grid2>}
+      {bundle && <div style={{ ...cardBox, background: C.bg, fontSize: 13, lineHeight: 1.7 }}>
+        <div><b>{bundle.vendors.length}</b> new vendors · <b>{bundle.products.length}</b> new products · <b>{bundle.notes.length}</b> new notes</div>
+        {(bundle.total.products - bundle.products.length) > 0 && <div style={{ color: C.sub }}>{bundle.total.products - bundle.products.length} products already in your catalogue are skipped.</div>}
+        {bundle.vendors.length > 0 && <div style={{ color: C.sub }}>Vendors: {bundle.vendors.map(v => v.name).join(', ')}</div>}
+        <div style={{ color: C.sub, fontSize: 12 }}>Source: {bundle.source || 'unknown'}. Prices are used as printed in the vendor's list — check each vendor's terms (GST included/extra, freight, discount) after importing.</div>
+      </div>}
+      {parsed && <div style={{ ...cardBox, background: C.bg }}>
+        <div style={{ fontSize: 13, marginBottom: 6 }}><b>{parsed.items.length}</b> of {parsed.total} rows ready. Columns matched: {Object.entries(parsed.map).map(([k, h]) => `${k} ← "${h}"`).join(', ')}</div>
+        <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
+          <thead><tr>{['Name', 'Pack', 'MRP', 'Dealer', 'Per'].map(h => <th key={h} style={{ textAlign: 'left', padding: '4px 6px', color: C.sub }}>{h}</th>)}</tr></thead>
+          <tbody>{parsed.items.slice(0, 6).map((x, i) => <tr key={i} style={{ borderTop: `1px solid ${C.bdr}` }}><td style={{ padding: '4px 6px' }}>{x.name}</td><td style={{ padding: '4px 6px' }}>{x.packQty}</td><td style={{ padding: '4px 6px' }}>{x.mrp ?? '—'}</td><td style={{ padding: '4px 6px' }}>{x.dealer ?? '—'}</td><td style={{ padding: '4px 6px' }}>{x.quotedPer}</td></tr>)}</tbody>
+        </table></div>
+      </div>}
+    </div>
+    <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}><Btn variant="secondary" onClick={onClose}>Cancel</Btn><Btn onClick={doImport} disabled={!ready}>{bundle ? 'Import everything' : `Import ${parsed ? parsed.items.length : ''} products`}</Btn></div>
+  </Modal>;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// COMPARE — same type of product, side by side across vendors
+// ═════════════════════════════════════════════════════════════════════════════
+// A product's `group` (e.g. "Casserole 2000 ml (steel body)") says which items
+// are like-for-like. Within a group everything is brought to one basis — our
+// effective landing cost per piece — so a GST-included list, a GST-extra list,
+// a carton charge or a flat discount all compare fairly.
+//
+// "Unpriced" = a vendor that only quotes an MRP and has no discount set yet.
+// Those can't be ranked, so instead we show the discount off MRP they would
+// have to give to match the cheapest priced alternative.
+const hasDiscount = c => c && (c.t.distPct || c.t.addlPct || c.t.cashPct);
+function buildCompare(rows, S, whatIf) {
+  const groups = new Map();
+  // A vendor is "MRP only" when (nearly) none of its products has a net price —
+  // e.g. a list with an MRP column and no dealer rate. A vendor that merely
+  // lacks a price on a few items is not, and the what-if discount skips it.
+  const tot = new Map(), unp = new Map();
+  for (const r of rows) if (r.p.group && r.calc) { tot.set(r.p.vendorId, (tot.get(r.p.vendorId) || 0) + 1); if (r.calc.basis === 'mrp' && !hasDiscount(r.calc)) unp.set(r.p.vendorId, (unp.get(r.p.vendorId) || 0) + 1); }
+  const mrpOnlyIds = new Set([...tot.keys()].filter(v => (unp.get(v) || 0) / tot.get(v) >= 0.8));
+  for (const r of rows) {
+    const g = (r.p.group || '').trim(); if (!g || !r.calc) continue;
+    let calc = r.calc, unpriced = false, assumed = false;
+    if (calc.basis === 'mrp' && !hasDiscount(calc)) {
+      if (whatIf > 0 && mrpOnlyIds.has(r.p.vendorId)) { calc = computePrice({ ...r.p, ov: { ...(r.p.ov || {}), distPct: whatIf } }, r.v, S); assumed = true; }
+      else unpriced = true;
+    }
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push({ ...r, calc, unpriced, assumed });
+  }
+  const out = [];
+  for (const [g, items] of groups) {
+    const priced = items.filter(i => !i.unpriced).sort((a, b) => a.calc.cost - b.calc.cost);
+    const best = priced[0] || null;
+    const bestByVendor = new Map();
+    for (const i of priced) if (!bestByVendor.has(i.p.vendorId)) bestByVendor.set(i.p.vendorId, i);
+    const vendorsPriced = bestByVendor.size;
+    const need = i => best && i.calc.mrpPc ? 100 * (1 - best.calc.cost * (i.calc.t.itc ? 1 + i.calc.t.gstPct / 100 : 1) / i.calc.mrpPc) : null;
+    const unp = items.filter(i => i.unpriced).map(i => ({ ...i, need: need(i) })).sort((a, b) => (a.need ?? 1e9) - (b.need ?? 1e9));
+    const worst = [...bestByVendor.values()].pop();
+    out.push({ g, items, priced, unpriced: unp, best, bestByVendor, vendorsPriced, spread: vendorsPriced > 1 ? worst.calc.cost / best.calc.cost - 1 : 0, vendors: new Set(items.map(i => i.p.vendorId)) });
+  }
+  out.mrpOnlyIds = mrpOnlyIds;
+  return out;
+}
+const needText = n => n == null ? 'no discount set' : n <= 0 ? 'cheaper even at MRP' : `needs ${pc(n, 0)} off MRP`;
+
+function CompareTab({ rows, S, mobile, setModal }) {
+  const [q, setQ] = useState('');
+  const [sel, setSel] = useState('');
+  const [onlyContested, setOnlyContested] = useState(true);
+  const [sort, setSort] = useState('name');
+  const [whatIf, setWhatIf] = useState('');
+  const wi = num(whatIf) || 0;
+  const all = buildCompare(rows, S, wi);
+  const vendors = state.sourcingVendors.filter(v => all.some(g => g.vendors.has(v.id))).sort((a, b) => a.name.localeCompare(b.name));
+  const mrpOnly = vendors.filter(v => all.mrpOnlyIds.has(v.id));
+
+  if (!all.length) return <div style={{ ...cardBox, textAlign: 'center', padding: '40px 20px', color: C.sub, fontSize: 13, lineHeight: 1.7 }}>
+    <div style={{ fontSize: 30 }}>⚖️</div>
+    Nothing to compare yet. Give products the same <b>comparison group</b> (e.g. "Casserole 2000 ml") across different vendors — in the product form — or import a data bundle that already has groups.<br />
+    <div style={{ marginTop: 12 }}><Btn variant="secondary" onClick={() => setModal({ type: 'import' })}>⬆ Import data</Btn></div></div>;
+
+  // ── detail view of one group ──
+  const cur = all.find(x => x.g === sel);
+  if (cur) {
+    const best = cur.best;
+    const cols = [
+      { key: 'v', label: 'Vendor', render: i => <b>{i.v?.name || '—'}</b> },
+      { key: 'n', label: 'Product', render: i => <div style={{ textAlign: 'left' }}>{i.p.name}{i.p.code ? <span style={{ color: C.muted }}> · {i.p.code}</span> : ''}{i.assumed && <div style={{ fontSize: 11, color: C.amber }}>at assumed {wi}% off MRP</div>}</div> },
+      { key: 'pk', label: 'Pack', align: 'right', render: i => `${i.calc.packQty} pcs` },
+      { key: 'mrp', label: 'MRP', align: 'right', render: i => rs(i.calc.mrpPc) },
+      { key: 'lp', label: 'Listed price', align: 'right', render: i => i.calc.dealerPc != null ? <div>{rs(i.calc.dealerPc)}<div style={{ fontSize: 11, color: C.sub }}>{i.calc.gstIncluded ? 'GST incl.' : `+${i.calc.t.gstPct}% GST`}</div></div> : '—' },
+      { key: 'c', label: 'Our landing /pc', align: 'right', render: i => i.unpriced ? <span style={{ color: C.amber, fontSize: 12 }}>MRP only</span> : <div><b>{rs(i.calc.cost)}</b><div style={{ fontSize: 11, color: C.sub }}>{pc(i.calc.pct.cost)} of MRP</div></div> },
+      { key: 'vs', label: 'vs cheapest', align: 'right', render: i => i.unpriced ? <span style={{ fontSize: 12, color: i.need != null && i.need > 60 ? C.red : i.need != null && i.need <= 0 ? C.green : C.amber }}>{needText(i.need)}</span>
+        : i === best ? <Badge v="Cheapest" color="green" /> : <span style={{ color: C.red, fontWeight: 600 }}>+{((i.calc.cost / best.calc.cost - 1) * 100).toFixed(0)}%</span> },
+      { key: 'm', label: 'Margin at MRP', align: 'right', render: i => i.unpriced ? '—' : <div>{pc(i.calc.marginAtMrpPct)}<div style={{ fontSize: 11, color: C.sub }}>{rs(i.calc.marginAtMrp)}/pc</div></div> },
+      { key: 'pp', label: 'Cost / pack', align: 'right', render: i => i.unpriced ? '—' : rs0(i.calc.cost * i.calc.packQty) },
+      { key: 'st', label: '', render: i => <span style={{ fontSize: 16, color: isShort(i.p) ? C.amber : C.muted }}>{isShort(i.p) ? '★' : ''}</span> },
+    ];
+    const list = [...cur.priced, ...cur.unpriced];
+    return <div>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
+        <Btn size="sm" variant="secondary" onClick={() => setSel('')}>← All groups</Btn>
+        <div style={{ fontSize: 16, fontWeight: 800 }}>{cur.g}</div>
+        <span style={{ fontSize: 12, color: C.sub }}>{cur.items.length} items · {cur.vendors.size} vendors</span>
+      </div>
+      {best && <div style={{ ...cardBox, marginBottom: 12, background: C.greenSoft, borderColor: C.green + '55', fontSize: 13 }}>
+        Cheapest here: <b>{best.v?.name}</b> — {best.p.name} at <b>{rs(best.calc.cost)}</b>/pc ({pc(best.calc.pct.cost)} of MRP, <b>{pc(best.calc.marginAtMrpPct)}</b> margin if sold at MRP).
+        {cur.vendorsPriced > 1 && <> Best-to-worst vendor spread: <b>{pc(cur.spread * 100, 0)}</b>.</>}
+      </div>}
+      <div style={{ ...cardBox, padding: mobile ? 10 : 6, overflowX: 'auto' }}>
+        <CardTable mobile={mobile} rows={list} keyFn={i => i.p.id} columns={cols} onRowClick={i => setModal({ type: 'detail', id: i.p.id })}
+          rowStyle={i => i === best ? { background: C.greenSoft } : i.unpriced ? { background: '#FAFAFA', opacity: .85 } : null} />
+      </div>
+      <div style={{ fontSize: 11.5, color: C.muted, marginTop: 8 }}>"Our landing" is ex-GST after discounts and freight{S.itc === false ? '' : ' (GST input credit claimed)'}; "needs … off MRP" is the discount a MRP-only vendor would have to give to match the cheapest priced item. Tap a row for the full price breakup.</div>
+    </div>;
+  }
+
+  // ── overview matrix ──
+  let list = all.filter(g => (!onlyContested || g.vendorsPriced >= 2 || (g.vendorsPriced >= 1 && g.unpriced.length)) && (!q || g.g.toLowerCase().includes(q.toLowerCase())));
+  list = [...list].sort(sort === 'spread' ? (a, b) => b.spread - a.spread : (a, b) => a.g.localeCompare(b.g));
+
+  // vendor scorecard over contested groups (2+ priced vendors)
+  const contested = all.filter(g => g.vendorsPriced >= 2);
+  const score = vendors.map(v => {
+    let played = 0, wins = 0, prem = 0;
+    for (const g of contested) { const mine = g.bestByVendor.get(v.id); if (!mine) continue; played++; if (g.best.p.vendorId === v.id) wins++; prem += mine.calc.cost / g.best.calc.cost - 1; }
+    const pcts = rows.filter(r => r.p.vendorId === v.id && r.calc && !(r.calc.basis === 'mrp' && !hasDiscount(r.calc)) && r.calc.pct.cost != null).map(r => r.calc.pct.cost).sort((a, b) => a - b);
+    return { v, played, wins, prem: played ? prem / played * 100 : null, med: pcts.length ? pcts[Math.floor(pcts.length / 2)] : null, n: pcts.length };
+  });
+
+  return <div>
+    <div style={{ ...cardBox, marginBottom: 14, padding: 0, overflowX: 'auto' }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 520 }}>
+        <thead><tr>{['Vendor', 'Groups compared', 'Cheapest in', 'Avg. above cheapest', 'Median landing / MRP'].map((h, i) => <th key={h} style={{ padding: '10px', textAlign: i ? 'right' : 'left', fontSize: 11, color: C.sub, textTransform: 'uppercase', letterSpacing: .4 }}>{h}</th>)}</tr></thead>
+        <tbody>{score.map(s => <tr key={s.v.id} style={{ borderTop: `1px solid ${C.bdr}` }}>
+          <td style={{ padding: '8px 10px', fontWeight: 700, fontSize: 13 }}>{s.v.name}{mrpOnly.includes(s.v) && <span style={{ marginLeft: 6 }}><Badge v="MRP only" color="amber" /></span>}</td>
+          <td style={{ padding: '8px 10px', textAlign: 'right', fontSize: 13 }}>{s.played || '—'}</td>
+          <td style={{ padding: '8px 10px', textAlign: 'right', fontSize: 13, color: s.wins ? C.green : C.sub, fontWeight: s.wins ? 700 : 400 }}>{s.played ? `${s.wins} of ${s.played}` : '—'}</td>
+          <td style={{ padding: '8px 10px', textAlign: 'right', fontSize: 13 }}>{s.prem != null ? pc(s.prem, 0) : '—'}</td>
+          <td style={{ padding: '8px 10px', textAlign: 'right', fontSize: 13 }}>{s.med != null ? `${pc(s.med)} (${s.n})` : <span style={{ color: C.muted }}>no dealer price</span>}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>
+
+    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 10 }}>
+      <div style={{ flex: '1 1 200px' }}><Inp value={q} onChange={setQ} placeholder="Find a group — kettle, casserole, 750 ml…" /></div>
+      <div style={{ flex: '0 1 170px' }}><Sel value={sort} onChange={setSort} options={[{ value: 'name', label: 'Sort: name' }, { value: 'spread', label: 'Sort: biggest price gap' }]} /></div>
+      {mrpOnly.length > 0 && <div style={{ flex: '0 1 230px' }}><Inp label={`What if ${mrpOnly.map(v => v.name.split(' ')[0]).join(', ')} gave …% off MRP`} type="number" value={whatIf} onChange={setWhatIf} placeholder="e.g. 50" /></div>}
+      <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: C.sub, cursor: 'pointer', paddingBottom: 9 }}><input type="checkbox" checked={onlyContested} onChange={e => setOnlyContested(e.target.checked)} /> Only groups with 2+ vendors</label>
+    </div>
+
+    <div style={{ ...cardBox, padding: 0, overflowX: 'auto' }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 160 + vendors.length * 130 }}>
+        <thead><tr style={{ borderBottom: `1.5px solid ${C.bdr}` }}>
+          <th style={{ padding: '10px', textAlign: 'left', fontSize: 11, color: C.sub, textTransform: 'uppercase', letterSpacing: .4 }}>{list.length} groups — cheapest landing /pc</th>
+          {vendors.map(v => <th key={v.id} style={{ padding: '10px', textAlign: 'right', fontSize: 11, color: C.sub, textTransform: 'uppercase', letterSpacing: .4 }}>{v.name}</th>)}
+          <th style={{ padding: '10px', textAlign: 'right', fontSize: 11, color: C.sub, textTransform: 'uppercase' }}>Gap</th>
+        </tr></thead>
+        <tbody>{list.map(g => <tr key={g.g} onClick={() => setSel(g.g)} style={{ borderBottom: `1px solid ${C.bdr}`, cursor: 'pointer' }}>
+          <td style={{ padding: '8px 10px', fontSize: 13, fontWeight: 600 }}>{g.g}<div style={{ fontSize: 11, color: C.muted, fontWeight: 400 }}>{g.items.length} items</div></td>
+          {vendors.map(v => {
+            const mine = g.bestByVendor.get(v.id); const un = g.unpriced.find(i => i.p.vendorId === v.id);
+            if (mine) { const isBest = mine === g.best; return <td key={v.id} style={{ padding: '8px 10px', textAlign: 'right', fontSize: 13, background: isBest ? C.greenSoft : 'transparent', fontVariantNumeric: 'tabular-nums' }}>
+              <b style={{ color: isBest ? C.greenBright : C.txt }}>{rs0(mine.calc.cost)}</b>{mine.assumed && <span title="assumed discount" style={{ color: C.amber }}> *</span>}
+              <div style={{ fontSize: 11, color: isBest ? C.green : C.red }}>{isBest ? 'cheapest' : `+${((mine.calc.cost / g.best.calc.cost - 1) * 100).toFixed(0)}%`}</div></td>; }
+            if (un) return <td key={v.id} style={{ padding: '8px 10px', textAlign: 'right', fontSize: 12, color: C.amber }}>MRP {rs0(un.calc.mrpPc)}<div style={{ fontSize: 11, color: un.need != null && un.need <= 0 ? C.green : C.amber }}>{un.need != null && un.need <= 0 ? 'cheaper at MRP' : un.need != null ? `needs ${pc(un.need, 0)} off` : 'no discount set'}</div></td>;
+            return <td key={v.id} style={{ padding: '8px 10px', textAlign: 'right', color: C.muted }}>—</td>;
+          })}
+          <td style={{ padding: '8px 10px', textAlign: 'right', fontSize: 13, color: g.spread > .25 ? C.red : C.sub }}>{g.vendorsPriced > 1 ? pc(g.spread * 100, 0) : '—'}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>
+    <div style={{ fontSize: 11.5, color: C.muted, marginTop: 8, lineHeight: 1.6 }}>Each cell is that vendor's cheapest item in the group (ex-GST landing cost per piece, after discounts, GST treatment and freight). Cheapest is not always best — open a group to check the actual products (quality tier, brand, size). {wi > 0 && <span style={{ color: C.amber }}>* = at the assumed {wi}% off MRP.</span>}</div>
+  </div>;
+}

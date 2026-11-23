@@ -12,6 +12,7 @@ import * as XLSX from 'xlsx';
 import { C, fmt, fmtL, fmtD, today, uid, ROUTES, ACCOUNTS, ACC_MAP, TXN_CATEGORIES, HISTORICAL_EXPENSES, TAG_COLORS, APP_VERSION } from './constants.js';
 import { DB } from './db.js';
 import { supabase } from './supabaseClient.js';
+import SourcingModule from './Sourcing.jsx';
 import { state, save, loadAll, updatePartyPhone, getBestRate, gPS, getPrevItems, parseQty, parseResponse, getAccBal, getSupplierBal, getCustomerBal, getPartyNetBal, getPartyBills, getSupplierBills, getBestPurchRate, getAllCustomerMetrics, getAllVendorMetrics, getExpenseReport, setCategoryBiz, getCategorySubLedger, getAllItemRows, getItemMetrics, getAllItemMetrics, getExpectedStockMap, getReservedStockMap, getFifoStockMap, getItemLandingCost, getFifoSaleMarginMap, getFifoSaleCosts, getFifoProfitInRange, getExpensesInRange, hideFromDashboardOOS, unhideFromDashboardOOS, getReorderItems, setReorderLevel, getSaleProfitAnalysis, getItemMarginByParty, getProfitBreakdownInRange, getCustomerProfitSummary, getRecentModeSaleRate, getMonthlyBI, getMonthlyBIByCategory, getSalesProfitByCategory, getPnL, getBalanceSheet, getRepairExpenseTotal, splitPosNegItems, recordCityTransport, getTopTransportersForCity, getAllTransporterNames, subscribeLive, getItemCustomerName, setItemCustomerName, PARTY_INVOICES, PARTY_HISTORY, SUPPLIER_HISTORY, ACCOUNT_OB, ACCOUNT_HISTORY, applyTemplate, DEFAULT_TEMPLATES, describeOrder, getSalesFollowupCandidates, hideSalesFollowup, unhideSalesFollowup, getLastSupplierForItem, hideCategoryFromAnalytics, unhideCategoryFromAnalytics } from './store.js';
 
 // ── CONVENIENT ALIASES (same pattern as monolith) ─────────────────────────────
@@ -629,14 +630,15 @@ const NAV = [
   {id:'sales-log',  label:'Sales Log',   icon:<SvgIcon d="M4 6h16M4 10h16M4 14h10"/>},
   {id:'deliveries', label:'Deliveries',  icon:<SvgIcon d="M1 3h15v13H1zM16 8h4l3 3v5h-7V8z" d2="M5.5 21a2.5 2.5 0 100-5 2.5 2.5 0 000 5zM18.5 21a2.5 2.5 0 100-5 2.5 2.5 0 000 5z"/>},
   {id:'purch-log',  label:'Purchases',   icon:<SvgIcon d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" stroke={false}/>},
-  {id:'team',       label:'Team',        icon:<SvgIcon d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2" d2="M9 11a4 4 0 100-8 4 4 0 000 8zm8-5a3 3 0 010 6M23 21v-2a4 4 0 00-3-3.87"/>},
+  {id:'sourcing',   label:'Sourcing',    icon:<SvgIcon d="M9 11l3 3L22 4" d2="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/>},
+  {id:'team',       label:'Team',       icon:<SvgIcon d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2" d2="M9 11a4 4 0 100-8 4 4 0 000 8zm8-5a3 3 0 010 6M23 21v-2a4 4 0 00-3-3.87"/>},
   {id:'settings',   label:'Settings',    icon:<SvgIcon d="M12 15a3 3 0 100-6 3 3 0 000 6z" d2="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/>},
 ];
 
 // Modules that expose cost/margin/profit figures or team management — hidden
 // from the nav and blocked (restricted-access message instead of content)
 // for the 'staff' role. See useRole()/computeRole() above.
-const OWNER_ONLY_NAV = new Set(['accounts','reports','insights','team','profit']);
+const OWNER_ONLY_NAV = new Set(['accounts','reports','insights','team','profit','sourcing']);
 
 // Curated 4-tab set for the mobile bottom tab bar — a deliberate subset of
 // NAV (not NAV.slice(0,5)), in a fixed order chosen for what's reached most
@@ -12131,6 +12133,7 @@ function App(){
       case'insights':   return role==='owner'?<BusinessIntelligence/>:<RestrictedAccess/>;
       case'profit':     return role==='owner'?<ProfitAnalysisModule/>:<RestrictedAccess/>;
       case'team':       return role==='owner'?<TeamModule/>:<RestrictedAccess/>;
+      case'sourcing':   return role==='owner'?<SourcingModule/>:<RestrictedAccess/>;
       case'sales-log':  return <SalesLog/>;
       case'deliveries': return <DeliveriesModule/>;
       case'purch-log':  return <PurchLog/>;
@@ -12247,5 +12250,9 @@ function App(){
     {doneSale&&<InvoiceModal sale={doneSale} party={state.parties.find(p=>p.id===doneSale.partyId)||{name:doneSale.partyName,phone:''}} onClose={()=>setDoneSale(null)}/>}
   </div>;
 }
+
+// Shared UI primitives, reused by Sourcing.jsx (which imports them back from
+// here — a circular import, harmless because they're only used at render time).
+export { Btn, IconBtn, Inp, Sel, Modal, Grid2, SectionHead, StatCard, Chip, Badge, CardTable, useToast, useIsMobile, usePersistedTab };
 
 export default App;

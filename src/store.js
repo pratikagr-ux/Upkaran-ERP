@@ -1979,6 +1979,17 @@ export const state = {
   // they just don't get a row (or count toward totals) in Category
   // Analytics until unhidden from the same screen's "Hidden (n)" sub-view.
   hiddenCategories: [],
+  // Sourcing module (vendor-tour catalogues & price lists — see Sourcing.jsx
+  // and sourcingCalc.js). Vendors hold default price terms; products hold the
+  // quoted prices + per-product overrides + shortlist/order status; notes are
+  // the visit discussions; photos maps 'loc:<id>' → data-URL for catalogue
+  // images that could not go to Supabase Storage (kept in their own key so
+  // saving a product never re-uploads image bytes).
+  sourcingVendors:  [],
+  sourcingProducts: [],
+  sourcingNotes:    [],
+  sourcingPhotos:   {},
+  sourcingSettings: {},
   loaded:           false,
 };
 
@@ -2042,6 +2053,15 @@ export const save = {
   // would remount the open screen (liveTick key) on every keystroke batch.
   supplierReconciliationsSilent: mkSilent('data:supplierReconciliations', () => state.supplierReconciliations),
   hiddenCategories: mk('data:hiddenCategories', () => state.hiddenCategories),
+  // Sourcing saves are all silent: the module edits inside modals and keeps
+  // its own filters/tabs, and a notifying save would remount it (liveTick key)
+  // and wipe whatever form was open. The module re-renders itself instead;
+  // other tabs/devices still get live updates through the storage/Realtime path.
+  sourcingVendors:  mkSilent('data:sourcingVendors',  () => state.sourcingVendors),
+  sourcingProducts: mkSilent('data:sourcingProducts', () => state.sourcingProducts),
+  sourcingNotes:    mkSilent('data:sourcingNotes',    () => state.sourcingNotes),
+  sourcingPhotos:   mkSilent('data:sourcingPhotos',   () => state.sourcingPhotos),
+  sourcingSettings: mkSilent('data:sourcingSettings', () => state.sourcingSettings),
 };
 
 // ── Dashboard: Out of Stock hide/unhide (request #4) ────────────────────────
@@ -2211,6 +2231,9 @@ const STORAGE_KEY_TO_STATE = {
   'data:dashboardHiddenOOS':'dashboardHiddenOOS', 'data:salesFollowupHidden':'salesFollowupHidden',
   'data:waGroups':'waGroups', 'data:hiddenCategories':'hiddenCategories',
   'data:supplierReconciliations':'supplierReconciliations',
+  'data:sourcingVendors':'sourcingVendors', 'data:sourcingProducts':'sourcingProducts',
+  'data:sourcingNotes':'sourcingNotes', 'data:sourcingPhotos':'sourcingPhotos',
+  'data:sourcingSettings':'sourcingSettings',
 };
 const liveListeners = new Set();
 export function subscribeLive(fn) { liveListeners.add(fn); return () => liveListeners.delete(fn); }
@@ -2315,6 +2338,15 @@ export async function loadAll() {
     if (waGroups)         state.waGroups          = waGroups;
     if (hiddenCategories) state.hiddenCategories  = hiddenCategories;
     if (supplierReconciliations) state.supplierReconciliations = supplierReconciliations;
+    const [sourcingVendors, sourcingProducts, sourcingNotes, sourcingPhotos, sourcingSettings] = await Promise.all([
+      DB.get('data:sourcingVendors'), DB.get('data:sourcingProducts'), DB.get('data:sourcingNotes'),
+      DB.get('data:sourcingPhotos'), DB.get('data:sourcingSettings'),
+    ]);
+    if (sourcingVendors)  state.sourcingVendors  = sourcingVendors;
+    if (sourcingProducts) state.sourcingProducts = sourcingProducts;
+    if (sourcingNotes)    state.sourcingNotes    = sourcingNotes;
+    if (sourcingPhotos)   state.sourcingPhotos   = sourcingPhotos;
+    if (sourcingSettings) state.sourcingSettings = sourcingSettings;
     // One-time migration: persisted items predate two corrections in the seed
     // data — (1) `purch` used to be a flat 22% of `sale` instead of a real
     // rate, hiding per-item margins, and (2) `stock`/`stockValue` weren't yet
