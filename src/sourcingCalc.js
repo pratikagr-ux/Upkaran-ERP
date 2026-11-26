@@ -31,7 +31,7 @@ export const DEFAULT_SETTINGS = {
 
 // Terms that can be set on a vendor (default for all its products) and
 // overridden on a single product. `undefined`/null/'' means "inherit".
-export const TERM_KEYS = ['basis', 'distPct', 'addlPct', 'cashPct', 'gstPct', 'gstIncl', 'freightMode', 'freightVal', 'marginPct'];
+export const TERM_KEYS = ['basis', 'distPct', 'addlPct', 'cashPct', 'transDiscPct', 'gstPct', 'gstIncl', 'freightMode', 'freightVal', 'marginPct', 'dealerDiscPct', 'discMode', 'landingGst'];
 
 export const has = v => v !== undefined && v !== null && v !== '' && !(typeof v === 'number' && isNaN(v));
 export const num = v => { if (!has(v)) return null; const n = Number(v); return isNaN(n) ? null : n; };
@@ -49,13 +49,18 @@ export function resolveTerms(product, vendor, settings) {
     distPct:     n0(pick(ov.distPct, vt.distPct, 0)),
     addlPct:     n0(pick(ov.addlPct, vt.addlPct, 0)),
     cashPct:     n0(pick(ov.cashPct, vt.cashPct, 0)),
+    transDiscPct: n0(pick(ov.transDiscPct, vt.transDiscPct, 0)),   // vendor's discount towards transportation
     gstPct:      n0(pick(ov.gstPct, vt.gstPct, s.gstPct)),
     gstIncl:     pick(ov.gstIncl, vt.gstIncl, 'auto'),             // 'auto' | 'incl' | 'excl'
     freightMode: pick(ov.freightMode, vt.freightMode, 'none'),     // 'none' | 'pct' | 'pc' | 'pack'
     freightVal:  n0(pick(ov.freightVal, vt.freightVal, 0)),
     marginPct:   n0(pick(ov.marginPct, vt.marginPct, s.marginPct)),
     marginMode:  s.marginMode,
-    itc:         s.itc !== false,
+    dealerDiscPct: n0(pick(ov.dealerDiscPct, vt.dealerDiscPct, 0)), // discount WE give our dealers off our selling price
+    discMode:    pick(ov.discMode, vt.discMode, 'seq'),            // 'seq' = each discount on the running price, 'flat' = each on the list price
+    // Whether landing cost carries GST. 'incl' = GST is part of our cost (no input credit);
+    // 'excl' = we claim input credit so cost is ex-GST; blank = follow the global setting.
+    itc:         (() => { const l = pick(ov.landingGst, vt.landingGst, ''); return l === 'incl' ? false : l === 'excl' ? true : s.itc !== false; })(),
   };
   t._src = Object.fromEntries(TERM_KEYS.map(k => [k, src(k)]));
   return t;
@@ -84,12 +89,15 @@ export function computePrice(product, vendor, settings) {
   const gstIncluded = t.gstIncl === 'incl' ? true : t.gstIncl === 'excl' ? false : basis === 'mrp';
   const g = t.gstPct / 100;
 
-  const distAmt = base * t.distPct / 100;
-  const afterDist = base - distAmt;
-  const addlAmt = afterDist * t.addlPct / 100;
-  const afterAddl = afterDist - addlAmt;
-  const cashAmt = afterAddl * t.cashPct / 100;
-  const net = afterAddl - cashAmt;
+  // Discounts come off the list price (which carries GST when `gstIncluded`).
+  const seq = t.discMode !== 'flat';
+  let run = base;
+  const take = pct => { const a = (seq ? run : base) * pct / 100; run -= a; return a; };
+  const distAmt = take(t.distPct);
+  const addlAmt = take(t.addlPct);
+  const cashAmt = take(t.cashPct);
+  const transDiscAmt = take(t.transDiscPct);
+  const net = run;
 
   let taxable, gstAmt, invoice;
   if (gstIncluded) { invoice = net; taxable = net / (1 + g); gstAmt = invoice - taxable; }
@@ -104,36 +112,54 @@ export function computePrice(product, vendor, settings) {
   const landingEx = taxable + freight;
   const cost = t.itc ? landingEx : landingIncl;
 
-  // Selling side
+  // Selling side. With input credit our cost is ex-GST, so selling price is built ex-GST and GST added on top.
+  // Without it our cost already carries GST, so the selling price built from it is the GST-inclusive price.
   const m = t.marginPct / 100;
-  let sellEx = null;
-  if (t.marginMode === 'markup') sellEx = cost * (1 + m);
-  else if (m < 1) sellEx = cost / (1 - m);
-  const sellIncl = sellEx != null ? sellEx * (1 + g) : null;
-  const marginAmt = sellEx != null ? sellEx - cost : null;
+  let sellBase = null;
+  if (t.marginMode === 'markup') sellBase = cost * (1 + m);
+  else if (m < 1) sellBase = cost / (1 - m);
+  let sellEx = null, sellIncl = null;
+  if (sellBase != null) {
+    if (t.itc) { sellEx = sellBase; sellIncl = sellBase * (1 + g); }
+    else { sellIncl = sellBase; sellEx = sellBase / (1 + g); }
+  }
+  const marginAmt = sellBase != null ? sellBase - cost : null;
+  const dealerDiscAmt = sellIncl != null ? sellIncl * t.dealerDiscPct / 100 : null;
+  const dealerNet = sellIncl != null ? sellIncl - dealerDiscAmt : null;
 
   // What the margin would be if we could only sell at MRP (MRP is GST-inclusive)
-  let marginAtMrp = null, marginAtMrpPct = null;
+  let marginAtMrp = null, marginAtMrpPct = null, marginAtMrpEx = null, marginAtMrpExPct = null;
   if (mrpPc != null) {
     const sellAtMrpEx = mrpPc / (1 + g);
-    marginAtMrp = sellAtMrpEx - cost;
-    marginAtMrpPct = sellAtMrpEx > 0 ? marginAtMrp / sellAtMrpEx * 100 : null;
+    marginAtMrpEx = sellAtMrpEx - landingEx;
+    marginAtMrpExPct = sellAtMrpEx > 0 ? marginAtMrpEx / sellAtMrpEx * 100 : null;
+    if (t.itc) { marginAtMrp = marginAtMrpEx; marginAtMrpPct = marginAtMrpExPct; }
+    else { marginAtMrp = mrpPc - cost; marginAtMrpPct = mrpPc > 0 ? marginAtMrp / mrpPc * 100 : null; }
   }
   if (sellIncl != null && mrpPc != null && sellIncl > mrpPc + 0.005) warnings.push('Selling price (incl. GST) exceeds MRP — margin not achievable at this %');
   if (mrpPc != null && dealerPc != null && dealerPc > mrpPc) warnings.push('Dealer price is higher than MRP — check the figures');
+
+  // Price-sheet figures: everything on a GST-inclusive footing, in the order the sheet reads.
+  const f = gstIncluded ? 1 : (1 + g);
+  const listIncl = base * f;
+  const sheet = {
+    listIncl, priceBeforeGst: listIncl / (1 + g), gstOnList: listIncl - listIncl / (1 + g),
+    dist: distAmt * f, addl: addlAmt * f, cash: cashAmt * f, transDisc: transDiscAmt * f, netIncl: net * f,
+    transportCharge: freight, landing: landingIncl,
+  };
 
   const pctMrp = x => (mrpPc ? x / mrpPc * 100 : null);
 
   return {
     t, basis, gstIncluded, packQty, warnings,
     mrpPc, dealerPc, base,
-    distAmt, afterDist, addlAmt, afterAddl, cashAmt, net,
+    distAmt, addlAmt, cashAmt, transDiscAmt, net, sheet,
     taxable, gstAmt, invoice, freight,
     landingIncl, landingEx, cost,
-    sellEx, sellIncl, marginAmt,
-    marginPctOnSale: sellEx ? marginAmt / sellEx * 100 : null,
+    sellEx, sellIncl, marginAmt, dealerDiscAmt, dealerNet,
+    marginPctOnSale: sellBase ? marginAmt / sellBase * 100 : null,
     markupPct: cost ? marginAmt / cost * 100 : null,
-    marginAtMrp, marginAtMrpPct,
+    marginAtMrp, marginAtMrpPct, marginAtMrpEx, marginAtMrpExPct,
     pct: {
       base: pctMrp(base), dist: pctMrp(distAmt), addl: pctMrp(addlAmt), cash: pctMrp(cashAmt), net: pctMrp(net),
       taxable: pctMrp(taxable), gst: pctMrp(gstAmt), invoice: pctMrp(invoice), freight: pctMrp(freight),
@@ -148,10 +174,11 @@ export function computePrice(product, vendor, settings) {
 export function sellAtMargin(calc, marginPct) {
   if (!calc) return null;
   const m = marginPct / 100;
-  const sellEx = calc.t.marginMode === 'markup' ? calc.cost * (1 + m) : (m < 1 ? calc.cost / (1 - m) : null);
-  if (sellEx == null) return null;
-  const sellIncl = sellEx * (1 + calc.t.gstPct / 100);
-  return { sellEx, sellIncl, marginAmt: sellEx - calc.cost, pctMrp: calc.mrpPc ? sellIncl / calc.mrpPc * 100 : null };
+  const base = calc.t.marginMode === 'markup' ? calc.cost * (1 + m) : (m < 1 ? calc.cost / (1 - m) : null);
+  if (base == null) return null;
+  const g = 1 + calc.t.gstPct / 100;
+  const sellEx = calc.t.itc ? base : base / g, sellIncl = calc.t.itc ? base * g : base;
+  return { sellEx, sellIncl, marginAmt: base - calc.cost, pctMrp: calc.mrpPc ? sellIncl / calc.mrpPc * 100 : null };
 }
 
 // One order line → money. `packs` is the number of standard packs ordered.

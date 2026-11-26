@@ -14,7 +14,7 @@
 // Saves here are silent (see store.js) so open forms are never remounted;
 // this module re-renders itself through `bump`.
 // ─────────────────────────────────────────────────────────────────────────────
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, Fragment } from 'react';
 import * as XLSX from 'xlsx';
 import { C, fmt, fmtD, today } from './constants.js';
 import { DB } from './db.js';
@@ -87,6 +87,8 @@ function Thumb({ refs, size = 42, onClick }) {
 }
 
 // ── tiny form bits ───────────────────────────────────────────────────────────
+// Select the box's contents on focus (deferred so the click that focused it doesn't clear the selection) — typing then replaces the number.
+const selectAll = e => { const t = e.target; setTimeout(() => { try { t.select(); } catch (_) {} }, 0); };
 function Label({ children }) { return <label style={{ fontSize: 11, fontWeight: 700, color: C.sub, textTransform: 'uppercase', letterSpacing: .5 }}>{children}</label>; }
 function TextArea({ label, value, onChange, placeholder, rows = 3 }) {
   return <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
@@ -109,8 +111,8 @@ function QtyInput({ value, onCommit, width = 70 }) {
   const [v, setV] = useState(value == null || value === 0 ? '' : String(value));
   useEffect(() => { setV(value == null || value === 0 ? '' : String(value)); }, [value]);
   const commit = () => { const n = num(v); if ((n ?? 0) !== (value ?? 0)) onCommit(n ?? 0); };
-  return <input type="number" min="0" value={v} onChange={e => setV(e.target.value)} onBlur={commit}
-    onKeyDown={e => { if (e.key === 'Enter') e.target.blur(); }} onClick={e => e.stopPropagation()}
+  return <input type="text" inputMode="decimal" value={v} onChange={e => setV(e.target.value)} onBlur={commit} onFocus={selectAll}
+    onKeyDown={e => { if (e.key === 'Enter') e.target.blur(); }} onClick={e => { e.stopPropagation(); e.target.select(); }}
     style={{ width, padding: '6px 8px', borderRadius: 6, border: `1.5px solid ${C.bdr}`, fontSize: 13, textAlign: 'right', fontFamily: 'inherit' }} />;
 }
 const cardBox = { background: C.surf, border: `1px solid ${C.bdr}`, borderRadius: 8, padding: 16 };
@@ -135,6 +137,7 @@ export default function SourcingModule() {
 
   const tabs = [
     ['catalogue', `Catalogue (${rows.length})`],
+    ['sheet', 'Price Sheet'],
     ['compare', `Compare (${new Set(rows.filter(r => r.p.group).map(r => r.p.group)).size} groups)`],
     ['vendors', `Vendors (${state.sourcingVendors.length})`],
     ['plan', `Shortlist & Order (${nShort})`],
@@ -156,6 +159,7 @@ export default function SourcingModule() {
     </div>
 
     {tab === 'catalogue' && <CatalogueTab {...ctx} />}
+    {tab === 'sheet' && <SheetTab {...ctx} />}
     {tab === 'compare' && <CompareTab {...ctx} />}
     {tab === 'vendors' && <VendorsTab {...ctx} setTab={setTab} setNoteVendor={setNoteVendor} />}
     {tab === 'plan' && <PlanTab {...ctx} />}
@@ -236,9 +240,9 @@ function CatalogueTab({ rows, S, bump, toast, mobile, setModal, vendorF, setVend
     { key: 'pack', label: 'Pack', align: 'right', render: r => `${r.p.packQty || 1} pcs` },
     { key: 'mrp', label: 'MRP /pc', align: 'right', render: r => r.calc ? rs(r.calc.mrpPc) : '—' },
     { key: 'dealer', label: 'Dealer /pc', align: 'right', render: r => r.calc ? rs(r.calc.dealerPc) : '—' },
-    { key: 'cost', label: 'Landing /pc', align: 'right', render: r => r.calc ? <div><b>{rs(r.calc.cost)}</b><div style={{ fontSize: 11, color: C.sub }}>incl GST {rs(r.calc.landingIncl)}</div></div> : '—' },
-    { key: 'pm', label: '% of MRP', align: 'right', render: r => r.calc ? <div><b style={{ color: C.blue }}>{pc(r.calc.pct.cost)}</b><div style={{ fontSize: 11, color: C.sub }}>incl GST {pc(r.calc.pct.landingIncl)}</div></div> : '—' },
-    { key: 'sell', label: 'Sell /pc', align: 'right', render: r => r.calc ? <div><b>{rs(r.calc.sellEx)}</b><div style={{ fontSize: 11, color: C.sub }}>billed {rs(r.calc.sellIncl)}</div></div> : '—' },
+    { key: 'cost', label: 'Landing /pc', align: 'right', render: r => r.calc ? <div><b>{rs(r.calc.cost)}</b><div style={{ fontSize: 11, color: C.sub }}>{r.calc.t.itc ? `incl GST ${rs(r.calc.landingIncl)}` : `ex-GST ${rs(r.calc.landingEx)}`}</div></div> : '—' },
+    { key: 'pm', label: '% of MRP', align: 'right', render: r => r.calc ? <div><b style={{ color: C.blue }}>{pc(r.calc.pct.cost)}</b><div style={{ fontSize: 11, color: C.sub }}>{r.calc.t.itc ? `incl GST ${pc(r.calc.pct.landingIncl)}` : `ex-GST ${pc(r.calc.pct.landingEx)}`}</div></div> : '—' },
+    { key: 'sell', label: 'Sell /pc', align: 'right', render: r => r.calc ? <div><b>{rs(r.calc.t.itc ? r.calc.sellEx : r.calc.sellIncl)}</b><div style={{ fontSize: 11, color: C.sub }}>{r.calc.t.itc ? `billed ${rs(r.calc.sellIncl)}` : 'incl. GST'}</div></div> : '—' },
     { key: 'mg', label: 'Margin', align: 'right', render: r => r.calc ? <div><b style={{ color: C.green }}>{r.calc.t.marginPct}%</b> · {rs(r.calc.marginAmt)}<div style={{ fontSize: 11, color: r.calc.marginAtMrpPct != null && r.calc.marginAtMrpPct < r.calc.t.marginPct ? C.red : C.sub }}>at MRP {pc(r.calc.marginAtMrpPct)}</div></div> : '—' },
   ];
 
@@ -295,6 +299,7 @@ function BreakdownTable({ c }) {
   if (c.t.distPct) R.push({ l: `Distributor discount ${c.t.distPct}%`, v: -c.distAmt, neg: true });
   if (c.t.addlPct) R.push({ l: `Additional discount ${c.t.addlPct}%`, v: -c.addlAmt, neg: true });
   if (c.t.cashPct) R.push({ l: `Cash discount ${c.t.cashPct}%`, v: -c.cashAmt, neg: true });
+  if (c.t.transDiscPct) R.push({ l: `Transport discount ${c.t.transDiscPct}%`, v: -c.transDiscAmt, neg: true });
   R.push({ l: 'Net price after discounts', v: c.net, b: true, top: true });
   R.push({ l: 'Taxable value (ex-GST)', v: c.taxable });
   R.push({ l: `GST ${g}% ${c.gstIncluded ? '(was inside the price)' : '(added on top)'}`, v: c.gstAmt, plus: true });
@@ -305,9 +310,15 @@ function BreakdownTable({ c }) {
   R.push({ l: 'Effective landing cost', v: c.cost, key: true });
   if (c.sellEx != null) {
     R.push({ l: `Margin ${c.t.marginPct}% ${c.t.marginMode === 'markup' ? 'markup on cost' : 'on selling price'}`, v: c.marginAmt, plus: true, gap: true });
-    R.push({ l: 'Selling price (ex-GST)', v: c.sellEx, key: true });
-    R.push({ l: `GST on sale ${g}%`, v: c.sellIncl - c.sellEx, plus: true });
-    R.push({ l: 'Billed price (incl. GST)', v: c.sellIncl, key: true });
+    if (c.t.itc) {
+      R.push({ l: 'Selling price (ex-GST)', v: c.sellEx, key: true });
+      R.push({ l: `GST on sale ${g}%`, v: c.sellIncl - c.sellEx, plus: true });
+      R.push({ l: 'Billed price (incl. GST)', v: c.sellIncl, key: true });
+    } else R.push({ l: 'Our selling price (incl. GST)', v: c.sellIncl, key: true });
+    if (c.t.dealerDiscPct) {
+      R.push({ l: `Dealer discount we give ${c.t.dealerDiscPct}%`, v: -c.dealerDiscAmt, neg: true });
+      R.push({ l: 'Net price to dealer', v: c.dealerNet, b: true, top: true });
+    }
   }
   const td = { padding: '7px 10px', fontSize: 13, textAlign: 'right', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' };
   return <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse' }}>
@@ -353,7 +364,7 @@ function ProductDetailModal({ id, S, bump, toast, mobile, setModal, onClose }) {
     state.sourcingProducts = state.sourcingProducts.filter(x => x.id !== id); save.sourcingProducts(); bump(); onClose();
   };
   const photos = p.photos || [];
-  const overridden = Object.keys(p.ov || {}).filter(k => has(p.ov[k]) && k !== 'marginPct');
+  const overridden = Object.keys(p.ov || {}).filter(k => has(p.ov[k]) && k !== 'marginPct' && k !== 'gstPct');
 
   return <Modal title={p.name} onClose={onClose} width={860}>
     <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : '220px 1fr', gap: 18 }}>
@@ -452,21 +463,27 @@ function TermsFields({ terms, set, inh, level }) {
         options={[{ value: 'incl', label: 'Included in price' }, { value: 'excl', label: 'Extra on top' }]} />
     </Grid2>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(130px,1fr))', gap: 12 }}>
-      {N('distPct', 'Distributor disc %')}{N('addlPct', 'Additional / scheme %')}{N('cashPct', 'Cash disc %')}{N('gstPct', 'GST %')}
+      {N('distPct', 'Distributor disc %')}{N('addlPct', 'Additional / scheme %')}{N('cashPct', 'Cash disc %')}{N('transDiscPct', 'Transport disc %')}{N('gstPct', 'GST %')}
     </div>
     <Grid2>
+      <Sel label="Discounts are taken" value={terms.discMode || ''} onChange={x => set('discMode', x)} placeholder={inheritLabel(inh.discMode === 'flat' ? 'each on the list price' : 'one after another')}
+        options={[{ value: 'seq', label: 'One after another (each on the reduced price)' }, { value: 'flat', label: 'Each on the list price' }]} />
+      <Sel label="Landing cost includes GST?" value={terms.landingGst || ''} onChange={x => set('landingGst', x)} placeholder={inheritLabel(inh.itc ? 'ex-GST (input credit claimed)' : 'GST included')}
+        options={[{ value: 'incl', label: 'Yes — GST is part of our cost' }, { value: 'excl', label: 'No — ex-GST (we claim input credit)' }]} />
+    </Grid2>
+    <Grid2>
       <Sel label="Freight on us" value={terms.freightMode || ''} onChange={x => set('freightMode', x)} placeholder={inheritLabel(frName)}
-        options={[{ value: 'none', label: 'No freight' }, { value: 'pct', label: '% of taxable value' }, { value: 'pc', label: '₹ per pc' }, { value: 'pack', label: '₹ per pack' }]} />
+        options={[{ value: 'none', label: 'No freight' }, { value: 'pct', label: '% of price before GST' }, { value: 'pc', label: '₹ per pc' }, { value: 'pack', label: '₹ per pack' }]} />
       <Inp label={`Freight value ${terms.freightMode === 'pct' || (!terms.freightMode && inh.freightMode === 'pct') ? '(%)' : '(₹)'}`} type="number" value={terms.freightVal ?? ''} onChange={x => set('freightVal', x)} placeholder={ph('freightVal')} />
     </Grid2>
-    <div style={{ maxWidth: 220 }}>{N('marginPct', 'Our margin %')}</div>
+    <Grid2>{N('marginPct', 'Our profit margin %')}{N('dealerDiscPct', 'Dealer discount % (we give)')}</Grid2>
   </div>;
 }
 const cleanTerms = terms => {
   const out = {};
   for (const k of TERM_KEYS) {
     const v = terms[k]; if (!has(v)) continue;
-    out[k] = ['basis', 'gstIncl', 'freightMode'].includes(k) ? v : Number(v);
+    out[k] = ['basis', 'gstIncl', 'freightMode', 'discMode', 'landingGst'].includes(k) ? v : Number(v);
   }
   return out;
 };
@@ -926,9 +943,18 @@ function ImportModal({ S, bump, toast, onClose }) {
       if (/\.json$/i.test(file.name)) {
         const b = JSON.parse(await file.text());
         if (!Array.isArray(b.vendors) || !Array.isArray(b.products)) { toast('This JSON is not a sourcing data bundle', 'error'); return; }
-        const haveV = new Set(state.sourcingVendors.map(v => v.id)), haveP = new Set(state.sourcingProducts.map(p => p.id)), haveN = new Set(state.sourcingNotes.map(n => n.id));
+        const haveV = new Map(state.sourcingVendors.map(v => [v.id, v])), haveP = new Map(state.sourcingProducts.map(p => [p.id, p])), haveN = new Set(state.sourcingNotes.map(n => n.id));
+        const upd = new Set(b.updateVendors || []);            // vendors whose lists are being refreshed
+        const bundleIds = new Set(b.products.map(p => p.id));
+        // Old products of a refreshed vendor that the new list no longer has — dropped, unless you have already worked on them.
+        const stale = state.sourcingProducts.filter(p => upd.has(p.vendorId) && !bundleIds.has(p.id) && p.status === 'new' && !(p.orderPacks > 0) && !(p.photos || []).length);
         setBundle({
-          vendors: b.vendors.filter(v => !haveV.has(v.id)), products: b.products.filter(p => !haveP.has(p.id)), notes: (b.notes || []).filter(n => !haveN.has(n.id)),
+          vendors: b.vendors.filter(v => !haveV.has(v.id)),
+          vendorsUpd: b.vendors.filter(v => haveV.has(v.id) && upd.has(v.id)),
+          products: b.products.filter(p => !haveP.has(p.id)),
+          productsUpd: b.products.filter(p => haveP.has(p.id) && upd.has(p.vendorId)),
+          stale: stale.map(p => p.id),
+          notes: (b.notes || []).filter(n => !haveN.has(n.id)),
           total: { vendors: b.vendors.length, products: b.products.length, notes: (b.notes || []).length }, source: b.source,
         });
         return;
@@ -947,17 +973,26 @@ function ImportModal({ S, bump, toast, onClose }) {
   };
   const doImport = () => {
     if (bundle) {
-      state.sourcingVendors = [...state.sourcingVendors, ...bundle.vendors]; save.sourcingVendors();
-      state.sourcingProducts = [...bundle.products, ...state.sourcingProducts]; save.sourcingProducts();
+      const updV = new Map(bundle.vendorsUpd.map(v => [v.id, v]));
+      // a refreshed vendor keeps everything you entered (its terms win over the bundle's)
+      state.sourcingVendors = [...state.sourcingVendors.map(v => updV.has(v.id) ? { ...updV.get(v.id), ...v, terms: { ...(updV.get(v.id).terms || {}), ...(v.terms || {}) } } : v), ...bundle.vendors];
+      save.sourcingVendors();
+      const updP = new Map(bundle.productsUpd.map(p => [p.id, p])), gone = new Set(bundle.stale);
+      state.sourcingProducts = [...bundle.products, ...state.sourcingProducts.filter(p => !gone.has(p.id)).map(p => {
+        const n = updP.get(p.id); if (!n) return p;
+        // list data comes from the bundle; your shortlist, quantity, photos, notes and own overrides stay
+        return { ...p, name: n.name, code: n.code, category: n.category, group: n.group || p.group || '', packQty: n.packQty, mrp: n.mrp, dealer: n.dealer, ov: { ...(p.ov || {}), ...(n.ov || {}) } };
+      })];
+      save.sourcingProducts();
       if (bundle.notes.length) { state.sourcingNotes = [...bundle.notes, ...state.sourcingNotes]; save.sourcingNotes(); }
-      bump(); toast(`Imported ${bundle.products.length} products from ${bundle.vendors.length} vendors`); onClose(); return;
+      bump(); toast(`Imported: ${bundle.products.length} new, ${bundle.productsUpd.length} updated, ${bundle.stale.length} removed`); onClose(); return;
     }
     if (!vendorId) { toast('Choose a vendor', 'error'); return; }
     const now = new Date().toISOString();
     state.sourcingProducts = [...parsed.items.map(x => ({ ...x, id: nid('P'), vendorId, notes: '', photos: [], ov: {}, status: 'new', orderPacks: 0, createdAt: now })), ...state.sourcingProducts];
     save.sourcingProducts(); bump(); toast(`Imported ${parsed.items.length} products`); onClose();
   };
-  const ready = bundle ? (bundle.products.length + bundle.vendors.length + bundle.notes.length) > 0 : !!parsed?.items.length;
+  const ready = bundle ? (bundle.products.length + bundle.vendors.length + bundle.notes.length + bundle.productsUpd.length + bundle.vendorsUpd.length) > 0 : !!parsed?.items.length;
   return <Modal title="Import price list" onClose={onClose} width={640}>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ fontSize: 12.5, color: C.sub, lineHeight: 1.6 }}>
@@ -971,7 +1006,9 @@ function ImportModal({ S, bump, toast, onClose }) {
       </Grid2>}
       {bundle && <div style={{ ...cardBox, background: C.bg, fontSize: 13, lineHeight: 1.7 }}>
         <div><b>{bundle.vendors.length}</b> new vendors · <b>{bundle.products.length}</b> new products · <b>{bundle.notes.length}</b> new notes</div>
-        {(bundle.total.products - bundle.products.length) > 0 && <div style={{ color: C.sub }}>{bundle.total.products - bundle.products.length} products already in your catalogue are skipped.</div>}
+        {bundle.productsUpd.length > 0 && <div style={{ color: C.blueBright }}>{bundle.productsUpd.length} products already in your catalogue are refreshed from this list (name, serial no., category, pack, prices, GST %). Your shortlist, quantities, photos and notes are kept{bundle.vendorsUpd.length ? ', and so are the vendor terms you set' : ''}.</div>}
+        {bundle.stale.length > 0 && <div style={{ color: C.amber }}>{bundle.stale.length} older entries of the refreshed vendor are replaced by the new list (none of them were shortlisted or ordered).</div>}
+        {(bundle.total.products - bundle.products.length - bundle.productsUpd.length) > 0 && <div style={{ color: C.sub }}>{bundle.total.products - bundle.products.length - bundle.productsUpd.length} products already in your catalogue are skipped.</div>}
         {bundle.vendors.length > 0 && <div style={{ color: C.sub }}>Vendors: {bundle.vendors.map(v => v.name).join(', ')}</div>}
         <div style={{ color: C.sub, fontSize: 12 }}>Source: {bundle.source || 'unknown'}. Prices are used as printed in the vendor's list — check each vendor's terms (GST included/extra, freight, discount) after importing.</div>
       </div>}
@@ -998,7 +1035,7 @@ function ImportModal({ S, bump, toast, onClose }) {
 // "Unpriced" = a vendor that only quotes an MRP and has no discount set yet.
 // Those can't be ranked, so instead we show the discount off MRP they would
 // have to give to match the cheapest priced alternative.
-const hasDiscount = c => c && (c.t.distPct || c.t.addlPct || c.t.cashPct);
+const hasDiscount = c => c && (c.t.distPct || c.t.addlPct || c.t.cashPct || c.t.transDiscPct);
 function buildCompare(rows, S, whatIf) {
   const groups = new Map();
   // A vendor is "MRP only" when (nearly) none of its products has a net price —
@@ -1019,15 +1056,15 @@ function buildCompare(rows, S, whatIf) {
   }
   const out = [];
   for (const [g, items] of groups) {
-    const priced = items.filter(i => !i.unpriced).sort((a, b) => a.calc.cost - b.calc.cost);
+    const priced = items.filter(i => !i.unpriced).sort((a, b) => a.calc.landingEx - b.calc.landingEx);
     const best = priced[0] || null;
     const bestByVendor = new Map();
     for (const i of priced) if (!bestByVendor.has(i.p.vendorId)) bestByVendor.set(i.p.vendorId, i);
     const vendorsPriced = bestByVendor.size;
-    const need = i => best && i.calc.mrpPc ? 100 * (1 - best.calc.cost * (i.calc.t.itc ? 1 + i.calc.t.gstPct / 100 : 1) / i.calc.mrpPc) : null;
+    const need = i => best && i.calc.mrpPc ? 100 * (1 - best.calc.landingEx * (1 + i.calc.t.gstPct / 100) / i.calc.mrpPc) : null;
     const unp = items.filter(i => i.unpriced).map(i => ({ ...i, need: need(i) })).sort((a, b) => (a.need ?? 1e9) - (b.need ?? 1e9));
     const worst = [...bestByVendor.values()].pop();
-    out.push({ g, items, priced, unpriced: unp, best, bestByVendor, vendorsPriced, spread: vendorsPriced > 1 ? worst.calc.cost / best.calc.cost - 1 : 0, vendors: new Set(items.map(i => i.p.vendorId)) });
+    out.push({ g, items, priced, unpriced: unp, best, bestByVendor, vendorsPriced, spread: vendorsPriced > 1 ? worst.calc.landingEx / best.calc.landingEx - 1 : 0, vendors: new Set(items.map(i => i.p.vendorId)) });
   }
   out.mrpOnlyIds = mrpOnlyIds;
   return out;
@@ -1060,11 +1097,11 @@ function CompareTab({ rows, S, mobile, setModal }) {
       { key: 'pk', label: 'Pack', align: 'right', render: i => `${i.calc.packQty} pcs` },
       { key: 'mrp', label: 'MRP', align: 'right', render: i => rs(i.calc.mrpPc) },
       { key: 'lp', label: 'Listed price', align: 'right', render: i => i.calc.dealerPc != null ? <div>{rs(i.calc.dealerPc)}<div style={{ fontSize: 11, color: C.sub }}>{i.calc.gstIncluded ? 'GST incl.' : `+${i.calc.t.gstPct}% GST`}</div></div> : '—' },
-      { key: 'c', label: 'Our landing /pc', align: 'right', render: i => i.unpriced ? <span style={{ color: C.amber, fontSize: 12 }}>MRP only</span> : <div><b>{rs(i.calc.cost)}</b><div style={{ fontSize: 11, color: C.sub }}>{pc(i.calc.pct.cost)} of MRP</div></div> },
+      { key: 'c', label: 'Landing /pc (ex-GST)', align: 'right', render: i => i.unpriced ? <span style={{ color: C.amber, fontSize: 12 }}>MRP only</span> : <div><b>{rs(i.calc.landingEx)}</b><div style={{ fontSize: 11, color: C.sub }}>{pc(i.calc.pct.landingEx)} of MRP</div></div> },
       { key: 'vs', label: 'vs cheapest', align: 'right', render: i => i.unpriced ? <span style={{ fontSize: 12, color: i.need != null && i.need > 60 ? C.red : i.need != null && i.need <= 0 ? C.green : C.amber }}>{needText(i.need)}</span>
-        : i === best ? <Badge v="Cheapest" color="green" /> : <span style={{ color: C.red, fontWeight: 600 }}>+{((i.calc.cost / best.calc.cost - 1) * 100).toFixed(0)}%</span> },
-      { key: 'm', label: 'Margin at MRP', align: 'right', render: i => i.unpriced ? '—' : <div>{pc(i.calc.marginAtMrpPct)}<div style={{ fontSize: 11, color: C.sub }}>{rs(i.calc.marginAtMrp)}/pc</div></div> },
-      { key: 'pp', label: 'Cost / pack', align: 'right', render: i => i.unpriced ? '—' : rs0(i.calc.cost * i.calc.packQty) },
+        : i === best ? <Badge v="Cheapest" color="green" /> : <span style={{ color: C.red, fontWeight: 600 }}>+{((i.calc.landingEx / best.calc.landingEx - 1) * 100).toFixed(0)}%</span> },
+      { key: 'm', label: 'Margin at MRP', align: 'right', render: i => i.unpriced ? '—' : <div>{pc(i.calc.marginAtMrpExPct)}<div style={{ fontSize: 11, color: C.sub }}>{rs(i.calc.marginAtMrpEx)}/pc</div></div> },
+      { key: 'pp', label: 'Cost / pack', align: 'right', render: i => i.unpriced ? '—' : rs0(i.calc.landingEx * i.calc.packQty) },
       { key: 'st', label: '', render: i => <span style={{ fontSize: 16, color: isShort(i.p) ? C.amber : C.muted }}>{isShort(i.p) ? '★' : ''}</span> },
     ];
     const list = [...cur.priced, ...cur.unpriced];
@@ -1075,7 +1112,7 @@ function CompareTab({ rows, S, mobile, setModal }) {
         <span style={{ fontSize: 12, color: C.sub }}>{cur.items.length} items · {cur.vendors.size} vendors</span>
       </div>
       {best && <div style={{ ...cardBox, marginBottom: 12, background: C.greenSoft, borderColor: C.green + '55', fontSize: 13 }}>
-        Cheapest here: <b>{best.v?.name}</b> — {best.p.name} at <b>{rs(best.calc.cost)}</b>/pc ({pc(best.calc.pct.cost)} of MRP, <b>{pc(best.calc.marginAtMrpPct)}</b> margin if sold at MRP).
+        Cheapest here: <b>{best.v?.name}</b> — {best.p.name} at <b>{rs(best.calc.landingEx)}</b>/pc ({pc(best.calc.pct.landingEx)} of MRP, <b>{pc(best.calc.marginAtMrpExPct)}</b> margin if sold at MRP).
         {cur.vendorsPriced > 1 && <> Best-to-worst vendor spread: <b>{pc(cur.spread * 100, 0)}</b>.</>}
       </div>}
       <div style={{ ...cardBox, padding: mobile ? 10 : 6, overflowX: 'auto' }}>
@@ -1094,8 +1131,8 @@ function CompareTab({ rows, S, mobile, setModal }) {
   const contested = all.filter(g => g.vendorsPriced >= 2);
   const score = vendors.map(v => {
     let played = 0, wins = 0, prem = 0;
-    for (const g of contested) { const mine = g.bestByVendor.get(v.id); if (!mine) continue; played++; if (g.best.p.vendorId === v.id) wins++; prem += mine.calc.cost / g.best.calc.cost - 1; }
-    const pcts = rows.filter(r => r.p.vendorId === v.id && r.calc && !(r.calc.basis === 'mrp' && !hasDiscount(r.calc)) && r.calc.pct.cost != null).map(r => r.calc.pct.cost).sort((a, b) => a - b);
+    for (const g of contested) { const mine = g.bestByVendor.get(v.id); if (!mine) continue; played++; if (g.best.p.vendorId === v.id) wins++; prem += mine.calc.landingEx / g.best.calc.landingEx - 1; }
+    const pcts = rows.filter(r => r.p.vendorId === v.id && r.calc && !(r.calc.basis === 'mrp' && !hasDiscount(r.calc)) && r.calc.pct.landingEx != null).map(r => r.calc.pct.landingEx).sort((a, b) => a - b);
     return { v, played, wins, prem: played ? prem / played * 100 : null, med: pcts.length ? pcts[Math.floor(pcts.length / 2)] : null, n: pcts.length };
   });
 
@@ -1132,8 +1169,8 @@ function CompareTab({ rows, S, mobile, setModal }) {
           {vendors.map(v => {
             const mine = g.bestByVendor.get(v.id); const un = g.unpriced.find(i => i.p.vendorId === v.id);
             if (mine) { const isBest = mine === g.best; return <td key={v.id} style={{ padding: '8px 10px', textAlign: 'right', fontSize: 13, background: isBest ? C.greenSoft : 'transparent', fontVariantNumeric: 'tabular-nums' }}>
-              <b style={{ color: isBest ? C.greenBright : C.txt }}>{rs0(mine.calc.cost)}</b>{mine.assumed && <span title="assumed discount" style={{ color: C.amber }}> *</span>}
-              <div style={{ fontSize: 11, color: isBest ? C.green : C.red }}>{isBest ? 'cheapest' : `+${((mine.calc.cost / g.best.calc.cost - 1) * 100).toFixed(0)}%`}</div></td>; }
+              <b style={{ color: isBest ? C.greenBright : C.txt }}>{rs0(mine.calc.landingEx)}</b>{mine.assumed && <span title="assumed discount" style={{ color: C.amber }}> *</span>}
+              <div style={{ fontSize: 11, color: isBest ? C.green : C.red }}>{isBest ? 'cheapest' : `+${((mine.calc.landingEx / g.best.calc.landingEx - 1) * 100).toFixed(0)}%`}</div></td>; }
             if (un) return <td key={v.id} style={{ padding: '8px 10px', textAlign: 'right', fontSize: 12, color: C.amber }}>MRP {rs0(un.calc.mrpPc)}<div style={{ fontSize: 11, color: un.need != null && un.need <= 0 ? C.green : C.amber }}>{un.need != null && un.need <= 0 ? 'cheaper at MRP' : un.need != null ? `needs ${pc(un.need, 0)} off` : 'no discount set'}</div></td>;
             return <td key={v.id} style={{ padding: '8px 10px', textAlign: 'right', color: C.muted }}>—</td>;
           })}
@@ -1142,5 +1179,200 @@ function CompareTab({ rows, S, mobile, setModal }) {
       </table>
     </div>
     <div style={{ fontSize: 11.5, color: C.muted, marginTop: 8, lineHeight: 1.6 }}>Each cell is that vendor's cheapest item in the group (ex-GST landing cost per piece, after discounts, GST treatment and freight). Cheapest is not always best — open a group to check the actual products (quality tier, brand, size). {wi > 0 && <span style={{ color: C.amber }}>* = at the assumed {wi}% off MRP.</span>}</div>
+  </div>;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// PRICE SHEET — one vendor's whole list, category by category, with the full
+// build-up from list price to landing cost to our selling price.
+//
+//   price before GST + GST = dealer price (incl. GST, as the vendor prints it)
+//   − distributor discount − cash discount − transport discount
+//   + transport charge borne by us
+//   = landing cost                                   (all % shown against MRP)
+//   + our profit margin = our selling price
+//   − dealer discount we give = net price to our dealer
+//
+// The discount / transport / margin percentages are set once per vendor (the
+// card above the table) and apply to every product; GST % is per product and
+// is picked up from the category heading in the vendor's list.
+// ═════════════════════════════════════════════════════════════════════════════
+function TermInput({ label, value, onCommit, placeholder, hint, type = 'number' }) {
+  const [v, setV] = useState(value == null ? '' : String(value));
+  useEffect(() => { setV(value == null ? '' : String(value)); }, [value]);
+  const commit = () => { if ((v === '' ? '' : String(num(v) ?? '')) !== (value == null ? '' : String(value))) onCommit(v === '' ? '' : num(v)); };
+  return <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
+    <Label>{label}</Label>
+    <input type="text" inputMode="decimal" value={v} placeholder={placeholder} onChange={e => setV(e.target.value)} onBlur={commit} onFocus={selectAll} onClick={e => e.target.select()} onKeyDown={e => { if (e.key === 'Enter') e.target.blur(); }}
+      style={{ padding: '7px 10px', borderRadius: 7, border: `1.5px solid ${C.bdr}`, fontSize: 13, fontFamily: 'inherit', width: '100%', boxSizing: 'border-box' }} />
+    {hint && <span style={{ fontSize: 10.5, color: C.muted }}>{hint}</span>}
+  </div>;
+}
+function MiniSel({ label, value, onChange, options, placeholder }) {
+  return <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
+    <Label>{label}</Label>
+    <select value={value || ''} onChange={e => onChange(e.target.value)} style={{ padding: '7px 8px', borderRadius: 7, border: `1.5px solid ${C.bdr}`, fontSize: 13, fontFamily: 'inherit', background: C.surf, width: '100%' }}>
+      {placeholder && <option value="">{placeholder}</option>}
+      {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+    </select>
+  </div>;
+}
+const codeNum = c => { const m = String(c || '').match(/\d+/); return m ? parseInt(m[0], 10) : 1e9; };
+
+function SheetTab({ rows, S, bump, toast, mobile, setModal }) {
+  const vendors = state.sourcingVendors.filter(v => rows.some(r => r.p.vendorId === v.id)).sort((a, b) => a.name.localeCompare(b.name));
+  const [vid, setVid] = usePersistedTab('sourcing.sheetVendor', '');
+  const [q, setQ] = useState('');
+  const [catF, setCatF] = useState('');
+  const [showSell, setShowSell] = usePersistedTab('sourcing.sheetSell', true);
+  const [collapsed, setCollapsed] = useState({});
+  const [editCat, setEditCat] = useState(null);   // category currently being renamed
+  const [editName, setEditName] = useState('');
+  const vendor = vendors.find(v => v.id === vid) || vendors[0];
+
+  if (!vendor) return <div style={{ ...cardBox, textAlign: 'center', padding: '40px 20px', color: C.sub, fontSize: 13 }}>Add a vendor with products (or import data) to see its price sheet.</div>;
+
+  const inh = resolveTerms({}, { ...vendor, terms: {} }, S);           // global defaults, to show as placeholders
+  const T = vendor.terms || {};
+  const eff = resolveTerms({}, vendor, S);
+  const setTerm = (key, val) => {
+    const terms = { ...(vendor.terms || {}) };
+    if (has(val)) terms[key] = ['basis', 'gstIncl', 'freightMode', 'discMode', 'landingGst'].includes(key) ? val : Number(val); else delete terms[key];
+    state.sourcingVendors = state.sourcingVendors.map(v => v.id === vendor.id ? { ...v, terms } : v);
+    save.sourcingVendors(); bump();
+  };
+
+  const mine = rows.filter(r => r.p.vendorId === vendor.id);
+  const catsAll = [...new Set(mine.map(r => r.p.category || 'Uncategorised'))];
+  const shown = mine.filter(r => (!catF || (r.p.category || 'Uncategorised') === catF) &&
+    (!q || `${r.p.name} ${r.p.code || ''} ${r.p.category || ''}`.toLowerCase().includes(q.toLowerCase())));
+  const byCat = new Map();
+  for (const r of shown) { const c = r.p.category || 'Uncategorised'; if (!byCat.has(c)) byCat.set(c, []); byCat.get(c).push(r); }
+  const groups = [...byCat.entries()].map(([c, list]) => [c, list.sort((a, b) => codeNum(a.p.code) - codeNum(b.p.code) || String(a.p.code).localeCompare(String(b.p.code)))])
+    .sort((a, b) => codeNum(a[1][0].p.code) - codeNum(b[1][0].p.code));
+
+  const setGst = (ids, n) => {
+    const set = new Set(ids);
+    state.sourcingProducts = state.sourcingProducts.map(p => set.has(p.id) ? { ...p, ov: { ...(p.ov || {}), gstPct: n } } : p);
+    save.sourcingProducts(); bump();
+  };
+  const renameCat = (from, to) => {
+    const name = to.trim(); setEditCat(null);
+    if (!name || name === from) return;
+    state.sourcingProducts = state.sourcingProducts.map(p => p.vendorId === vendor.id && (p.category || 'Uncategorised') === from ? { ...p, category: name } : p);
+    save.sourcingProducts(); bump(); toast(`Category renamed to "${name}"`);
+  };
+
+  // ── columns ──
+  const m2 = x => x == null || isNaN(x) ? '—' : Number(x).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const p1 = x => x == null || isNaN(x) ? '—' : Number(x).toFixed(1) + '%';
+  const grey = { color: C.muted };
+  const cols = [
+    { id: 'sno', band: 0, label: 'S.No', w: 56, sticky: 0, txt: r => r.p.code || '', get: r => r.p.code || '—' },
+    { id: 'item', band: 0, label: 'Item', w: 270, sticky: 56, left: true, txt: r => r.p.name, get: r => <div><div style={{ fontWeight: 600 }}>{r.p.name}</div>{!r.calc && <div style={{ fontSize: 11, color: C.red }}>No price</div>}</div> },
+    { id: 'pack', band: 1, label: 'Pack (pcs)', w: 62, txt: r => r.p.packQty, get: r => r.p.packQty || 1 },
+    { id: 'pre', band: 1, label: 'Price before GST', w: 86, txt: r => r.calc?.sheet.priceBeforeGst, get: r => m2(r.calc?.sheet.priceBeforeGst) },
+    { id: 'gstp', band: 1, label: 'GST %', w: 66, txt: r => r.calc?.t.gstPct, get: r => r.calc ? <QtyInput width={54} value={r.calc.t.gstPct} onCommit={n => setGst([r.p.id], n)} /> : '—' },
+    { id: 'gsta', band: 1, label: 'GST ₹', w: 70, txt: r => r.calc?.sheet.gstOnList, get: r => m2(r.calc?.sheet.gstOnList) },
+    { id: 'deal', band: 1, label: 'Dealer price (incl. GST)', w: 92, strong: true, txt: r => r.calc?.sheet.listIncl, get: r => m2(r.calc?.sheet.listIncl) },
+    { id: 'dealp', band: 1, label: '% of MRP', w: 62, soft: true, txt: r => r.calc?.mrpPc ? r.calc.sheet.listIncl / r.calc.mrpPc * 100 : null, get: r => r.calc?.mrpPc ? p1(r.calc.sheet.listIncl / r.calc.mrpPc * 100) : '—' },
+    { id: 'distp', band: 1, label: '− Distributor disc %', w: 76, soft: true, neg: true, txt: r => r.calc?.t.distPct, get: r => r.calc ? p1(r.calc.t.distPct) : '—' },
+    { id: 'dista', band: 1, label: 'Distributor disc ₹', w: 78, neg: true, txt: r => r.calc?.sheet.dist, get: r => m2(r.calc?.sheet.dist) },
+    { id: 'cashp', band: 1, label: '− Cash disc %', w: 66, soft: true, neg: true, txt: r => r.calc?.t.cashPct, get: r => r.calc ? p1(r.calc.t.cashPct) : '—' },
+    { id: 'casha', band: 1, label: 'Cash disc ₹', w: 70, neg: true, txt: r => r.calc?.sheet.cash, get: r => m2(r.calc?.sheet.cash) },
+    { id: 'tdp', band: 1, label: '− Transport disc %', w: 74, soft: true, neg: true, txt: r => r.calc?.t.transDiscPct, get: r => r.calc ? p1(r.calc.t.transDiscPct) : '—' },
+    { id: 'tda', band: 1, label: 'Transport disc ₹', w: 76, neg: true, txt: r => r.calc?.sheet.transDisc, get: r => m2(r.calc?.sheet.transDisc) },
+    { id: 'tc', band: 1, label: '+ Transport charge (ours) ₹', w: 90, plus: true, txt: r => r.calc?.sheet.transportCharge, get: r => m2(r.calc?.sheet.transportCharge) },
+    { id: 'land', band: 1, label: '= Landing cost', w: 90, key: true, txt: r => r.calc?.sheet.landing, get: r => m2(r.calc?.sheet.landing) },
+    { id: 'landp', band: 1, label: '% of MRP', w: 62, soft: true, txt: r => r.calc?.mrpPc ? r.calc.sheet.landing / r.calc.mrpPc * 100 : null, get: r => r.calc?.mrpPc ? p1(r.calc.sheet.landing / r.calc.mrpPc * 100) : '—' },
+    { id: 'mrp', band: 1, label: 'MRP', w: 74, txt: r => r.calc?.mrpPc, get: r => m2(r.calc?.mrpPc) },
+    { id: 'mp', band: 2, label: '+ Profit margin %', w: 72, soft: true, plus: true, txt: r => r.calc?.t.marginPct, get: r => r.calc ? p1(r.calc.t.marginPct) : '—' },
+    { id: 'ma', band: 2, label: 'Profit margin ₹', w: 78, plus: true, txt: r => r.calc?.marginAmt, get: r => m2(r.calc?.marginAmt) },
+    { id: 'sell', band: 2, label: '= Our selling price', w: 90, key: true, txt: r => r.calc?.sellIncl, get: r => m2(r.calc?.sellIncl) },
+    { id: 'ddp', band: 2, label: '− Dealer discount %', w: 76, soft: true, neg: true, txt: r => r.calc?.t.dealerDiscPct, get: r => r.calc ? p1(r.calc.t.dealerDiscPct) : '—' },
+    { id: 'dda', band: 2, label: 'Dealer discount ₹', w: 78, neg: true, txt: r => r.calc?.dealerDiscAmt, get: r => m2(r.calc?.dealerDiscAmt) },
+    { id: 'dnet', band: 2, label: '= Net price to dealer', w: 92, key: true, txt: r => r.calc?.dealerNet, get: r => m2(r.calc?.dealerNet) },
+  ].filter(c => showSell || c.band < 2);
+  const bandSpan = b => cols.filter(c => c.band === b).length;
+
+  const exportSheet = () => {
+    const out = [];
+    for (const [cat, list] of groups) for (const r of list) {
+      const o = { Category: cat };
+      for (const c of cols) { const v = c.txt(r); o[c.label.replace(/^[−+=]\s*/, '')] = v == null ? '' : v; }
+      out.push(o);
+    }
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(out), 'Price sheet');
+    XLSX.writeFile(wb, `price-sheet-${vendor.name.replace(/\W+/g, '-')}-${today()}.xlsx`);
+  };
+
+  const th = { padding: '6px 6px', fontSize: 10.5, fontWeight: 700, color: C.sub, textTransform: 'uppercase', letterSpacing: .3, textAlign: 'right', background: '#F9FAFB', borderBottom: `1.5px solid ${C.bdr}`, position: 'sticky', top: 26, zIndex: 2, verticalAlign: 'bottom', lineHeight: 1.25 };
+  const bandStyle = [{ bg: '#F3F4F6', c: C.sub }, { bg: C.blueSoft, c: C.blueBright }, { bg: C.greenSoft, c: C.greenBright }];
+  const bandName = ['Item', 'Purchase price build-up (per piece)', 'Our selling price list (per piece)'];
+
+  return <div>
+    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 12 }}>
+      <div style={{ flex: '0 1 220px' }}><Sel label="Vendor" value={vendor.id} onChange={setVid} options={vendors.map(v => ({ value: v.id, label: v.name }))} /></div>
+      <div style={{ flex: '1 1 200px' }}><Inp value={q} onChange={setQ} placeholder="Search item or serial no…" /></div>
+      <div style={{ flex: '0 1 260px' }}><Sel value={catF} onChange={setCatF} placeholder="All categories" options={catsAll} /></div>
+      <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: C.sub, cursor: 'pointer', paddingBottom: 9 }}><input type="checkbox" checked={showSell} onChange={e => setShowSell(e.target.checked)} /> Selling price list</label>
+      <Btn variant="secondary" onClick={exportSheet}>⬇ Export sheet</Btn>
+    </div>
+
+    <div style={{ ...cardBox, marginBottom: 14, padding: 14 }}>
+      <div style={{ fontSize: 12, fontWeight: 700, color: C.sub, textTransform: 'uppercase', letterSpacing: .5, marginBottom: 10 }}>{vendor.name} — applies to every item below</div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 12 }}>
+        <MiniSel label="GST in the printed dealer price" value={T.gstIncl || ''} onChange={x => setTerm('gstIncl', x)} placeholder={`Auto (${eff.basis === 'mrp' ? 'MRP incl.' : 'dealer: excl.'})`} options={[{ value: 'incl', label: 'Included' }, { value: 'excl', label: 'Extra on top' }]} />
+        <TermInput label="− Distributor discount %" value={T.distPct} onCommit={x => setTerm('distPct', x)} placeholder="0" />
+        <TermInput label="− Cash discount %" value={T.cashPct} onCommit={x => setTerm('cashPct', x)} placeholder="0" />
+        <TermInput label="− Transport discount %" value={T.transDiscPct} onCommit={x => setTerm('transDiscPct', x)} placeholder="0" />
+        <MiniSel label="+ Transport charge (ours)" value={T.freightMode || ''} onChange={x => setTerm('freightMode', x)} placeholder="None" options={[{ value: 'pct', label: '% of price before GST' }, { value: 'pc', label: '₹ per piece' }, { value: 'pack', label: '₹ per carton' }]} />
+        <TermInput label={`Transport value (${T.freightMode === 'pct' ? '%' : '₹'})`} value={T.freightVal} onCommit={x => setTerm('freightVal', x)} placeholder="0" />
+        <MiniSel label="Discounts are taken" value={T.discMode || ''} onChange={x => setTerm('discMode', x)} placeholder="One after another" options={[{ value: 'seq', label: 'One after another' }, { value: 'flat', label: 'Each on dealer price' }]} />
+        <MiniSel label="Landing cost includes GST?" value={T.landingGst || ''} onChange={x => setTerm('landingGst', x)} placeholder={inh.itc ? 'Default: ex-GST (credit)' : 'Default: GST included'} options={[{ value: 'incl', label: 'Yes — GST is our cost' }, { value: 'excl', label: 'No — ex-GST (credit)' }]} />
+        {showSell && <TermInput label="+ Profit margin %" value={T.marginPct} onCommit={x => setTerm('marginPct', x)} placeholder={String(S.marginPct)} hint={S.marginMode === 'markup' ? 'markup on landing cost' : 'of our selling price'} />}
+        {showSell && <TermInput label="− Dealer discount % (we give)" value={T.dealerDiscPct} onCommit={x => setTerm('dealerDiscPct', x)} placeholder="0" />}
+      </div>
+      {(T.addlPct > 0) && <div style={{ marginTop: 8, fontSize: 12, color: C.amberBright }}>⚠ An additional discount of {T.addlPct}% is also applied (set in the vendor form) but has no column here.</div>}
+      {eff.itc && <div style={{ marginTop: 8, fontSize: 12, color: C.sub }}>Landing cost here is GST-inclusive; profit margin and selling price are worked from the ex-GST cost because input credit is on for this vendor.</div>}
+    </div>
+
+    <div style={{ ...cardBox, padding: 0, overflow: 'auto', maxHeight: '72vh' }}>
+      <table style={{ borderCollapse: 'separate', borderSpacing: 0, fontSize: 12.5, minWidth: '100%' }}>
+        <thead>
+          <tr>{[0, 1, 2].filter(b => bandSpan(b)).map(b => <th key={b} colSpan={bandSpan(b)} style={{ position: 'sticky', top: 0, zIndex: 3, height: 26, padding: '0 10px', textAlign: 'left', fontSize: 11, fontWeight: 800, letterSpacing: .4, textTransform: 'uppercase', background: bandStyle[b].bg, color: bandStyle[b].c, borderLeft: b ? `2px solid ${C.surf}` : 'none' }}>{bandName[b]}</th>)}</tr>
+          <tr>{cols.map(c => <th key={c.id} style={{ ...th, minWidth: c.w, width: c.w, textAlign: c.left ? 'left' : 'right', ...(c.sticky != null ? { left: c.sticky, zIndex: 4 } : {}) }}>{c.label}</th>)}</tr>
+        </thead>
+        <tbody>
+          {groups.length === 0 && <tr><td colSpan={cols.length} style={{ padding: 30, textAlign: 'center', color: C.sub }}>No items match.</td></tr>}
+          {groups.map(([cat, list]) => {
+            const open = !collapsed[cat];
+            const gsts = [...new Set(list.map(r => r.calc?.t.gstPct).filter(x => x != null))];
+            return <Fragment key={cat}>
+              <tr><td colSpan={cols.length} style={{ padding: 0, background: '#EEF2FF', borderTop: `1px solid ${C.bdr}`, position: 'sticky', left: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '7px 10px', flexWrap: 'wrap', position: 'sticky', left: 0, width: 'max-content', maxWidth: '100vw' }}>
+                  <button onClick={() => setCollapsed(x => ({ ...x, [cat]: open }))} style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 13, color: C.sub, padding: 0 }}>{open ? '▾' : '▸'}</button>
+                  {editCat === cat
+                    ? <input autoFocus onFocus={selectAll} onClick={e => e.target.select()} value={editName} onChange={e => setEditName(e.target.value)} onBlur={() => renameCat(cat, editName)} onKeyDown={e => { if (e.key === 'Enter') e.target.blur(); if (e.key === 'Escape') setEditCat(null); }}
+                        style={{ padding: '4px 8px', borderRadius: 6, border: `1.5px solid ${C.blue}`, fontSize: 13, fontWeight: 700, minWidth: 280 }} />
+                    : <span style={{ fontSize: 13, fontWeight: 800, color: C.txt }}>{cat}</span>}
+                  {editCat !== cat && <button title="Rename category" onClick={() => { setEditCat(cat); setEditName(cat); }} style={{ background: 'none', border: 'none', cursor: 'pointer', color: C.blue, fontSize: 13, padding: 0 }}>✎</button>}
+                  <span style={{ fontSize: 11.5, color: C.sub }}>{list.length} item{list.length > 1 ? 's' : ''}</span>
+                  <span style={{ fontSize: 11.5, color: C.sub, display: 'inline-flex', alignItems: 'center', gap: 4 }}>GST % for all here:
+                    <QtyInput width={52} value={gsts.length === 1 ? gsts[0] : 0} onCommit={n => setGst(list.map(r => r.p.id), n)} />{gsts.length > 1 && <span style={{ color: C.amber }}>mixed ({gsts.join(' / ')})</span>}</span>
+                </div>
+              </td></tr>
+              {open && list.map(r => <tr key={r.p.id} onDoubleClick={() => setModal({ type: 'detail', id: r.p.id })} style={{ borderBottom: `1px solid ${C.bdr}` }}>
+                {cols.map(c => <td key={c.id} style={{ padding: '6px 6px', textAlign: c.left ? 'left' : 'right', whiteSpace: c.left ? 'normal' : 'nowrap', fontVariantNumeric: 'tabular-nums', borderBottom: `1px solid ${C.bdr}`,
+                  background: c.key ? C.blueSoft : c.strong ? '#FAFAFA' : C.surf, fontWeight: c.key || c.strong ? 700 : 400,
+                  color: c.soft ? C.muted : c.neg ? C.red : c.plus ? C.greenBright : C.txt,
+                  ...(c.sticky != null ? { position: 'sticky', left: c.sticky, zIndex: 1, background: C.surf, borderRight: c.id === 'item' ? `1px solid ${C.bdr}` : 'none' } : {}) }}>{c.get(r)}</td>)}
+              </tr>)}
+            </Fragment>;
+          })}
+        </tbody>
+      </table>
+    </div>
+    <div style={{ fontSize: 11.5, color: C.muted, marginTop: 8, lineHeight: 1.6 }}>Percentages are set once above and applied to every item; GST % is per item (picked up from the category heading — change it per item or for a whole category). Double-click a row for the full breakup, shortlisting and order quantity.</div>
   </div>;
 }
