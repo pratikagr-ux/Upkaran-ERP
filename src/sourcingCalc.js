@@ -32,7 +32,7 @@ export const DEFAULT_SETTINGS = {
 
 // Terms that can be set on a vendor (default for all its products) and
 // overridden on a single product. `undefined`/null/'' means "inherit".
-export const TERM_KEYS = ['basis', 'distPct', 'addlPct', 'cashPct', 'transDiscPct', 'mrpDiscPct', 'gstPct', 'gstIncl', 'freightMode', 'freightVal', 'marginPct', 'dealerDiscPct', 'discMode', 'landingGst'];
+export const TERM_KEYS = ['basis', 'distPct', 'addlPct', 'cashPct', 'transDiscPct', 'mrpDiscPct', 'mrpMultiple', 'gstPct', 'gstIncl', 'freightMode', 'freightVal', 'marginPct', 'dealerDiscPct', 'discMode', 'landingGst'];
 
 export const has = v => v !== undefined && v !== null && v !== '' && !(typeof v === 'number' && isNaN(v));
 export const num = v => { if (!has(v)) return null; const n = Number(v); return isNaN(n) ? null : n; };
@@ -51,6 +51,7 @@ export function resolveTerms(product, vendor, settings) {
     addlPct:     n0(pick(ov.addlPct, vt.addlPct, 0)),
     cashPct:     n0(pick(ov.cashPct, vt.cashPct, 0)),
     transDiscPct: n0(pick(ov.transDiscPct, vt.transDiscPct, 0)),   // vendor's discount towards transportation
+    mrpMultiple: n0(pick(ov.mrpMultiple, vt.mrpMultiple, 0)),       // for lists with no MRP at all: MRP = dealer price × this
     mrpDiscPct:  n0(pick(ov.mrpDiscPct, vt.mrpDiscPct, 0)),         // for lists that print only an MRP: dealer price = MRP less this %
     gstPct:      n0(pick(ov.gstPct, vt.gstPct, s.gstPct)),
     gstIncl:     pick(ov.gstIncl, vt.gstIncl, 'auto'),             // 'auto' | 'incl' | 'excl'
@@ -75,12 +76,15 @@ export function computePrice(product, vendor, settings) {
   const t = resolveTerms(product, vendor, settings);
   const packQty = Math.max(1, n0(product?.packQty) || 1);
   const perDiv = product?.quotedPer === 'pack' ? packQty : 1; // quoted per pack → per pc
-  const mrpPc = num(product?.mrp) != null ? num(product.mrp) / perDiv : null;
+  let mrpPc = num(product?.mrp) != null ? num(product.mrp) / perDiv : null;
   let dealerPc = num(product?.dealer) != null ? num(product.dealer) / perDiv : null;
   const warnings = [];
   // A list with only an MRP: the dealer price is MRP less the vendor's stated % (and carries GST, like the MRP).
   const dealerDerived = dealerPc == null && mrpPc != null && t.mrpDiscPct > 0;
   if (dealerDerived) dealerPc = mrpPc * (1 - t.mrpDiscPct / 100);
+  // A list with only a dealer rate: MRP is the vendor's stated multiple of it.
+  const mrpDerived = mrpPc == null && dealerPc != null && t.mrpMultiple > 0;
+  if (mrpDerived) mrpPc = dealerPc * t.mrpMultiple;
 
   let basis = t.basis;
   if (dealerDerived) basis = 'dealer';
@@ -169,7 +173,7 @@ export function computePrice(product, vendor, settings) {
   const pctMrp = x => (mrpPc ? x / mrpPc * 100 : null);
 
   return {
-    t, basis, gstIncluded, packQty, warnings, dealerDerived,
+    t, basis, gstIncluded, packQty, warnings, dealerDerived, mrpDerived,
     mrpPc, dealerPc, base,
     distAmt, addlAmt, cashAmt, transDiscAmt, net, sheet,
     taxable, gstAmt, invoice, freight,

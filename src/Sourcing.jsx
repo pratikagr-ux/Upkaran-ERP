@@ -238,7 +238,7 @@ function CatalogueTab({ rows, S, bump, toast, mobile, setModal, vendorF, setVend
         {!r.calc && <div style={{ fontSize: 11, color: C.red }}>No price entered</div>}
       </div></div> },
     { key: 'pack', label: 'Pack', align: 'right', render: r => `${r.p.packQty || 1} pcs` },
-    { key: 'mrp', label: 'MRP /pc', align: 'right', render: r => r.calc ? rs(r.calc.mrpPc) : '—' },
+    { key: 'mrp', label: 'MRP /pc', align: 'right', render: r => r.calc && r.calc.mrpPc != null ? <div>{rs(r.calc.mrpPc)}{r.calc.mrpDerived && <div style={{ fontSize: 11, color: C.sub }}>{r.calc.t.mrpMultiple}× dealer</div>}</div> : '—' },
     { key: 'dealer', label: 'Dealer /pc', align: 'right', render: r => r.calc && r.calc.dealerPc != null ? <div>{rs(r.calc.dealerPc)}{r.calc.dealerDerived && <div style={{ fontSize: 11, color: C.sub }}>MRP − {r.calc.t.mrpDiscPct}%</div>}</div> : '—' },
     { key: 'cost', label: 'Landing /pc (incl. GST)', align: 'right', render: r => r.calc ? <div><b>{rs(r.calc.cost)}</b><div style={{ fontSize: 11, color: C.sub }}>ex-GST {rs(r.calc.landingEx)}</div></div> : '—' },
     { key: 'pm', label: '% of MRP', align: 'right', render: r => r.calc ? <div><b style={{ color: C.blue }}>{pc(r.calc.pct.cost)}</b><div style={{ fontSize: 11, color: C.sub }}>ex-GST {pc(r.calc.pct.landingEx)}</div></div> : '—' },
@@ -473,7 +473,7 @@ function TermsFields({ terms, set, inh, level }) {
       <Sel label="GST in the quoted price" value={terms.gstIncl || ''} onChange={x => set('gstIncl', x)} placeholder={inheritLabel(gstName === 'auto' ? 'auto: MRP incl., dealer excl.' : gstName)}
         options={[{ value: 'incl', label: 'Included in price' }, { value: 'excl', label: 'Extra on top' }]} />
     </Grid2>
-    <div style={{ maxWidth: 300 }}>{N('mrpDiscPct', 'Dealer price = MRP less %  (lists with only an MRP)')}</div>
+    <Grid2>{N('mrpDiscPct', 'Dealer price = MRP less %  (lists with only an MRP)')}{N('mrpMultiple', 'MRP = dealer price ×  (lists with no MRP)')}</Grid2>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(130px,1fr))', gap: 12 }}>
       {N('distPct', 'Distributor disc %')}{N('addlPct', 'Additional / scheme %')}{N('cashPct', 'Cash disc %')}{N('transDiscPct', 'Transport disc %')}{N('gstPct', 'GST %')}
     </div>
@@ -1343,6 +1343,7 @@ function SheetTab({ rows, S, bump, toast, mobile, setModal }) {
     <div style={{ ...cardBox, marginBottom: 14, padding: 14 }}>
       <div style={{ fontSize: 12, fontWeight: 700, color: C.sub, textTransform: 'uppercase', letterSpacing: .5, marginBottom: 10 }}>{vendor.name} — applies to every item below</div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 12 }}>
+        <TermInput label="MRP = dealer price ×" value={T.mrpMultiple} onCommit={x => setTerm('mrpMultiple', x)} placeholder="0" hint="only for items with no MRP printed" />
         <TermInput label="Dealer price = MRP less %" value={T.mrpDiscPct} onCommit={x => setTerm('mrpDiscPct', x)} placeholder="0" hint="only for items with no dealer price printed" />
         <MiniSel label="GST in the printed dealer price" value={T.gstIncl || ''} onChange={x => setTerm('gstIncl', x)} placeholder={`Auto (${eff.basis === 'mrp' ? 'MRP incl.' : 'dealer: excl.'})`} options={[{ value: 'incl', label: 'Included' }, { value: 'excl', label: 'Extra on top' }]} />
         <TermInput label="− Distributor discount %" value={T.distPct} onCommit={x => setTerm('distPct', x)} placeholder="0" />
