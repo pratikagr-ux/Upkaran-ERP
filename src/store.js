@@ -1990,6 +1990,8 @@ export const state = {
   sourcingNotes:    [],
   sourcingPhotos:   {},
   sourcingSettings: {},
+  // Saved 'match & compare' setups: [{id, name, slots:[{vendorId, category, filter}]}]
+  sourcingComparisons: [],
   loaded:           false,
 };
 
@@ -2062,6 +2064,7 @@ export const save = {
   sourcingNotes:    mkSilent('data:sourcingNotes',    () => state.sourcingNotes),
   sourcingPhotos:   mkSilent('data:sourcingPhotos',   () => state.sourcingPhotos),
   sourcingSettings: mkSilent('data:sourcingSettings', () => state.sourcingSettings),
+  sourcingComparisons: mkSilent('data:sourcingComparisons', () => state.sourcingComparisons),
 };
 
 // ── Dashboard: Out of Stock hide/unhide (request #4) ────────────────────────
@@ -2233,7 +2236,7 @@ const STORAGE_KEY_TO_STATE = {
   'data:supplierReconciliations':'supplierReconciliations',
   'data:sourcingVendors':'sourcingVendors', 'data:sourcingProducts':'sourcingProducts',
   'data:sourcingNotes':'sourcingNotes', 'data:sourcingPhotos':'sourcingPhotos',
-  'data:sourcingSettings':'sourcingSettings',
+  'data:sourcingSettings':'sourcingSettings', 'data:sourcingComparisons':'sourcingComparisons',
 };
 const liveListeners = new Set();
 export function subscribeLive(fn) { liveListeners.add(fn); return () => liveListeners.delete(fn); }
@@ -2338,10 +2341,11 @@ export async function loadAll() {
     if (waGroups)         state.waGroups          = waGroups;
     if (hiddenCategories) state.hiddenCategories  = hiddenCategories;
     if (supplierReconciliations) state.supplierReconciliations = supplierReconciliations;
-    const [sourcingVendors, sourcingProducts, sourcingNotes, sourcingPhotos, sourcingSettings] = await Promise.all([
+    const [sourcingVendors, sourcingProducts, sourcingNotes, sourcingPhotos, sourcingSettings, sourcingComparisons] = await Promise.all([
       DB.get('data:sourcingVendors'), DB.get('data:sourcingProducts'), DB.get('data:sourcingNotes'),
-      DB.get('data:sourcingPhotos'), DB.get('data:sourcingSettings'),
+      DB.get('data:sourcingPhotos'), DB.get('data:sourcingSettings'), DB.get('data:sourcingComparisons'),
     ]);
+    if (sourcingComparisons) state.sourcingComparisons = sourcingComparisons;
     if (sourcingVendors)  state.sourcingVendors  = sourcingVendors;
     if (sourcingProducts) state.sourcingProducts = sourcingProducts;
     if (sourcingNotes)    state.sourcingNotes    = sourcingNotes;

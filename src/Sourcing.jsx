@@ -138,6 +138,7 @@ export default function SourcingModule() {
   const tabs = [
     ['catalogue', `Catalogue (${rows.length})`],
     ['sheet', 'Price Sheet'],
+    ['match', 'Match & Compare'],
     ['compare', `Compare (${new Set(rows.filter(r => r.p.group).map(r => r.p.group)).size} groups)`],
     ['vendors', `Vendors (${state.sourcingVendors.length})`],
     ['plan', `Shortlist & Order (${nShort})`],
@@ -160,6 +161,7 @@ export default function SourcingModule() {
 
     {tab === 'catalogue' && <CatalogueTab {...ctx} />}
     {tab === 'sheet' && <SheetTab {...ctx} />}
+    {tab === 'match' && <MatchCompareTab {...ctx} />}
     {tab === 'compare' && <CompareTab {...ctx} />}
     {tab === 'vendors' && <VendorsTab {...ctx} setTab={setTab} setNoteVendor={setNoteVendor} />}
     {tab === 'plan' && <PlanTab {...ctx} />}
@@ -508,8 +510,8 @@ const termsToForm = t => Object.fromEntries(Object.entries(t || {}).map(([k, v])
 // PRODUCT FORM
 // ═════════════════════════════════════════════════════════════════════════════
 function ProductModal({ init, vendorId, S, bump, toast, mobile, setModal, onClose }) {
-  const blank = { vendorId: vendorId || init?.vendorId || state.sourcingVendors[0]?.id || '', name: '', code: '', category: '', group: '', packQty: '1', quotedPer: 'pc', mrp: '', dealer: '', notes: '', photos: [], ov: {} };
-  const [f, setF] = useState(() => init ? { ...blank, ...init, packQty: String(init.packQty ?? 1), mrp: has(init.mrp) ? String(init.mrp) : '', dealer: has(init.dealer) ? String(init.dealer) : '', ov: termsToForm(init.ov), photos: [...(init.photos || [])] } : blank);
+  const blank = { vendorId: vendorId || init?.vendorId || state.sourcingVendors[0]?.id || '', name: '', code: '', category: '', group: '', size: '', packQty: '1', quotedPer: 'pc', mrp: '', dealer: '', notes: '', photos: [], ov: {} };
+  const [f, setF] = useState(() => init ? { ...blank, ...init, packQty: String(init.packQty ?? 1), size: has(init.size) ? String(init.size) : '', mrp: has(init.mrp) ? String(init.mrp) : '', dealer: has(init.dealer) ? String(init.dealer) : '', ov: termsToForm(init.ov), photos: [...(init.photos || [])] } : blank);
   const [busy, setBusy] = useState(false);
   const [showTerms, setShowTerms] = useState(() => !!init && Object.keys(init.ov || {}).some(k => has(init.ov[k])));
   const added = useRef([]);           // photos uploaded in this session (cleaned up if cancelled)
@@ -520,7 +522,7 @@ function ProductModal({ init, vendorId, S, bump, toast, mobile, setModal, onClos
 
   const vendor = vendorById(f.vendorId);
   const inh = resolveTerms({}, vendor, S);
-  const toProduct = () => ({ ...(init || {}), id: keyRef.current, vendorId: f.vendorId, name: f.name.trim(), code: f.code.trim(), category: f.category.trim(), group: (f.group || '').trim(), packQty: Math.max(1, num(f.packQty) || 1), quotedPer: f.quotedPer, mrp: num(f.mrp), dealer: num(f.dealer), notes: f.notes.trim(), photos: f.photos, ov: cleanTerms(f.ov) });
+  const toProduct = () => ({ ...(init || {}), id: keyRef.current, vendorId: f.vendorId, name: f.name.trim(), code: f.code.trim(), category: f.category.trim(), group: (f.group || '').trim(), size: num(f.size) ?? undefined, packQty: Math.max(1, num(f.packQty) || 1), quotedPer: f.quotedPer, mrp: num(f.mrp), dealer: num(f.dealer), notes: f.notes.trim(), photos: f.photos, ov: cleanTerms(f.ov) });
   const preview = computePrice(toProduct(), vendor, S);
 
   const onFiles = async files => {
@@ -567,6 +569,7 @@ function ProductModal({ init, vendorId, S, bump, toast, mobile, setModal, onClos
           <ListInp label="Category" value={f.category} onChange={v => set('category', v)} options={[...new Set(state.sourcingProducts.map(p => (p.category || '').trim()).filter(Boolean))]} placeholder="e.g. Tiffin, Cookware" />
           <Inp label="Pcs per standard pack" required type="number" value={f.packQty} onChange={v => set('packQty', v)} hint="Orders are placed in packs" />
         </Grid2>
+        <Inp label="Size / capacity (ml) — optional" type="number" value={f.size} onChange={v => set('size', v)} hint="Used by Match & Compare when the name doesn't show a size" />
         <ListInp label="Comparison group" value={f.group} onChange={v => set('group', v)} options={[...new Set(state.sourcingProducts.map(p => (p.group || '').trim()).filter(Boolean))].sort()} placeholder="e.g. Casserole 2000 ml (steel body) — same text on like-for-like items from different vendors" />
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(130px,1fr))', gap: 12 }}>
           <Inp label="MRP (₹)" type="number" value={f.mrp} onChange={v => set('mrp', v)} />
@@ -1407,5 +1410,196 @@ function SheetTab({ rows, S, bump, toast, mobile, setModal }) {
       </table>
     </div>
     <div style={{ fontSize: 11.5, color: C.muted, marginTop: 8, lineHeight: 1.6 }}>Our selling price is {marginMethod ? 'landing cost plus the fixed margin (the discount off MRP shown in italics is only what that price amounts to)' : 'MRP less the dealer discount'}; profit is what is left over the landing cost. Items with no MRP use the fallback margin (see Defaults). Percentages are set once above and applied to every item; GST % is per item (picked up from the category heading — change it per item or for a whole category). Double-click a row for the full breakup, shortlisting and order quantity.</div>
+  </div>;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// MATCH & COMPARE — you choose which vendor categories (or one series within a
+// category) go side by side, and items are lined up by size.
+// ═════════════════════════════════════════════════════════════════════════════
+// Capacity in ml, from the item's own "Size" if set, else read from its name: "(1500 ml)", "1.8 Ltr",
+// or a trailing number such as "Festive 1000" / "Casserole 1500" (those are ml).
+function sizeOf(p) {
+  if (has(p.size)) return Number(p.size);
+  const n = p.name || '';
+  const m = n.match(/\((\d+(?:[.,]\d+)?)\s*(ml|ltr|lt|l)\b\.?\)/i) || n.match(/(\d+(?:[.,]\d+)?)\s*(ml|ltr|lt|l)\b/i);
+  if (m) { const v = parseFloat(m[1].replace(',', '.')); return /^m/i.test(m[2]) ? v : v * 1000; }
+  const t = n.match(/\s(\d{3,5})$/);
+  return t ? parseInt(t[1], 10) : null;
+}
+const SET_COLORS = ['#2563EB', '#7C3AED', '#D97706', '#059669', '#DC2626'];
+const fmtSize = ml => ml == null ? '—' : ml >= 1000 && ml % 100 === 0 ? `${ml / 1000} L` : `${Math.round(ml)} ml`;
+const METRICS = {
+  land: { label: 'Landing cost (ex-GST)', better: 'low', val: i => i.calc.landingEx },
+  perl: { label: 'Cost per litre (ex-GST)', better: 'low', val: i => i.size ? i.calc.landingEx / i.size * 1000 : null },
+  profit: { label: 'True profit ₹', better: 'high', val: i => i.calc.marginAmt },
+  profitp: { label: 'True profit % on landing cost', better: 'high', val: i => i.calc.markupPct },
+};
+
+function MatchCompareTab({ rows, S, bump, toast, mobile, setModal }) {
+  const blankSlot = () => ({ vendorId: '', category: '', filter: '' });
+  const [slots, setSlots] = usePersistedTab('sourcing.matchSlots', [blankSlot(), blankSlot(), blankSlot()]);
+  const [metric, setMetric] = usePersistedTab('sourcing.matchMetric', 'land');
+  const [view, setView] = usePersistedTab('sourcing.matchView', 'size');
+  const [saveName, setSaveName] = useState('');
+  const vendors = state.sourcingVendors.filter(v => rows.some(r => r.p.vendorId === v.id)).sort((a, b) => a.name.localeCompare(b.name));
+
+  const setSlot = (i, patch) => setSlots(ss => ss.map((s, k) => k === i ? { ...s, ...patch } : s));
+  const catsOf = vid => [...new Set(rows.filter(r => r.p.vendorId === vid).map(r => r.p.category || 'Uncategorised'))].sort();
+  const seriesOf = (vid, cat) => {         // first words that several items share — handy "series" filters
+    const cnt = new Map();
+    rows.filter(r => r.p.vendorId === vid && (r.p.category || 'Uncategorised') === cat).forEach(r => { const w = (r.p.name || '').trim().split(/[\s(]+/)[0]; if (w) cnt.set(w, (cnt.get(w) || 0) + 1); });
+    return [...cnt.entries()].filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  };
+  const itemsOf = sl => !sl.vendorId || !sl.category ? [] : rows
+    .filter(r => r.p.vendorId === sl.vendorId && (r.p.category || 'Uncategorised') === sl.category && (!sl.filter || (r.p.name || '').toLowerCase().includes(sl.filter.toLowerCase())))
+    .map(r => ({ ...r, size: sizeOf(r.p) })).filter(i => i.calc);
+  const sets = slots.map((sl, i) => ({ i, sl, items: itemsOf(sl), vendor: vendorById(sl.vendorId), color: SET_COLORS[i % SET_COLORS.length] }));
+  const active = sets.filter(x => x.items.length);
+  const label = x => `${x.vendor?.name || ''} — ${x.sl.category}${x.sl.filter ? ` · "${x.sl.filter}"` : ''}`;
+  const M = METRICS[metric];
+
+  // ── size rows: sizes within 10% of each other share a row ──
+  const sized = active.flatMap(x => x.items.filter(i => i.size).map(i => ({ ...i, set: x.i })));
+  const sizes = [...new Set(sized.map(i => i.size))].sort((a, b) => a - b);
+  const clusters = []; for (const z of sizes) { const c = clusters[clusters.length - 1]; if (c && z <= c.min * 1.1) c.sizes.push(z); else clusters.push({ min: z, sizes: [z] }); }
+  const rowsBySize = clusters.map(c => {
+    const label2 = c.sizes.length === 1 ? c.sizes[0] : c.sizes.sort((a, b) => a - b)[Math.floor(c.sizes.length / 2)];
+    const cells = active.map(x => {
+      const mine = sized.filter(i => i.set === x.i && c.sizes.includes(i.size));
+      const ranked = mine.map(i => ({ i, v: M.val(i) })).filter(z => z.v != null).sort((a, b) => M.better === 'low' ? a.v - b.v : b.v - a.v);
+      return { set: x, best: ranked[0]?.i || null, v: ranked[0]?.v ?? null, more: Math.max(0, mine.length - 1) };
+    });
+    const have = cells.filter(c2 => c2.best);
+    const bestV = have.length > 1 ? (M.better === 'low' ? Math.min(...have.map(c2 => c2.v)) : Math.max(...have.map(c2 => c2.v))) : null;
+    return { size: label2, cells, bestV };
+  });
+  const unsized = active.flatMap(x => x.items.filter(i => !i.size).map(i => ({ ...i, set: x.i })));
+
+  // ── summary per set ──
+  const summary = active.map(x => {
+    const mine = x.items.filter(i => i.size);
+    const perl = mine.map(i => i.calc.landingEx / i.size * 1000);
+    const wins = rowsBySize.filter(r => r.bestV != null && r.cells.find(c2 => c2.set.i === x.i && c2.best && c2.v === r.bestV)).length;
+    const contested = rowsBySize.filter(r => r.bestV != null).length;
+    const pcts = x.items.map(i => i.calc.pct.landingEx).filter(v => v != null);
+    const prof = x.items.map(i => i.calc.markupPct).filter(v => v != null);
+    const avg = a => a.length ? a.reduce((s, v) => s + v, 0) / a.length : null;
+    return { x, n: x.items.length, perl: avg(perl), pctMrp: avg(pcts), profit: avg(prof), wins, contested };
+  });
+
+  const setSizeMl = (id, ml) => { state.sourcingProducts = state.sourcingProducts.map(p => p.id === id ? { ...p, size: ml || undefined } : p); save.sourcingProducts(); bump(); };
+  const saveCmp = () => {
+    const name = saveName.trim(); if (!name) { toast('Give the comparison a name', 'error'); return; }
+    const entry = { id: nid('CMP'), name, slots: slots.filter(s => s.vendorId && s.category) };
+    state.sourcingComparisons = [...state.sourcingComparisons.filter(c => c.name !== name), entry]; save.sourcingComparisons(); setSaveName(''); bump(); toast('Comparison saved');
+  };
+  const loadCmp = c => { const ss = c.slots.map(s => ({ filter: '', ...s })); while (ss.length < 3) ss.push(blankSlot()); setSlots(ss); };
+  const delCmp = id => { state.sourcingComparisons = state.sourcingComparisons.filter(c => c.id !== id); save.sourcingComparisons(); bump(); };
+
+  const th = { padding: '8px 10px', fontSize: 11, fontWeight: 700, color: C.sub, textTransform: 'uppercase', letterSpacing: .4, textAlign: 'left', background: '#F9FAFB', borderBottom: `1.5px solid ${C.bdr}` };
+  const cardCell = (c2, isBest) => {
+    if (!c2.best) return <td style={{ padding: '8px 10px', color: C.muted, borderBottom: `1px solid ${C.bdr}`, textAlign: 'center' }}>—</td>;
+    const i = c2.best, c = i.calc;
+    return <td onClick={() => setModal({ type: 'detail', id: i.p.id })} style={{ padding: '8px 10px', borderBottom: `1px solid ${C.bdr}`, background: isBest ? C.greenSoft : 'transparent', cursor: 'pointer', verticalAlign: 'top', minWidth: 170 }}>
+      <div style={{ fontSize: 12, color: C.sub, lineHeight: 1.3 }}>{i.p.name}{c2.more > 0 && <span style={{ color: C.amber }}> · +{c2.more} more</span>}</div>
+      <div style={{ fontSize: 15, fontWeight: 800, color: isBest ? C.greenBright : C.txt }}>{metric === 'perl' ? rs(M.val(i)) + ' /L' : metric === 'land' ? rs(c.landingEx) : metric === 'profit' ? rs(c.marginAmt) : pc(c.markupPct)}{isBest && <span style={{ fontSize: 10, marginLeft: 6 }}>BEST</span>}</div>
+      <div style={{ fontSize: 11, color: C.sub, lineHeight: 1.5 }}>
+        {metric !== 'land' && <div>landing {rs(c.landingEx)} ex-GST · {rs(c.landingIncl)} incl.</div>}
+        {metric === 'land' && <div>{rs(c.landingIncl)} incl. GST · {i.size ? rs(c.landingEx / i.size * 1000) + ' /L' : ''}</div>}
+        <div>MRP {rs(c.mrpPc)} · {c.packQty} pcs/pack</div>
+        {c.marginAmt != null ? <div style={{ color: c.marginAmt < 0 ? C.red : C.sub }}>profit {rs(c.marginAmt)} ({pc(c.markupPct)} on cost)</div> : <div style={{ color: C.amber }}>no selling price yet</div>}
+        {i.size && Math.abs(i.size - 0) > 0 && <div style={{ color: C.muted }}>size {fmtSize(i.size)}</div>}
+      </div>
+    </td>;
+  };
+
+  return <div>
+    {/* saved comparisons */}
+    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
+      <span style={{ fontSize: 12, fontWeight: 700, color: C.sub, textTransform: 'uppercase', letterSpacing: .4 }}>Saved</span>
+      {state.sourcingComparisons.length === 0 && <span style={{ fontSize: 12, color: C.muted }}>none yet — set up a comparison below and save it</span>}
+      {state.sourcingComparisons.map(c => <span key={c.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, background: C.blueSoft, borderRadius: 16, padding: '3px 4px 3px 12px', fontSize: 12.5, fontWeight: 600, color: C.blueBright }}>
+        <span style={{ cursor: 'pointer' }} onClick={() => loadCmp(c)}>{c.name}</span>
+        <button title="Delete" onClick={() => delCmp(c.id)} style={{ border: 'none', background: 'none', cursor: 'pointer', color: C.sub, fontSize: 14, padding: '0 6px' }}>×</button></span>)}
+    </div>
+
+    {/* slots */}
+    <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : 'repeat(auto-fit,minmax(250px,1fr))', gap: 12, marginBottom: 12 }}>
+      {sets.map(x => {
+        const cats = x.sl.vendorId ? catsOf(x.sl.vendorId) : [];
+        const series = x.sl.vendorId && x.sl.category ? seriesOf(x.sl.vendorId, x.sl.category) : [];
+        return <div key={x.i} style={{ ...cardBox, padding: 12, borderTop: `4px solid ${x.color}` }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <b style={{ fontSize: 12, color: x.color }}>SET {x.i + 1}</b>
+            {slots.length > 2 && <button title="Remove this set" onClick={() => setSlots(ss => ss.filter((_, k) => k !== x.i))} style={{ border: 'none', background: 'none', cursor: 'pointer', color: C.muted, fontSize: 16 }}>×</button>}
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <Sel value={x.sl.vendorId} onChange={v => setSlot(x.i, { vendorId: v, category: '', filter: '' })} placeholder="Vendor…" options={vendors.map(v => ({ value: v.id, label: v.name }))} />
+            <Sel value={x.sl.category} onChange={v => setSlot(x.i, { category: v, filter: '' })} placeholder={x.sl.vendorId ? 'Category…' : 'Pick a vendor first'} options={cats} />
+            <Inp value={x.sl.filter} onChange={v => setSlot(x.i, { filter: v })} placeholder='Only items containing… (e.g. "Festive")' />
+            {series.length > 0 && <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>{series.map(([w, n]) => <button key={w} onClick={() => setSlot(x.i, { filter: x.sl.filter === w ? '' : w })}
+              style={{ border: `1px solid ${x.sl.filter === w ? x.color : C.bdr}`, background: x.sl.filter === w ? x.color + '18' : C.surf, color: x.sl.filter === w ? x.color : C.sub, borderRadius: 14, padding: '2px 9px', fontSize: 11.5, cursor: 'pointer', fontFamily: 'inherit' }}>{w} <span style={{ color: C.muted }}>{n}</span></button>)}</div>}
+            <div style={{ fontSize: 11.5, color: x.items.length ? C.sub : C.muted }}>{x.sl.category ? `${x.items.length} item${x.items.length === 1 ? '' : 's'} selected` : ''}</div>
+          </div>
+        </div>;
+      })}
+      {slots.length < 5 && <button onClick={() => setSlots(ss => [...ss, blankSlot()])} style={{ border: `2px dashed ${C.bdr}`, background: 'transparent', borderRadius: 8, color: C.sub, cursor: 'pointer', fontSize: 13, fontWeight: 600, minHeight: 90, fontFamily: 'inherit' }}>+ Add a set (up to 5)</button>}
+    </div>
+
+    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 12 }}>
+      <div style={{ flex: '0 1 280px' }}><Sel label="Judge by" value={metric} onChange={setMetric} options={Object.entries(METRICS).map(([k, m]) => ({ value: k, label: m.label + (m.better === 'low' ? ' — lower is better' : ' — higher is better') }))} /></div>
+      <Chip v="Line up by size" active={view === 'size'} onClick={() => setView('size')} />
+      <Chip v="Side by side lists" active={view === 'lists'} onClick={() => setView('lists')} />
+      <div style={{ flex: 1 }} />
+      <div style={{ flex: '0 1 200px' }}><Inp value={saveName} onChange={setSaveName} placeholder="Name to save this comparison" /></div>
+      <Btn variant="secondary" onClick={saveCmp}>Save</Btn>
+    </div>
+
+    {active.length < 2 ? <div style={{ ...cardBox, textAlign: 'center', padding: '36px 20px', color: C.sub, fontSize: 13, lineHeight: 1.7 }}>
+      <div style={{ fontSize: 28 }}>⚖️</div>Pick a vendor and category in at least two sets. You can narrow a set to one series with the chips or the filter box —
+      for example Breeze › Casseroles › Festive, against Daacchi › Steel Casseroles (Daily), against HMT › Casserole.</div> : <>
+
+      {/* summary */}
+      <div style={{ ...cardBox, padding: 0, overflowX: 'auto', marginBottom: 12 }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 560 }}>
+          <thead><tr>{['Set', 'Items', 'Best at', 'Avg ₹ per litre (ex-GST)', 'Avg landing % of MRP', 'Avg true profit % on cost'].map((h, k) => <th key={h} style={{ ...th, textAlign: k ? 'right' : 'left' }}>{h}</th>)}</tr></thead>
+          <tbody>{summary.map(({ x, n, perl, pctMrp, profit, wins, contested }) => <tr key={x.i}>
+            <td style={{ padding: '8px 10px', borderBottom: `1px solid ${C.bdr}`, fontWeight: 700, fontSize: 13 }}><span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 3, background: x.color, marginRight: 8 }} />{label(x)}</td>
+            <td style={{ padding: '8px 10px', borderBottom: `1px solid ${C.bdr}`, textAlign: 'right' }}>{n}</td>
+            <td style={{ padding: '8px 10px', borderBottom: `1px solid ${C.bdr}`, textAlign: 'right', color: wins ? C.green : C.sub, fontWeight: wins ? 700 : 400 }}>{contested ? `${wins} of ${contested} sizes` : '—'}</td>
+            <td style={{ padding: '8px 10px', borderBottom: `1px solid ${C.bdr}`, textAlign: 'right' }}>{perl != null ? rs(perl) : '—'}</td>
+            <td style={{ padding: '8px 10px', borderBottom: `1px solid ${C.bdr}`, textAlign: 'right' }}>{pc(pctMrp)}</td>
+            <td style={{ padding: '8px 10px', borderBottom: `1px solid ${C.bdr}`, textAlign: 'right', color: profit != null && profit < 0 ? C.red : C.txt }}>{profit != null ? pc(profit) : <span style={{ color: C.muted }}>no selling price</span>}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+
+      {view === 'size' ? <div style={{ ...cardBox, padding: 0, overflowX: 'auto' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 120 + active.length * 190 }}>
+          <thead><tr><th style={th}>Size</th>{active.map(x => <th key={x.i} style={{ ...th, borderTop: `4px solid ${x.color}`, textTransform: 'none', letterSpacing: 0, fontSize: 12 }}>{label(x)}</th>)}</tr></thead>
+          <tbody>{rowsBySize.map(r => <tr key={r.size}>
+            <td style={{ padding: '8px 10px', borderBottom: `1px solid ${C.bdr}`, fontWeight: 800, whiteSpace: 'nowrap', verticalAlign: 'top' }}>{fmtSize(r.size)}</td>
+            {r.cells.map(c2 => cardCell(c2, r.bestV != null && c2.best && c2.v === r.bestV))}
+          </tr>)}</tbody>
+        </table>
+      </div> : <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : `repeat(${active.length}, minmax(240px, 1fr))`, gap: 12, overflowX: 'auto' }}>
+        {active.map(x => <div key={x.i} style={{ ...cardBox, padding: 0, borderTop: `4px solid ${x.color}` }}>
+          <div style={{ padding: '8px 10px', fontSize: 12.5, fontWeight: 700 }}>{label(x)}</div>
+          {[...x.items].sort((a, b) => (a.size ?? 1e9) - (b.size ?? 1e9) || a.calc.landingEx - b.calc.landingEx).map(i => <div key={i.p.id} onClick={() => setModal({ type: 'detail', id: i.p.id })} style={{ padding: '7px 10px', borderTop: `1px solid ${C.bdr}`, cursor: 'pointer', fontSize: 12.5 }}>
+            <div style={{ fontWeight: 600 }}>{i.p.name}</div>
+            <div style={{ color: C.sub, fontSize: 11.5 }}>{fmtSize(i.size)} · landing {rs(i.calc.landingEx)} ex-GST{i.size ? ` · ${rs(i.calc.landingEx / i.size * 1000)}/L` : ''}{i.calc.marginAmt != null ? ` · profit ${rs(i.calc.marginAmt)} (${pc(i.calc.markupPct)})` : ''}</div>
+          </div>)}
+        </div>)}
+      </div>}
+
+      {unsized.length > 0 && view === 'size' && <div style={{ ...cardBox, marginTop: 12 }}>
+        <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 6 }}>{unsized.length} item{unsized.length > 1 ? 's' : ''} without a detectable size — not lined up above. Enter the size in ml to include them:</div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>{unsized.slice(0, 12).map(i => <div key={i.p.id} style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12.5 }}>
+          <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: sets.find(x => x.i === i.set)?.color }} /><span style={{ flex: 1 }}>{i.p.name} <span style={{ color: C.muted }}>· {i.v?.name}</span></span>
+          <QtyInput width={90} value={null} onCommit={n => setSizeMl(i.p.id, n)} /><span style={{ color: C.muted }}>ml</span></div>)}</div>
+      </div>}
+      <div style={{ fontSize: 11.5, color: C.muted, marginTop: 10, lineHeight: 1.6 }}>Items within 10% of each other in size share a row. If a set has several items in a row, the best one by the chosen measure is shown (“+n more”). Costs are ex-GST landing cost so vendors with different GST treatment compare fairly. Tap a cell for the full breakup.</div>
+    </>}
   </div>;
 }
