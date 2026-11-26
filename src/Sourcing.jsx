@@ -21,7 +21,7 @@ import { DB } from './db.js';
 import { supabase } from './supabaseClient.js';
 import { state, save } from './store.js';
 import { Btn, IconBtn, Inp, Sel, Modal, Grid2, SectionHead, StatCard, Chip, Badge, CardTable, useToast, useIsMobile, usePersistedTab } from './App.jsx';
-import { DEFAULT_SETTINGS, TERM_KEYS, has, num, resolveTerms, computePrice, sellAtMargin, computePlan } from './sourcingCalc.js';
+import { DEFAULT_SETTINGS, TERM_KEYS, has, num, resolveTerms, computePrice, sellAtMargin, sellAtDealerDisc, computePlan } from './sourcingCalc.js';
 
 // ── small helpers ────────────────────────────────────────────────────────────
 const nid = p => p + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 6).toUpperCase();
@@ -149,7 +149,7 @@ export default function SourcingModule() {
     <TC />
     <SectionHead title="Sourcing" sub="Vendor catalogues, price structure, shortlist and fund requirement"
       action={<div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        <Btn variant="secondary" onClick={() => setModal({ type: 'settings' })}>⚙ Defaults: {S.marginPct}% margin</Btn>
+        <Btn variant="secondary" onClick={() => setModal({ type: 'settings' })}>⚙ Defaults · dealer discount {S.dealerDiscPct || 0}%</Btn>
         <Btn onClick={() => state.sourcingVendors.length ? setModal({ type: 'product', vendorId: vendorF }) : setModal({ type: 'vendor', then: 'product' })}>+ Add product</Btn>
       </div>} />
 
@@ -216,8 +216,8 @@ function CatalogueTab({ rows, S, bump, toast, mobile, setModal, vendorF, setVend
       'Taxable /pc': c?.taxable ?? '', 'GST /pc': c?.gstAmt ?? '', 'Invoice /pc': c?.invoice ?? '', 'Freight /pc': c?.freight ?? '',
       'Landing incl GST /pc': c?.landingIncl ?? '', 'Landing ex GST /pc': c?.landingEx ?? '', 'Effective landing /pc': c?.cost ?? '',
       'Landing % of MRP': c?.pct.cost ?? '', 'Landing incl GST % of MRP': c?.pct.landingIncl ?? '',
-      'Target margin %': c?.t.marginPct ?? '', 'Selling ex GST /pc': c?.sellEx ?? '', 'Billed incl GST /pc': c?.sellIncl ?? '',
-      'Margin ₹ /pc': c?.marginAmt ?? '', 'Margin % at MRP': c?.marginAtMrpPct ?? '',
+      'Dealer discount % (on MRP)': c?.sellMode === 'mrp' ? c.t.dealerDiscPct : '', 'Our selling price /pc': c?.sellIncl ?? '',
+      'Profit ₹ /pc': c?.marginAmt ?? '', 'Profit % on landing cost': c?.markupPct ?? '', 'Profit % of selling price': c?.marginPctOnSale ?? '',
       'Landing /pack': c ? c.cost * c.packQty : '', 'Status': p.status === 'final' ? 'Finalised' : p.status === 'shortlist' ? 'Shortlisted' : '', 'Order packs': p.orderPacks || '', Notes: p.notes || '',
     }));
     const ws = XLSX.utils.json_to_sheet(out); const wb = XLSX.utils.book_new();
@@ -242,8 +242,8 @@ function CatalogueTab({ rows, S, bump, toast, mobile, setModal, vendorF, setVend
     { key: 'dealer', label: 'Dealer /pc', align: 'right', render: r => r.calc ? rs(r.calc.dealerPc) : '—' },
     { key: 'cost', label: 'Landing /pc', align: 'right', render: r => r.calc ? <div><b>{rs(r.calc.cost)}</b><div style={{ fontSize: 11, color: C.sub }}>{r.calc.t.itc ? `incl GST ${rs(r.calc.landingIncl)}` : `ex-GST ${rs(r.calc.landingEx)}`}</div></div> : '—' },
     { key: 'pm', label: '% of MRP', align: 'right', render: r => r.calc ? <div><b style={{ color: C.blue }}>{pc(r.calc.pct.cost)}</b><div style={{ fontSize: 11, color: C.sub }}>{r.calc.t.itc ? `incl GST ${pc(r.calc.pct.landingIncl)}` : `ex-GST ${pc(r.calc.pct.landingEx)}`}</div></div> : '—' },
-    { key: 'sell', label: 'Sell /pc', align: 'right', render: r => r.calc ? <div><b>{rs(r.calc.t.itc ? r.calc.sellEx : r.calc.sellIncl)}</b><div style={{ fontSize: 11, color: C.sub }}>{r.calc.t.itc ? `billed ${rs(r.calc.sellIncl)}` : 'incl. GST'}</div></div> : '—' },
-    { key: 'mg', label: 'Margin', align: 'right', render: r => r.calc ? <div><b style={{ color: C.green }}>{r.calc.t.marginPct}%</b> · {rs(r.calc.marginAmt)}<div style={{ fontSize: 11, color: r.calc.marginAtMrpPct != null && r.calc.marginAtMrpPct < r.calc.t.marginPct ? C.red : C.sub }}>at MRP {pc(r.calc.marginAtMrpPct)}</div></div> : '—' },
+    { key: 'sell', label: 'Our sell /pc', align: 'right', render: r => r.calc && r.calc.sellIncl != null ? <div><b>{rs(r.calc.sellIncl)}</b><div style={{ fontSize: 11, color: C.sub }}>{r.calc.sellMode === 'mrp' ? `MRP − ${r.calc.t.dealerDiscPct}%` : 'no MRP: target margin'}</div></div> : '—' },
+    { key: 'mg', label: 'Profit', align: 'right', render: r => r.calc && r.calc.marginAmt != null ? <div><b style={{ color: r.calc.marginAmt < 0 ? C.red : C.green }}>{pc(r.calc.markupPct)}</b> · {rs(r.calc.marginAmt)}<div style={{ fontSize: 11, color: C.sub }}>{pc(r.calc.marginPctOnSale)} of selling price</div></div> : '—' },
   ];
 
   if (!state.sourcingVendors.length) return <EmptyState setModal={setModal} />;
@@ -308,17 +308,12 @@ function BreakdownTable({ c }) {
   R.push({ l: 'Landing cost incl. GST (cash we pay)', v: c.landingIncl, b: true, top: true });
   if (c.t.itc) R.push({ l: 'Less GST input credit', v: -c.gstAmt, neg: true });
   R.push({ l: 'Effective landing cost', v: c.cost, key: true });
-  if (c.sellEx != null) {
-    R.push({ l: `Margin ${c.t.marginPct}% ${c.t.marginMode === 'markup' ? 'markup on cost' : 'on selling price'}`, v: c.marginAmt, plus: true, gap: true });
-    if (c.t.itc) {
-      R.push({ l: 'Selling price (ex-GST)', v: c.sellEx, key: true });
-      R.push({ l: `GST on sale ${g}%`, v: c.sellIncl - c.sellEx, plus: true });
-      R.push({ l: 'Billed price (incl. GST)', v: c.sellIncl, key: true });
-    } else R.push({ l: 'Our selling price (incl. GST)', v: c.sellIncl, key: true });
-    if (c.t.dealerDiscPct) {
-      R.push({ l: `Dealer discount we give ${c.t.dealerDiscPct}%`, v: -c.dealerDiscAmt, neg: true });
-      R.push({ l: 'Net price to dealer', v: c.dealerNet, b: true, top: true });
-    }
+  if (c.sellMode === 'mrp') {
+    R.push({ l: `Our selling price = MRP − dealer discount ${c.t.dealerDiscPct}% (₹${c.dealerDiscAmt.toFixed(2)})`, v: c.sellIncl, key: true, gap: true });
+    R.push({ l: `Profit on landing cost (${pc(c.markupPct)} of cost · ${pc(c.marginPctOnSale)} of selling price)`, v: Math.abs(c.marginAmt), plus: c.marginAmt >= 0, neg: c.marginAmt < 0 });
+  } else if (c.sellEx != null) {
+    R.push({ l: `No MRP — target margin ${c.t.marginPct}% ${c.t.marginMode === 'markup' ? 'markup on cost' : 'on selling price'}`, v: c.marginAmt, plus: true, gap: true });
+    R.push({ l: c.t.itc ? 'Billed price (incl. GST)' : 'Our selling price (incl. GST)', v: c.sellIncl, key: true });
   }
   const td = { padding: '7px 10px', fontSize: 13, textAlign: 'right', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' };
   return <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse' }}>
@@ -348,14 +343,16 @@ function ProductDetailModal({ id, S, bump, toast, mobile, setModal, onClose }) {
   const [big, setBig] = useState(0);
   if (!p) return null;
   const v = vendorById(p.vendorId);
-  const live = marginStr != null && has(marginStr) ? { ...p, ov: { ...(p.ov || {}), marginPct: num(marginStr) } } : p;
+  // With an MRP the lever is the dealer discount; without one we fall back to a target margin.
+  const key = computePrice(p, v, S)?.sellMode === 'mrp' ? 'dealerDiscPct' : 'marginPct';
+  const live = marginStr != null && has(marginStr) ? { ...p, ov: { ...(p.ov || {}), [key]: num(marginStr) } } : p;
   const c = computePrice(live, v, S);
-  const inh = resolveTerms({ ...p, ov: { ...(p.ov || {}), marginPct: undefined } }, v, S);
+  const inh = resolveTerms({ ...p, ov: { ...(p.ov || {}), [key]: undefined } }, v, S);
 
   const patch = obj => { state.sourcingProducts = state.sourcingProducts.map(x => x.id === id ? { ...x, ...obj } : x); save.sourcingProducts(); bump(); };
   const commitMargin = val => {
     const ov = { ...(p.ov || {}) };
-    if (has(val)) ov.marginPct = Number(val); else delete ov.marginPct;
+    if (has(val)) ov[key] = Number(val); else delete ov[key];
     patch({ ov }); setMarginStr(null);
   };
   const del = () => {
@@ -364,7 +361,7 @@ function ProductDetailModal({ id, S, bump, toast, mobile, setModal, onClose }) {
     state.sourcingProducts = state.sourcingProducts.filter(x => x.id !== id); save.sourcingProducts(); bump(); onClose();
   };
   const photos = p.photos || [];
-  const overridden = Object.keys(p.ov || {}).filter(k => has(p.ov[k]) && k !== 'marginPct' && k !== 'gstPct');
+  const overridden = Object.keys(p.ov || {}).filter(k => has(p.ov[k]) && k !== 'marginPct' && k !== 'dealerDiscPct' && k !== 'gstPct');
 
   return <Modal title={p.name} onClose={onClose} width={860}>
     <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : '220px 1fr', gap: 18 }}>
@@ -391,39 +388,55 @@ function ProductDetailModal({ id, S, bump, toast, mobile, setModal, onClose }) {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 10, marginBottom: 14 }}>
             <StatCard label="Effective landing" value={rs(c.cost)} sub={`${pc(c.pct.cost)} of MRP · ${rs(c.cost * c.packQty)}/pack`} color={C.blue} />
             <StatCard label="Landing incl. GST" value={rs(c.landingIncl)} sub={`${pc(c.pct.landingIncl)} of MRP`} color={C.purple} />
-            <StatCard label="Selling (ex-GST)" value={rs(c.sellEx)} sub={`billed ${rs(c.sellIncl)} · ${pc(c.pct.sellIncl)} of MRP`} color={C.green} />
+            <StatCard label="Our selling price" value={rs(c.sellIncl)} sub={c.marginAmt != null ? `profit ${rs(c.marginAmt)} · ${pc(c.markupPct)} on cost` : ''} color={c.marginAmt < 0 ? C.red : C.green} />
           </div>
 
           <div style={{ ...cardBox, padding: 12, marginBottom: 14, display: 'flex', alignItems: 'flex-end', gap: 12, flexWrap: 'wrap' }}>
-            <div style={{ width: 130 }}><Inp label={`Margin % (${S.marginMode === 'markup' ? 'markup' : 'on sale'})`} type="number" value={marginStr ?? String(c.t.marginPct)} onChange={setMarginStr}
+            <div style={{ width: 150 }}><Inp label={c.sellMode === 'mrp' ? 'Dealer discount % (off MRP)' : `Target margin % (${S.marginMode === 'markup' ? 'markup' : 'on sale'})`} type="number" value={marginStr ?? String(c.sellMode === 'mrp' ? c.t.dealerDiscPct : c.t.marginPct)} onChange={setMarginStr}
               onKeyDown={e => { if (e.key === 'Enter') commitMargin(marginStr); }} /></div>
             <Btn size="sm" onClick={() => commitMargin(marginStr)} disabled={marginStr == null}>Apply</Btn>
-            {has(p.ov?.marginPct) && <Btn size="sm" variant="ghost" onClick={() => commitMargin('')}>Reset to default ({inh.marginPct}%)</Btn>}
-            <div style={{ fontSize: 12, color: C.sub, flex: 1, minWidth: 180 }}>
-              Margin ₹ <b>{rs(c.marginAmt)}</b>/pc · <b>{pc(c.marginPctOnSale)}</b> of sale · <b>{pc(c.markupPct)}</b> on cost.
-              At MRP the margin would be <b style={{ color: c.marginAtMrpPct < c.t.marginPct ? C.red : C.green }}>{pc(c.marginAtMrpPct)}</b>.
+            {has(p.ov?.[key]) && <Btn size="sm" variant="ghost" onClick={() => commitMargin('')}>Reset to default ({c.sellMode === 'mrp' ? inh.dealerDiscPct : inh.marginPct}%)</Btn>}
+            <div style={{ fontSize: 12, color: C.sub, flex: 1, minWidth: 200 }}>
+              {c.sellMode === 'mrp'
+                ? <>Our selling price <b>{rs(c.sellIncl)}</b> = MRP {rs(c.mrpPc)} − dealer discount {rs(c.dealerDiscAmt)}. Profit <b style={{ color: c.marginAmt < 0 ? C.red : C.green }}>{rs(c.marginAmt)}</b>/pc = <b>{pc(c.markupPct)}</b> on landing cost, <b>{pc(c.marginPctOnSale)}</b> of selling price.</>
+                : <>No MRP, so the price is built from a target margin: profit <b>{rs(c.marginAmt)}</b>/pc = <b>{pc(c.markupPct)}</b> on cost.</>}
             </div>
           </div>
 
           <BreakdownTable c={c} />
 
-          <div style={{ marginTop: 16, fontSize: 11, fontWeight: 700, color: C.sub, textTransform: 'uppercase', letterSpacing: .5, marginBottom: 6 }}>If we change the margin</div>
-          <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
-            <thead><tr style={{ borderBottom: `1.5px solid ${C.bdr}` }}>{['Margin', 'Sell ex-GST', 'Billed incl. GST', '% of MRP', 'Profit /pc', 'Profit /pack'].map((h, i) => <th key={h} style={{ textAlign: i ? 'right' : 'left', padding: '6px 8px', color: C.sub, fontSize: 11, textTransform: 'uppercase' }}>{h}</th>)}</tr></thead>
-            <tbody>{[10, 15, 20, 25, 30, 35, 40].map(m => {
-              const s = sellAtMargin(c, m); if (!s) return null;
-              const over = c.mrpPc != null && s.sellIncl > c.mrpPc + 0.005; const cur = Math.abs(m - c.t.marginPct) < 1e-9;
-              return <tr key={m} onClick={() => commitMargin(String(m))} style={{ cursor: 'pointer', borderBottom: `1px solid ${C.bdr}`, background: cur ? C.blueSoft : 'transparent' }}>
-                <td style={{ padding: '6px 8px', fontWeight: 700 }}>{m}%</td>
-                <td style={{ padding: '6px 8px', textAlign: 'right' }}>{rs(s.sellEx)}</td>
-                <td style={{ padding: '6px 8px', textAlign: 'right', color: over ? C.red : C.txt }}>{rs(s.sellIncl)}{over ? ' ⚠' : ''}</td>
-                <td style={{ padding: '6px 8px', textAlign: 'right', color: over ? C.red : C.txt }}>{pc(s.pctMrp)}</td>
-                <td style={{ padding: '6px 8px', textAlign: 'right' }}>{rs(s.marginAmt)}</td>
-                <td style={{ padding: '6px 8px', textAlign: 'right' }}>{rs(s.marginAmt * c.packQty)}</td>
-              </tr>;
-            })}</tbody>
-          </table></div>
-          <div style={{ fontSize: 11, color: C.muted, marginTop: 4 }}>Click a row to use that margin for this product. ⚠ = billed price would be above MRP.</div>
+          {c.sellMode === 'mrp' ? <>
+            <div style={{ marginTop: 16, fontSize: 11, fontWeight: 700, color: C.sub, textTransform: 'uppercase', letterSpacing: .5, marginBottom: 6 }}>If we change the dealer discount</div>
+            <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
+              <thead><tr style={{ borderBottom: `1.5px solid ${C.bdr}` }}>{['Dealer discount', 'Our selling price', 'Profit /pc', '% on landing cost', '% of selling price', 'Profit /pack'].map((h, i) => <th key={h} style={{ textAlign: i ? 'right' : 'left', padding: '6px 8px', color: C.sub, fontSize: 11, textTransform: 'uppercase' }}>{h}</th>)}</tr></thead>
+              <tbody>{[20, 25, 30, 35, 40, 45, 50, 55, 60].map(d => {
+                const x = sellAtDealerDisc(c, d); if (!x) return null; const cur = Math.abs(d - c.t.dealerDiscPct) < 1e-9; const loss = x.profit < 0;
+                return <tr key={d} onClick={() => commitMargin(String(d))} style={{ cursor: 'pointer', borderBottom: `1px solid ${C.bdr}`, background: cur ? C.blueSoft : 'transparent' }}>
+                  <td style={{ padding: '6px 8px', fontWeight: 700 }}>{d}%</td>
+                  <td style={{ padding: '6px 8px', textAlign: 'right' }}>{rs(x.sellIncl)}</td>
+                  <td style={{ padding: '6px 8px', textAlign: 'right', color: loss ? C.red : C.txt }}>{rs(x.profit)}</td>
+                  <td style={{ padding: '6px 8px', textAlign: 'right', color: loss ? C.red : C.txt }}>{pc(x.onCost)}</td>
+                  <td style={{ padding: '6px 8px', textAlign: 'right', color: loss ? C.red : C.txt }}>{pc(x.onSale)}</td>
+                  <td style={{ padding: '6px 8px', textAlign: 'right' }}>{rs(x.profit * c.packQty)}</td>
+                </tr>;
+              })}</tbody>
+            </table></div>
+            <div style={{ fontSize: 11, color: C.muted, marginTop: 4 }}>Click a row to use that dealer discount for this product. Red = selling below landing cost.</div>
+          </> : <>
+            <div style={{ marginTop: 16, fontSize: 11, fontWeight: 700, color: C.sub, textTransform: 'uppercase', letterSpacing: .5, marginBottom: 6 }}>If we change the target margin</div>
+            <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
+              <thead><tr style={{ borderBottom: `1.5px solid ${C.bdr}` }}>{['Margin', 'Selling price', 'Profit /pc', 'Profit /pack'].map((h, i) => <th key={h} style={{ textAlign: i ? 'right' : 'left', padding: '6px 8px', color: C.sub, fontSize: 11, textTransform: 'uppercase' }}>{h}</th>)}</tr></thead>
+              <tbody>{[10, 15, 20, 25, 30, 35, 40].map(m => {
+                const x = sellAtMargin(c, m); if (!x) return null; const cur = Math.abs(m - c.t.marginPct) < 1e-9;
+                return <tr key={m} onClick={() => commitMargin(String(m))} style={{ cursor: 'pointer', borderBottom: `1px solid ${C.bdr}`, background: cur ? C.blueSoft : 'transparent' }}>
+                  <td style={{ padding: '6px 8px', fontWeight: 700 }}>{m}%</td>
+                  <td style={{ padding: '6px 8px', textAlign: 'right' }}>{rs(x.sellIncl)}</td>
+                  <td style={{ padding: '6px 8px', textAlign: 'right' }}>{rs(x.marginAmt)}</td>
+                  <td style={{ padding: '6px 8px', textAlign: 'right' }}>{rs(x.marginAmt * c.packQty)}</td>
+                </tr>;
+              })}</tbody>
+            </table></div>
+          </>}
         </>}
 
         <div style={{ ...cardBox, marginTop: 16, display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}>
@@ -476,7 +489,7 @@ function TermsFields({ terms, set, inh, level }) {
         options={[{ value: 'none', label: 'No freight' }, { value: 'pct', label: '% of price before GST' }, { value: 'pc', label: '₹ per pc' }, { value: 'pack', label: '₹ per pack' }]} />
       <Inp label={`Freight value ${terms.freightMode === 'pct' || (!terms.freightMode && inh.freightMode === 'pct') ? '(%)' : '(₹)'}`} type="number" value={terms.freightVal ?? ''} onChange={x => set('freightVal', x)} placeholder={ph('freightVal')} />
     </Grid2>
-    <Grid2>{N('marginPct', 'Our profit margin %')}{N('dealerDiscPct', 'Dealer discount % (we give)')}</Grid2>
+    <Grid2>{N('dealerDiscPct', 'Dealer discount % off MRP (we give)')}{N('marginPct', 'Fallback margin % (items with no MRP)')}</Grid2>
   </div>;
 }
 const cleanTerms = terms => {
@@ -587,8 +600,8 @@ function ProductModal({ init, vendorId, S, bump, toast, mobile, setModal, onClos
             <div style={{ borderTop: `1px solid ${C.bdr}`, paddingTop: 6, display: 'flex', justifyContent: 'space-between' }}><b>Landing (effective)</b><b style={{ color: C.blue }}>{rs(preview.cost)}</b></div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: C.sub }}>% of MRP</span><b>{pc(preview.pct.cost)}</b></div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: C.sub }}>Per pack ({preview.packQty} pcs)</span><span>{rs(preview.cost * preview.packQty)}</span></div>
-            <div style={{ borderTop: `1px solid ${C.bdr}`, paddingTop: 6, display: 'flex', justifyContent: 'space-between' }}><b>Sell @ {preview.t.marginPct}%</b><b style={{ color: C.green }}>{rs(preview.sellEx)}</b></div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: C.sub }}>Billed incl. GST</span><span>{rs(preview.sellIncl)} ({pc(preview.pct.sellIncl)} MRP)</span></div>
+            <div style={{ borderTop: `1px solid ${C.bdr}`, paddingTop: 6, display: 'flex', justifyContent: 'space-between' }}><b>{preview.sellMode === 'mrp' ? `Our price: MRP − ${preview.t.dealerDiscPct}%` : `No MRP: sell @ ${preview.t.marginPct}%`}</b><b style={{ color: C.green }}>{rs(preview.sellIncl)}</b></div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: C.sub }}>Profit</span><span style={{ color: preview.marginAmt < 0 ? C.red : C.txt }}>{rs(preview.marginAmt)} ({pc(preview.markupPct)} on cost)</span></div>
           </div>}
           <div style={{ fontSize: 11, color: C.muted, marginTop: 10 }}>Terms in use — disc {inh.distPct}%{inh.addlPct ? ` + ${inh.addlPct}%` : ''}{inh.cashPct ? ` + cash ${inh.cashPct}%` : ''}, GST {inh.gstPct}% (from {vendor?.name || 'defaults'} unless overridden).</div>
         </div>
@@ -784,7 +797,7 @@ function PlanTab({ rows, S, bump, toast, mobile, setModal }) {
           <div style={{ fontSize: 22, fontWeight: 800 }}>{rs0(Math.abs(budget - gF.payable))}</div>
           <div style={{ fontSize: 12 }}>Finalised {rs0(gF.payable)} = {pc(gF.payable / budget * 100, 0)} of budget · shortlisted {rs0(gS.payable)} = {pc(gS.payable / budget * 100, 0)}</div>
         </div>}
-        <div style={{ fontSize: 11.5, color: C.sub, lineHeight: 1.6 }}>"Total payable" is cash out: invoice incl. GST plus freight. Expected profit uses each product's margin %, less lump-sum freight. Quantities are in standard packs.</div>
+        <div style={{ fontSize: 11.5, color: C.sub, lineHeight: 1.6 }}>"Total payable" is cash out: invoice incl. GST plus freight. Expected profit uses our selling price (MRP less the dealer discount) over landing cost, less lump-sum freight. Quantities are in standard packs.</div>
         <Btn variant="secondary" onClick={exportPlan}>⬇ Export order plan (Excel)</Btn>
       </div>
     </div>
@@ -884,21 +897,23 @@ function NotesTab({ S, bump, toast, mobile, noteVendor, setNoteVendor }) {
 // DEFAULTS
 // ═════════════════════════════════════════════════════════════════════════════
 function SettingsModal({ S, bump, toast, onClose }) {
-  const [f, setF] = useState({ marginPct: String(S.marginPct), marginMode: S.marginMode, gstPct: String(S.gstPct), itc: S.itc !== false ? 'yes' : 'no' });
+  const [f, setF] = useState({ dealerDiscPct: String(S.dealerDiscPct ?? 0), marginPct: String(S.marginPct), marginMode: S.marginMode, gstPct: String(S.gstPct), itc: S.itc !== false ? 'yes' : 'no' });
   const set = (k, v) => setF(x => ({ ...x, [k]: v }));
   const submit = () => {
-    state.sourcingSettings = { ...state.sourcingSettings, marginPct: num(f.marginPct) ?? DEFAULT_SETTINGS.marginPct, marginMode: f.marginMode, gstPct: num(f.gstPct) ?? DEFAULT_SETTINGS.gstPct, itc: f.itc === 'yes' };
+    state.sourcingSettings = { ...state.sourcingSettings, dealerDiscPct: num(f.dealerDiscPct) ?? 0, marginPct: num(f.marginPct) ?? DEFAULT_SETTINGS.marginPct, marginMode: f.marginMode, gstPct: num(f.gstPct) ?? DEFAULT_SETTINGS.gstPct, itc: f.itc === 'yes' };
     save.sourcingSettings(); bump(); toast('Defaults saved'); onClose();
   };
   return <Modal title="Sourcing defaults" onClose={onClose} width={520}>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <Grid2>
-        <Inp label="Default margin %" type="number" value={f.marginPct} onChange={v => set('marginPct', v)} hint="Vendors and products can override it" />
-        <Sel label="Margin means" value={f.marginMode} onChange={v => set('marginMode', v)} options={[{ value: 'onsale', label: '% of selling price (like Inventory)' }, { value: 'markup', label: 'Markup % on cost' }]} />
+        <Inp label="Default dealer discount % off MRP" type="number" value={f.dealerDiscPct} onChange={v => set('dealerDiscPct', v)} hint="Our selling price = MRP − this. Vendors and items can override it" />
+        <div />
+        <Inp label="Fallback margin % (no MRP)" type="number" value={f.marginPct} onChange={v => set('marginPct', v)} hint="Only for items that have no MRP" />
+        <Sel label="Fallback margin means" value={f.marginMode} onChange={v => set('marginMode', v)} options={[{ value: 'onsale', label: '% of selling price' }, { value: 'markup', label: 'Markup % on cost' }]} />
         <Inp label="Default GST %" type="number" value={f.gstPct} onChange={v => set('gstPct', v)} />
         <Sel label="GST input credit" value={f.itc} onChange={v => set('itc', v)} options={[{ value: 'yes', label: 'We claim it — cost is ex-GST' }, { value: 'no', label: 'We do not — cost includes GST' }]} />
       </Grid2>
-      <div style={{ fontSize: 12, color: C.sub, lineHeight: 1.6 }}>Selling price = cost ÷ (1 − margin) when margin is on selling price, or cost × (1 + margin) for markup. GST is then added to get the billed price. Changing these updates every product immediately.</div>
+      <div style={{ fontSize: 12, color: C.sub, lineHeight: 1.6 }}>Our selling price = MRP − the dealer discount we give. Profit is what is left over the landing cost, shown both as % of landing cost and % of selling price. Items with no MRP (some vendors print only a rate) can't work this way, so they use the fallback margin. Changing these updates every product immediately.</div>
     </div>
     <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}><Btn variant="secondary" onClick={onClose}>Cancel</Btn><Btn onClick={submit}>Save</Btn></div>
   </Modal>;
@@ -1286,12 +1301,12 @@ function SheetTab({ rows, S, bump, toast, mobile, setModal }) {
     { id: 'land', band: 1, label: '= Landing cost', w: 90, key: true, txt: r => r.calc?.sheet.landing, get: r => m2(r.calc?.sheet.landing) },
     { id: 'landp', band: 1, label: '% of MRP', w: 62, soft: true, txt: r => r.calc?.mrpPc ? r.calc.sheet.landing / r.calc.mrpPc * 100 : null, get: r => r.calc?.mrpPc ? p1(r.calc.sheet.landing / r.calc.mrpPc * 100) : '—' },
     { id: 'mrp', band: 1, label: 'MRP', w: 74, txt: r => r.calc?.mrpPc, get: r => m2(r.calc?.mrpPc) },
-    { id: 'mp', band: 2, label: '+ Profit margin %', w: 72, soft: true, plus: true, txt: r => r.calc?.t.marginPct, get: r => r.calc ? p1(r.calc.t.marginPct) : '—' },
-    { id: 'ma', band: 2, label: 'Profit margin ₹', w: 78, plus: true, txt: r => r.calc?.marginAmt, get: r => m2(r.calc?.marginAmt) },
-    { id: 'sell', band: 2, label: '= Our selling price', w: 90, key: true, txt: r => r.calc?.sellIncl, get: r => m2(r.calc?.sellIncl) },
-    { id: 'ddp', band: 2, label: '− Dealer discount %', w: 76, soft: true, neg: true, txt: r => r.calc?.t.dealerDiscPct, get: r => r.calc ? p1(r.calc.t.dealerDiscPct) : '—' },
-    { id: 'dda', band: 2, label: 'Dealer discount ₹', w: 78, neg: true, txt: r => r.calc?.dealerDiscAmt, get: r => m2(r.calc?.dealerDiscAmt) },
-    { id: 'dnet', band: 2, label: '= Net price to dealer', w: 92, key: true, txt: r => r.calc?.dealerNet, get: r => m2(r.calc?.dealerNet) },
+    { id: 'ddp', band: 2, label: '− Dealer discount % (on MRP)', w: 84, soft: true, neg: true, txt: r => r.calc?.sellMode === 'mrp' ? r.calc.t.dealerDiscPct : null, get: r => r.calc?.sellMode === 'mrp' ? p1(r.calc.t.dealerDiscPct) : '—' },
+    { id: 'dda', band: 2, label: 'Dealer discount ₹', w: 78, neg: true, txt: r => r.calc?.sellMode === 'mrp' ? r.calc.dealerDiscAmt : null, get: r => r.calc?.sellMode === 'mrp' ? m2(r.calc.dealerDiscAmt) : '—' },
+    { id: 'sell', band: 2, label: '= Our selling price', w: 92, key: true, txt: r => r.calc?.sellIncl, get: r => m2(r.calc?.sellIncl) },
+    { id: 'ma', band: 2, label: 'Profit ₹ (selling − landing)', w: 92, plus: true, txt: r => r.calc?.marginAmt, get: r => r.calc && r.calc.marginAmt != null ? <span style={{ color: r.calc.marginAmt < 0 ? C.red : undefined }}>{m2(r.calc.marginAmt)}</span> : '—' },
+    { id: 'mc', band: 2, label: 'Profit % on landing cost', w: 80, strong: true, txt: r => r.calc?.markupPct, get: r => r.calc && r.calc.markupPct != null ? <span style={{ color: r.calc.marginAmt < 0 ? C.red : undefined }}>{p1(r.calc.markupPct)}</span> : '—' },
+    { id: 'ms', band: 2, label: 'Profit % of selling price', w: 80, soft: true, txt: r => r.calc?.marginPctOnSale, get: r => p1(r.calc?.marginPctOnSale) },
   ].filter(c => showSell || c.band < 2);
   const bandSpan = b => cols.filter(c => c.band === b).length;
 
@@ -1330,11 +1345,10 @@ function SheetTab({ rows, S, bump, toast, mobile, setModal }) {
         <TermInput label={`Transport value (${T.freightMode === 'pct' ? '%' : '₹'})`} value={T.freightVal} onCommit={x => setTerm('freightVal', x)} placeholder="0" />
         <MiniSel label="Discounts are taken" value={T.discMode || ''} onChange={x => setTerm('discMode', x)} placeholder="One after another" options={[{ value: 'seq', label: 'One after another' }, { value: 'flat', label: 'Each on dealer price' }]} />
         <MiniSel label="Landing cost includes GST?" value={T.landingGst || ''} onChange={x => setTerm('landingGst', x)} placeholder={inh.itc ? 'Default: ex-GST (credit)' : 'Default: GST included'} options={[{ value: 'incl', label: 'Yes — GST is our cost' }, { value: 'excl', label: 'No — ex-GST (credit)' }]} />
-        {showSell && <TermInput label="+ Profit margin %" value={T.marginPct} onCommit={x => setTerm('marginPct', x)} placeholder={String(S.marginPct)} hint={S.marginMode === 'markup' ? 'markup on landing cost' : 'of our selling price'} />}
-        {showSell && <TermInput label="− Dealer discount % (we give)" value={T.dealerDiscPct} onCommit={x => setTerm('dealerDiscPct', x)} placeholder="0" />}
+        {showSell && <TermInput label="− Dealer discount % (on MRP)" value={T.dealerDiscPct} onCommit={x => setTerm('dealerDiscPct', x)} placeholder={String(S.dealerDiscPct || 0)} hint="Our selling price = MRP − this; profit is the result" />}
       </div>
       {(T.addlPct > 0) && <div style={{ marginTop: 8, fontSize: 12, color: C.amberBright }}>⚠ An additional discount of {T.addlPct}% is also applied (set in the vendor form) but has no column here.</div>}
-      {eff.itc && <div style={{ marginTop: 8, fontSize: 12, color: C.sub }}>Landing cost here is GST-inclusive; profit margin and selling price are worked from the ex-GST cost because input credit is on for this vendor.</div>}
+      {eff.itc && <div style={{ marginTop: 8, fontSize: 12, color: C.sub }}>Landing cost here is GST-inclusive, but profit is worked on the ex-GST cost (selling price ÷ (1 + GST) − ex-GST landing) because input credit is on for this vendor.</div>}
     </div>
 
     <div style={{ ...cardBox, padding: 0, overflow: 'auto', maxHeight: '72vh' }}>
@@ -1373,6 +1387,6 @@ function SheetTab({ rows, S, bump, toast, mobile, setModal }) {
         </tbody>
       </table>
     </div>
-    <div style={{ fontSize: 11.5, color: C.muted, marginTop: 8, lineHeight: 1.6 }}>Percentages are set once above and applied to every item; GST % is per item (picked up from the category heading — change it per item or for a whole category). Double-click a row for the full breakup, shortlisting and order quantity.</div>
+    <div style={{ fontSize: 11.5, color: C.muted, marginTop: 8, lineHeight: 1.6 }}>Our selling price is MRP less the dealer discount; profit is what is left over the landing cost. Items with no MRP use the fallback margin (see Defaults). Percentages are set once above and applied to every item; GST % is per item (picked up from the category heading — change it per item or for a whole category). Double-click a row for the full breakup, shortlisting and order quantity.</div>
   </div>;
 }

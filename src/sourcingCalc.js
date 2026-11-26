@@ -27,6 +27,7 @@ export const DEFAULT_SETTINGS = {
   gstPct: 18,
   itc: true,            // we claim GST input credit → ex-GST landing cost is our real cost
   budget: 0,
+  dealerDiscPct: 0,     // discount we give our dealers, as % of MRP — sets our selling price
 };
 
 // Terms that can be set on a vendor (default for all its products) and
@@ -56,7 +57,7 @@ export function resolveTerms(product, vendor, settings) {
     freightVal:  n0(pick(ov.freightVal, vt.freightVal, 0)),
     marginPct:   n0(pick(ov.marginPct, vt.marginPct, s.marginPct)),
     marginMode:  s.marginMode,
-    dealerDiscPct: n0(pick(ov.dealerDiscPct, vt.dealerDiscPct, 0)), // discount WE give our dealers off our selling price
+    dealerDiscPct: n0(pick(ov.dealerDiscPct, vt.dealerDiscPct, s.dealerDiscPct, 0)), // discount WE give our dealers, as % of MRP
     discMode:    pick(ov.discMode, vt.discMode, 'seq'),            // 'seq' = each discount on the running price, 'flat' = each on the list price
     // Whether landing cost carries GST. 'incl' = GST is part of our cost (no input credit);
     // 'excl' = we claim input credit so cost is ex-GST; blank = follow the global setting.
@@ -112,20 +113,29 @@ export function computePrice(product, vendor, settings) {
   const landingEx = taxable + freight;
   const cost = t.itc ? landingEx : landingIncl;
 
-  // Selling side. With input credit our cost is ex-GST, so selling price is built ex-GST and GST added on top.
-  // Without it our cost already carries GST, so the selling price built from it is the GST-inclusive price.
+  // Selling side. Our selling price to dealers = MRP − the dealer discount we give (a % of MRP); profit is what is
+  // left over the landing cost, so margin is a RESULT, not an input. MRP is GST-inclusive, so is the selling price.
+  // Items with no MRP cannot work this way and fall back to a target margin % on cost.
   const m = t.marginPct / 100;
-  let sellBase = null;
-  if (t.marginMode === 'markup') sellBase = cost * (1 + m);
-  else if (m < 1) sellBase = cost / (1 - m);
-  let sellEx = null, sellIncl = null;
-  if (sellBase != null) {
-    if (t.itc) { sellEx = sellBase; sellIncl = sellBase * (1 + g); }
-    else { sellIncl = sellBase; sellEx = sellBase / (1 + g); }
+  let sellEx = null, sellIncl = null, dealerDiscAmt = null, marginAmt = null, sellMode = 'none';
+  if (mrpPc != null) {
+    sellMode = 'mrp';
+    dealerDiscAmt = mrpPc * t.dealerDiscPct / 100;
+    sellIncl = mrpPc - dealerDiscAmt;
+    sellEx = sellIncl / (1 + g);
+    marginAmt = (t.itc ? sellEx : sellIncl) - cost;     // like for like with the cost basis
+  } else {
+    sellMode = 'margin';
+    let sellBase = null;
+    if (t.marginMode === 'markup') sellBase = cost * (1 + m);
+    else if (m < 1) sellBase = cost / (1 - m);
+    if (sellBase != null) {
+      if (t.itc) { sellEx = sellBase; sellIncl = sellBase * (1 + g); } else { sellIncl = sellBase; sellEx = sellBase / (1 + g); }
+      marginAmt = sellBase - cost;
+    }
   }
-  const marginAmt = sellBase != null ? sellBase - cost : null;
-  const dealerDiscAmt = sellIncl != null ? sellIncl * t.dealerDiscPct / 100 : null;
-  const dealerNet = sellIncl != null ? sellIncl - dealerDiscAmt : null;
+  const sellBasis = sellEx == null ? null : (t.itc ? sellEx : sellIncl);   // selling price on the same footing as cost
+  const dealerNet = sellIncl;                                                // kept for older callers: price our dealer pays
 
   // What the margin would be if we could only sell at MRP (MRP is GST-inclusive)
   let marginAtMrp = null, marginAtMrpPct = null, marginAtMrpEx = null, marginAtMrpExPct = null;
@@ -136,7 +146,7 @@ export function computePrice(product, vendor, settings) {
     if (t.itc) { marginAtMrp = marginAtMrpEx; marginAtMrpPct = marginAtMrpExPct; }
     else { marginAtMrp = mrpPc - cost; marginAtMrpPct = mrpPc > 0 ? marginAtMrp / mrpPc * 100 : null; }
   }
-  if (sellIncl != null && mrpPc != null && sellIncl > mrpPc + 0.005) warnings.push('Selling price (incl. GST) exceeds MRP — margin not achievable at this %');
+  if (marginAmt != null && marginAmt < 0) warnings.push('Our selling price is below the landing cost — this item makes a loss at this dealer discount');
   if (mrpPc != null && dealerPc != null && dealerPc > mrpPc) warnings.push('Dealer price is higher than MRP — check the figures');
 
   // Price-sheet figures: everything on a GST-inclusive footing, in the order the sheet reads.
@@ -156,9 +166,9 @@ export function computePrice(product, vendor, settings) {
     distAmt, addlAmt, cashAmt, transDiscAmt, net, sheet,
     taxable, gstAmt, invoice, freight,
     landingIncl, landingEx, cost,
-    sellEx, sellIncl, marginAmt, dealerDiscAmt, dealerNet,
-    marginPctOnSale: sellBase ? marginAmt / sellBase * 100 : null,
-    markupPct: cost ? marginAmt / cost * 100 : null,
+    sellEx, sellIncl, marginAmt, dealerDiscAmt, dealerNet, sellMode,
+    marginPctOnSale: sellBasis ? marginAmt / sellBasis * 100 : null,   // profit as % of our selling price
+    markupPct: cost ? marginAmt / cost * 100 : null,                   // profit as % of landing cost
     marginAtMrp, marginAtMrpPct, marginAtMrpEx, marginAtMrpExPct,
     pct: {
       base: pctMrp(base), dist: pctMrp(distAmt), addl: pctMrp(addlAmt), cash: pctMrp(cashAmt), net: pctMrp(net),
@@ -234,4 +244,14 @@ export function computePlan(lines, vendors) {
   }
   groups.sort((a, b) => (a.vendor?.name || '').localeCompare(b.vendor?.name || ''));
   return { groups, grand };
+}
+
+// Selling price and profit for an arbitrary dealer discount (% of MRP) — for the 'if we change the discount' strip.
+export function sellAtDealerDisc(calc, discPct) {
+  if (!calc || calc.mrpPc == null) return null;
+  const g = 1 + calc.t.gstPct / 100;
+  const sellIncl = calc.mrpPc * (1 - discPct / 100);
+  const sellEx = sellIncl / g;
+  const profit = (calc.t.itc ? sellEx : sellIncl) - calc.cost;
+  return { sellIncl, sellEx, discAmt: calc.mrpPc * discPct / 100, profit, onCost: calc.cost ? profit / calc.cost * 100 : null, onSale: (calc.t.itc ? sellEx : sellIncl) ? profit / (calc.t.itc ? sellEx : sellIncl) * 100 : null };
 }
