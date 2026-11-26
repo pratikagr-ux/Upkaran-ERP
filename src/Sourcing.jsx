@@ -1083,15 +1083,15 @@ function buildCompare(rows, S, whatIf) {
   }
   const out = [];
   for (const [g, items] of groups) {
-    const priced = items.filter(i => !i.unpriced).sort((a, b) => a.calc.landingEx - b.calc.landingEx);
+    const priced = items.filter(i => !i.unpriced).sort((a, b) => a.calc.landingIncl - b.calc.landingIncl);
     const best = priced[0] || null;
     const bestByVendor = new Map();
     for (const i of priced) if (!bestByVendor.has(i.p.vendorId)) bestByVendor.set(i.p.vendorId, i);
     const vendorsPriced = bestByVendor.size;
-    const need = i => best && i.calc.mrpPc ? 100 * (1 - best.calc.landingEx * (1 + i.calc.t.gstPct / 100) / i.calc.mrpPc) : null;
+    const need = i => best && i.calc.mrpPc ? 100 * (1 - best.calc.landingIncl / i.calc.mrpPc) : null;
     const unp = items.filter(i => i.unpriced).map(i => ({ ...i, need: need(i) })).sort((a, b) => (a.need ?? 1e9) - (b.need ?? 1e9));
     const worst = [...bestByVendor.values()].pop();
-    out.push({ g, items, priced, unpriced: unp, best, bestByVendor, vendorsPriced, spread: vendorsPriced > 1 ? worst.calc.landingEx / best.calc.landingEx - 1 : 0, vendors: new Set(items.map(i => i.p.vendorId)) });
+    out.push({ g, items, priced, unpriced: unp, best, bestByVendor, vendorsPriced, spread: vendorsPriced > 1 ? worst.calc.landingIncl / best.calc.landingIncl - 1 : 0, vendors: new Set(items.map(i => i.p.vendorId)) });
   }
   out.mrpOnlyIds = mrpOnlyIds;
   return out;
@@ -1124,11 +1124,11 @@ function CompareTab({ rows, S, mobile, setModal }) {
       { key: 'pk', label: 'Pack', align: 'right', render: i => `${i.calc.packQty} pcs` },
       { key: 'mrp', label: 'MRP', align: 'right', render: i => rs(i.calc.mrpPc) },
       { key: 'lp', label: 'Listed price', align: 'right', render: i => i.calc.dealerPc != null ? <div>{rs(i.calc.dealerPc)}<div style={{ fontSize: 11, color: C.sub }}>{i.calc.gstIncluded ? 'GST incl.' : `+${i.calc.t.gstPct}% GST`}</div></div> : '—' },
-      { key: 'c', label: 'Landing /pc (ex-GST)', align: 'right', render: i => i.unpriced ? <span style={{ color: C.amber, fontSize: 12 }}>MRP only</span> : <div><b>{rs(i.calc.landingEx)}</b><div style={{ fontSize: 11, color: C.sub }}>{pc(i.calc.pct.landingEx)} of MRP</div></div> },
+      { key: 'c', label: 'Landing /pc (incl. GST)', align: 'right', render: i => i.unpriced ? <span style={{ color: C.amber, fontSize: 12 }}>MRP only</span> : <div><b>{rs(i.calc.landingIncl)}</b><div style={{ fontSize: 11, color: C.sub }}>{pc(i.calc.pct.landingIncl)} of MRP</div></div> },
       { key: 'vs', label: 'vs cheapest', align: 'right', render: i => i.unpriced ? <span style={{ fontSize: 12, color: i.need != null && i.need > 60 ? C.red : i.need != null && i.need <= 0 ? C.green : C.amber }}>{needText(i.need)}</span>
-        : i === best ? <Badge v="Cheapest" color="green" /> : <span style={{ color: C.red, fontWeight: 600 }}>+{((i.calc.landingEx / best.calc.landingEx - 1) * 100).toFixed(0)}%</span> },
+        : i === best ? <Badge v="Cheapest" color="green" /> : <span style={{ color: C.red, fontWeight: 600 }}>+{((i.calc.landingIncl / best.calc.landingIncl - 1) * 100).toFixed(0)}%</span> },
       { key: 'm', label: 'Margin at MRP', align: 'right', render: i => i.unpriced ? '—' : <div>{pc(i.calc.marginAtMrpExPct)}<div style={{ fontSize: 11, color: C.sub }}>{rs(i.calc.marginAtMrpEx)}/pc</div></div> },
-      { key: 'pp', label: 'Cost / pack', align: 'right', render: i => i.unpriced ? '—' : rs0(i.calc.landingEx * i.calc.packQty) },
+      { key: 'pp', label: 'Cost / pack', align: 'right', render: i => i.unpriced ? '—' : rs0(i.calc.landingIncl * i.calc.packQty) },
       { key: 'st', label: '', render: i => <span style={{ fontSize: 16, color: isShort(i.p) ? C.amber : C.muted }}>{isShort(i.p) ? '★' : ''}</span> },
     ];
     const list = [...cur.priced, ...cur.unpriced];
@@ -1139,14 +1139,14 @@ function CompareTab({ rows, S, mobile, setModal }) {
         <span style={{ fontSize: 12, color: C.sub }}>{cur.items.length} items · {cur.vendors.size} vendors</span>
       </div>
       {best && <div style={{ ...cardBox, marginBottom: 12, background: C.greenSoft, borderColor: C.green + '55', fontSize: 13 }}>
-        Cheapest here: <b>{best.v?.name}</b> — {best.p.name} at <b>{rs(best.calc.landingEx)}</b>/pc ({pc(best.calc.pct.landingEx)} of MRP, <b>{pc(best.calc.marginAtMrpExPct)}</b> margin if sold at MRP).
+        Cheapest here: <b>{best.v?.name}</b> — {best.p.name} at <b>{rs(best.calc.landingIncl)}</b>/pc ({pc(best.calc.pct.landingIncl)} of MRP, <b>{pc(best.calc.marginAtMrpExPct)}</b> margin if sold at MRP).
         {cur.vendorsPriced > 1 && <> Best-to-worst vendor spread: <b>{pc(cur.spread * 100, 0)}</b>.</>}
       </div>}
       <div style={{ ...cardBox, padding: mobile ? 10 : 6, overflowX: 'auto' }}>
         <CardTable mobile={mobile} rows={list} keyFn={i => i.p.id} columns={cols} onRowClick={i => setModal({ type: 'detail', id: i.p.id })}
           rowStyle={i => i === best ? { background: C.greenSoft } : i.unpriced ? { background: '#FAFAFA', opacity: .85 } : null} />
       </div>
-      <div style={{ fontSize: 11.5, color: C.muted, marginTop: 8 }}>"Our landing" is ex-GST after discounts and freight{S.itc === false ? '' : ' (GST input credit claimed)'}; "needs … off MRP" is the discount a MRP-only vendor would have to give to match the cheapest priced item. Tap a row for the full price breakup.</div>
+      <div style={{ fontSize: 11.5, color: C.muted, marginTop: 8 }}>"Our landing" includes GST: our purchase price after discounts plus the transport we bear{S.itc === false ? '' : ' (GST input credit claimed)'}; "needs … off MRP" is the discount a MRP-only vendor would have to give to match the cheapest priced item. Tap a row for the full price breakup.</div>
     </div>;
   }
 
@@ -1158,8 +1158,8 @@ function CompareTab({ rows, S, mobile, setModal }) {
   const contested = all.filter(g => g.vendorsPriced >= 2);
   const score = vendors.map(v => {
     let played = 0, wins = 0, prem = 0;
-    for (const g of contested) { const mine = g.bestByVendor.get(v.id); if (!mine) continue; played++; if (g.best.p.vendorId === v.id) wins++; prem += mine.calc.landingEx / g.best.calc.landingEx - 1; }
-    const pcts = rows.filter(r => r.p.vendorId === v.id && r.calc && !(r.calc.basis === 'mrp' && !hasDiscount(r.calc)) && r.calc.pct.landingEx != null).map(r => r.calc.pct.landingEx).sort((a, b) => a - b);
+    for (const g of contested) { const mine = g.bestByVendor.get(v.id); if (!mine) continue; played++; if (g.best.p.vendorId === v.id) wins++; prem += mine.calc.landingIncl / g.best.calc.landingIncl - 1; }
+    const pcts = rows.filter(r => r.p.vendorId === v.id && r.calc && !(r.calc.basis === 'mrp' && !hasDiscount(r.calc)) && r.calc.pct.landingIncl != null).map(r => r.calc.pct.landingIncl).sort((a, b) => a - b);
     return { v, played, wins, prem: played ? prem / played * 100 : null, med: pcts.length ? pcts[Math.floor(pcts.length / 2)] : null, n: pcts.length };
   });
 
@@ -1196,8 +1196,8 @@ function CompareTab({ rows, S, mobile, setModal }) {
           {vendors.map(v => {
             const mine = g.bestByVendor.get(v.id); const un = g.unpriced.find(i => i.p.vendorId === v.id);
             if (mine) { const isBest = mine === g.best; return <td key={v.id} style={{ padding: '8px 10px', textAlign: 'right', fontSize: 13, background: isBest ? C.greenSoft : 'transparent', fontVariantNumeric: 'tabular-nums' }}>
-              <b style={{ color: isBest ? C.greenBright : C.txt }}>{rs0(mine.calc.landingEx)}</b>{mine.assumed && <span title="assumed discount" style={{ color: C.amber }}> *</span>}
-              <div style={{ fontSize: 11, color: isBest ? C.green : C.red }}>{isBest ? 'cheapest' : `+${((mine.calc.landingEx / g.best.calc.landingEx - 1) * 100).toFixed(0)}%`}</div></td>; }
+              <b style={{ color: isBest ? C.greenBright : C.txt }}>{rs0(mine.calc.landingIncl)}</b>{mine.assumed && <span title="assumed discount" style={{ color: C.amber }}> *</span>}
+              <div style={{ fontSize: 11, color: isBest ? C.green : C.red }}>{isBest ? 'cheapest' : `+${((mine.calc.landingIncl / g.best.calc.landingIncl - 1) * 100).toFixed(0)}%`}</div></td>; }
             if (un) return <td key={v.id} style={{ padding: '8px 10px', textAlign: 'right', fontSize: 12, color: C.amber }}>MRP {rs0(un.calc.mrpPc)}<div style={{ fontSize: 11, color: un.need != null && un.need <= 0 ? C.green : C.amber }}>{un.need != null && un.need <= 0 ? 'cheaper at MRP' : un.need != null ? `needs ${pc(un.need, 0)} off` : 'no discount set'}</div></td>;
             return <td key={v.id} style={{ padding: '8px 10px', textAlign: 'right', color: C.muted }}>—</td>;
           })}
@@ -1205,7 +1205,7 @@ function CompareTab({ rows, S, mobile, setModal }) {
         </tr>)}</tbody>
       </table>
     </div>
-    <div style={{ fontSize: 11.5, color: C.muted, marginTop: 8, lineHeight: 1.6 }}>Each cell is that vendor's cheapest item in the group (ex-GST landing cost per piece, after discounts, GST treatment and freight). Cheapest is not always best — open a group to check the actual products (quality tier, brand, size). {wi > 0 && <span style={{ color: C.amber }}>* = at the assumed {wi}% off MRP.</span>}</div>
+    <div style={{ fontSize: 11.5, color: C.muted, marginTop: 8, lineHeight: 1.6 }}>Each cell is that vendor's cheapest item in the group (landing cost per piece incl. GST, after discounts, GST treatment and freight). Cheapest is not always best — open a group to check the actual products (quality tier, brand, size). {wi > 0 && <span style={{ color: C.amber }}>* = at the assumed {wi}% off MRP.</span>}</div>
   </div>;
 }
 
@@ -1419,25 +1419,139 @@ function SheetTab({ rows, S, bump, toast, mobile, setModal }) {
 // ═════════════════════════════════════════════════════════════════════════════
 // Capacity in ml, from the item's own "Size" if set, else read from its name: "(1500 ml)", "1.8 Ltr",
 // or a trailing number such as "Festive 1000" / "Casserole 1500" (those are ml).
-function sizeOf(p) {
+function sizeOf(p, fam) {
   if (has(p.size)) return Number(p.size);
   const n = p.name || '';
   const m = n.match(/\((\d+(?:[.,]\d+)?)\s*(ml|ltr|lt|l)\b\.?\)/i) || n.match(/(\d+(?:[.,]\d+)?)\s*(ml|ltr|lt|l)\b/i);
   if (m) { const v = parseFloat(m[1].replace(',', '.')); return /^m/i.test(m[2]) ? v : v * 1000; }
   const t = n.match(/\s(\d{3,5})$/);
-  return t ? parseInt(t[1], 10) : null;
+  if (t) return parseInt(t[1], 10);
+  const j = fam === 'Water jugs' ? n.match(/\s(\d{1,2})$/) : null;   // "Aqua 3", "Ocean 10" — litres
+  return j ? parseInt(j[1], 10) * 1000 : null;
+}
+
+// ── automatic suggestions ────────────────────────────────────────────────────
+// Each item is sorted into a product family from its name (then its category). Within a family, every vendor's
+// categories — split into series when large — become candidate sets; candidates are lined up by price tier
+// (₹ per litre, or landing cost when sizes aren't known) so like is compared with like.
+const FAMILIES = [
+  ['Gift sets & combos', /gift|combo|twin set|family set|jumbo set|little set|beauty set|party set/i],
+  ['Electric lunch boxes', /electric lunch|e-munch|electric tiffin|electro ?(bite|meal)|electroline/i],
+  ['Electric kettles', /electric.*kettle|kettle.*electric/i],
+  ['Single-wall bottles', /single wall/i],
+  ['Coffee pots & airpots', /coffee pot|airpot/i],
+  ['Vacuum bottles & flasks', /vacuum(?!\s*cleaner)|flask|double wall|thermo|carafe/i],
+  ['Water jugs', /water ?jug|\bjug\b/i],
+  ['Casseroles & hotpots', /casserole|cassrole|hotpot|food keeper/i],
+  ['Tiffins & lunch boxes', /tiffin|lunch/i],
+  ['Juicers & juicer mixer grinders', /juic|j\.m\.g/i],
+  ['Mixer grinders', /mixer grinder|\bm\.g\.|\bgrinder/i],
+  ['Blenders & choppers', /blender|chopper|food processor|nutri|hand mixer/i],
+  ['Rice cookers', /rice cooker/i],
+  ['Induction cookers & hot plates', /induction|hot ?plate/i],
+  ['Sandwich makers & grills', /sandwich|toaster|grill/i],
+  ['Air fryers & ovens', /air fryer|\botg\b|oven/i],
+  ['Irons', /\biron\b/i],
+  ['Heaters & immersion rods', /heater|immersion/i],
+  ['Garment steamers', /steamer/i],
+  ['Pressure cookers', /pressure cooker/i],
+  ['Cookware (tawa, kadahi, pans)', /tawa|kadahi|karahi|fry ?pan|sauce ?pan|enamel|cookware|handi|chintoo|tadka/i],
+  ['Containers & jars', /container|dabbi|ezy lock|krystal|solitaire|storage|canister/i],
+  ['Glassware & dinnerware', /glass|dinner|plate|bowl|tray/i],
+];
+function familyOf(p) {
+  const byName = FAMILIES.find(([, re]) => re.test(p.name || ''));
+  if (byName) return byName[0];
+  const byCat = FAMILIES.find(([, re]) => re.test(p.category || ''));
+  return byCat ? byCat[0] : null;
+}
+const median = a => { const b = [...a].sort((x, y) => x - y); return b.length ? b[Math.floor(b.length / 2)] : null; };
+const SERIES_SKIP = new Set(['stainless', 'steel', 's.s.', 's.s', 'ss', 'electric', 'double', 'single', 'microwave', 'non', 'glass', 'the', 'with']);
+
+// items of one set (vendor + category + optional series text + optional family)
+function slotItems(rows, sl) {
+  if (!sl.vendorId || !sl.category) return [];
+  return rows.filter(r => r.p.vendorId === sl.vendorId && (r.p.category || 'Uncategorised') === sl.category
+      && (!sl.filter || (r.p.name || '').toLowerCase().includes(sl.filter.toLowerCase())) && (!sl.family || familyOf(r.p) === sl.family))
+    .map(r => ({ ...r, size: sizeOf(r.p, familyOf(r.p)) })).filter(i => i.calc);
+}
+// how many size rows have at least two of the given sets present
+function sizeOverlap(setsItems) {
+  const sizes = [...new Set(setsItems.flatMap((items, k) => items.filter(i => i.size).map(i => i.size)))].sort((a, b) => a - b);
+  const clusters = []; for (const z of sizes) { const c = clusters[clusters.length - 1]; if (c && z <= c.min * 1.1) c.sizes.push(z); else clusters.push({ min: z, sizes: [z] }); }
+  return clusters.filter(c => setsItems.filter(items => items.some(i => i.size && c.sizes.includes(i.size))).length >= 2).length;
+}
+function buildSuggestions(rows) {
+  const byFam = new Map();
+  for (const r of rows) { if (!r.calc) continue; const f = familyOf(r.p); if (!f) continue; const k = `${f}|${r.p.vendorId}|${r.p.category || 'Uncategorised'}`; if (!byFam.has(k)) byFam.set(k, { f, vendorId: r.p.vendorId, category: r.p.category || 'Uncategorised', items: [] }); byFam.get(k).items.push(r); }
+  const cands = new Map();   // family -> candidate sets
+  for (const g of byFam.values()) {
+    const add = (filter, items) => {
+      if (items.length < 3) return;
+      const sized = items.map(r => ({ ...r, size: sizeOf(r.p, g.f) }));
+      const withSize = sized.filter(i => i.size);
+      const val = withSize.length >= items.length * 0.6 ? median(withSize.map(i => i.calc.landingIncl / i.size * 1000)) : median(sized.map(i => i.calc.landingIncl));
+      if (val == null) return;
+      if (!cands.has(g.f)) cands.set(g.f, []);
+      cands.get(g.f).push({ sl: { vendorId: g.vendorId, category: g.category, filter, family: g.f }, n: items.length, val, sizedShare: withSize.length / items.length });
+    };
+    if (g.items.length >= 8) {      // big category: split into series (first word), where a series has at least 3 items
+      const ser = new Map(); g.items.forEach(r => { const w = (r.p.name || '').trim().split(/[\s(]+/)[0]; const k = w.toLowerCase(); if (!w || w.length < 3 || /^\d/.test(w) || SERIES_SKIP.has(k)) return; if (!ser.has(k)) ser.set(k, { w, items: [] }); ser.get(k).items.push(r); });
+      const ok = [...ser.values()].filter(x => x.items.length >= 3);
+      if (ok.length >= 2) ok.forEach(x => add(x.w, x.items)); else add('', g.items);
+    } else add('', g.items);
+  }
+  const out = [];
+  const keyOf = c => `${c.sl.vendorId}|${c.sl.category}|${c.sl.filter}`;
+  for (const [fam, list] of cands) {
+    if (new Set(list.map(c => c.sl.vendorId)).size < 2) continue;
+    const used = new Set();
+    const sorted = [...list].sort((a, b) => a.val - b.val);
+    const tiers = sorted.length >= 6 ? 3 : sorted.length >= 4 ? 2 : 1;
+    const names = tiers === 3 ? ['Budget end', 'Middle', 'Premium end'] : tiers === 2 ? ['Lower-priced', 'Higher-priced'] : ['All'];
+    for (let t = 0; t < tiers; t++) {
+      const slice = sorted.slice(Math.floor(sorted.length * t / tiers), Math.floor(sorted.length * (t + 1) / tiers));
+      const mid = median(slice.map(c => c.val));
+      const best = new Map();   // one set per vendor: the one with most items (closest to the tier's middle on a tie)
+      for (const c of slice) { const cur = best.get(c.sl.vendorId); if (!cur || c.n > cur.n || (c.n === cur.n && Math.abs(c.val - mid) < Math.abs(cur.val - mid))) best.set(c.sl.vendorId, c); }
+      const chosen = [...best.values()].sort((a, b) => b.n - a.n).slice(0, 5);
+      if (chosen.length < 2) continue;
+      chosen.forEach(c => used.add(keyOf(c)));
+      const overlap = sizeOverlap(chosen.map(c => slotItems(rows, c.sl)));
+      const sizedOk = chosen.every(c => c.sizedShare >= 0.6);
+      out.push({ id: `${fam}|${t}|${chosen.map(c => c.sl.vendorId + c.sl.category + c.sl.filter).join('~')}`, family: fam, tier: names[t], slots: chosen.map(c => c.sl), counts: chosen.map(c => c.n), overlap, view: sizedOk ? 'size' : 'lists', sizedOk });
+    }
+    // sets that were alone in their tier: pair each (if it has a few items) with the closest-priced set of each other vendor
+    const seen = new Set(out.filter(z => z.family === fam).map(z => z.slots.map(sl => sl.vendorId + sl.category + sl.filter).sort().join('~')));
+    // keep it to the two biggest left-out sets per family so the list stays useful rather than repetitive
+    for (const c of list.filter(c => !used.has(keyOf(c)) && c.n >= 4).sort((a, b) => b.n - a.n).slice(0, 2)) {
+      const near = new Map();
+      for (const o of list) { if (o.sl.vendorId === c.sl.vendorId || o.n < 3) continue; const d = Math.abs(Math.log(o.val / c.val)); const cur = near.get(o.sl.vendorId); if (!cur || d < cur.d) near.set(o.sl.vendorId, { o, d }); }
+      const chosen = [c, ...[...near.values()].sort((a, b) => a.d - b.d).slice(0, 4).map(x => x.o)];
+      if (chosen.length < 2) continue;
+      const sig = chosen.map(x => x.sl.vendorId + x.sl.category + x.sl.filter).sort().join('~'); if (seen.has(sig)) continue; seen.add(sig);
+      const overlap = sizeOverlap(chosen.map(x => slotItems(rows, x.sl)));
+      const sizedOk = chosen.every(x => x.sizedShare >= 0.6);
+      out.push({ id: `${fam}|near|${sig}`, family: fam, tier: 'Closest match', slots: chosen.map(x => x.sl), counts: chosen.map(x => x.n), overlap, view: sizedOk ? 'size' : 'lists', sizedOk });
+    }
+  }
+  return out.sort((a, b) => b.slots.length - a.slots.length || b.overlap - a.overlap || a.family.localeCompare(b.family));
 }
 const SET_COLORS = ['#2563EB', '#7C3AED', '#D97706', '#059669', '#DC2626'];
 const fmtSize = ml => ml == null ? '—' : ml >= 1000 && ml % 100 === 0 ? `${ml / 1000} L` : `${Math.round(ml)} ml`;
 const METRICS = {
-  land: { label: 'Landing cost (ex-GST)', better: 'low', val: i => i.calc.landingEx },
-  perl: { label: 'Cost per litre (ex-GST)', better: 'low', val: i => i.size ? i.calc.landingEx / i.size * 1000 : null },
+  land: { label: 'Landing cost (incl. GST)', better: 'low', val: i => i.calc.landingIncl },
+  purch: { label: 'Purchase price (incl. GST, before transport)', better: 'low', val: i => i.calc.sheet.purchase },
+  perl: { label: 'Landing cost per litre (incl. GST)', better: 'low', val: i => i.size ? i.calc.landingIncl / i.size * 1000 : null },
   profit: { label: 'True profit ₹', better: 'high', val: i => i.calc.marginAmt },
   profitp: { label: 'True profit % on landing cost', better: 'high', val: i => i.calc.markupPct },
 };
 
 function MatchCompareTab({ rows, S, bump, toast, mobile, setModal }) {
-  const blankSlot = () => ({ vendorId: '', category: '', filter: '' });
+  const blankSlot = () => ({ vendorId: '', category: '', filter: '', family: '' });
+  const [showSug, setShowSug] = usePersistedTab('sourcing.matchSug', true);
+  const [sugFam, setSugFam] = useState('');
+  const [sugAll, setSugAll] = useState(false);
   const [slots, setSlots] = usePersistedTab('sourcing.matchSlots', [blankSlot(), blankSlot(), blankSlot()]);
   const [metric, setMetric] = usePersistedTab('sourcing.matchMetric', 'land');
   const [view, setView] = usePersistedTab('sourcing.matchView', 'size');
@@ -1451,12 +1565,15 @@ function MatchCompareTab({ rows, S, bump, toast, mobile, setModal }) {
     rows.filter(r => r.p.vendorId === vid && (r.p.category || 'Uncategorised') === cat).forEach(r => { const w = (r.p.name || '').trim().split(/[\s(]+/)[0]; if (w) cnt.set(w, (cnt.get(w) || 0) + 1); });
     return [...cnt.entries()].filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 8);
   };
-  const itemsOf = sl => !sl.vendorId || !sl.category ? [] : rows
-    .filter(r => r.p.vendorId === sl.vendorId && (r.p.category || 'Uncategorised') === sl.category && (!sl.filter || (r.p.name || '').toLowerCase().includes(sl.filter.toLowerCase())))
-    .map(r => ({ ...r, size: sizeOf(r.p) })).filter(i => i.calc);
+  const itemsOf = sl => slotItems(rows, sl);
   const sets = slots.map((sl, i) => ({ i, sl, items: itemsOf(sl), vendor: vendorById(sl.vendorId), color: SET_COLORS[i % SET_COLORS.length] }));
   const active = sets.filter(x => x.items.length);
   const label = x => `${x.vendor?.name || ''} — ${x.sl.category}${x.sl.filter ? ` · "${x.sl.filter}"` : ''}`;
+  const suggestions = showSug ? buildSuggestions(rows) : [];
+  const sugFamilies = [...new Set(suggestions.map(z => z.family))];
+  const sugShown = suggestions.filter(z => !sugFam || z.family === sugFam);
+  const openSug = z => { const ss = z.slots.map(s => ({ ...s })); while (ss.length < 3) ss.push(blankSlot()); setSlots(ss); setView(z.view); toast('Opened — scroll down for the comparison'); };
+  const saveSug = z => { const name = `${z.family} — ${z.tier}`; state.sourcingComparisons = [...state.sourcingComparisons.filter(c => c.name !== name), { id: nid('CMP'), name, slots: z.slots }]; save.sourcingComparisons(); bump(); toast('Saved'); };
   const M = METRICS[metric];
 
   // ── size rows: sizes within 10% of each other share a row ──
@@ -1479,10 +1596,10 @@ function MatchCompareTab({ rows, S, bump, toast, mobile, setModal }) {
   // ── summary per set ──
   const summary = active.map(x => {
     const mine = x.items.filter(i => i.size);
-    const perl = mine.map(i => i.calc.landingEx / i.size * 1000);
+    const perl = mine.map(i => i.calc.landingIncl / i.size * 1000);
     const wins = rowsBySize.filter(r => r.bestV != null && r.cells.find(c2 => c2.set.i === x.i && c2.best && c2.v === r.bestV)).length;
     const contested = rowsBySize.filter(r => r.bestV != null).length;
-    const pcts = x.items.map(i => i.calc.pct.landingEx).filter(v => v != null);
+    const pcts = x.items.map(i => i.calc.pct.landingIncl).filter(v => v != null);
     const prof = x.items.map(i => i.calc.markupPct).filter(v => v != null);
     const avg = a => a.length ? a.reduce((s, v) => s + v, 0) / a.length : null;
     return { x, n: x.items.length, perl: avg(perl), pctMrp: avg(pcts), profit: avg(prof), wins, contested };
@@ -1494,7 +1611,7 @@ function MatchCompareTab({ rows, S, bump, toast, mobile, setModal }) {
     const entry = { id: nid('CMP'), name, slots: slots.filter(s => s.vendorId && s.category) };
     state.sourcingComparisons = [...state.sourcingComparisons.filter(c => c.name !== name), entry]; save.sourcingComparisons(); setSaveName(''); bump(); toast('Comparison saved');
   };
-  const loadCmp = c => { const ss = c.slots.map(s => ({ filter: '', ...s })); while (ss.length < 3) ss.push(blankSlot()); setSlots(ss); };
+  const loadCmp = c => { const ss = c.slots.map(s => ({ filter: '', family: '', ...s })); while (ss.length < 3) ss.push(blankSlot()); setSlots(ss); };
   const delCmp = id => { state.sourcingComparisons = state.sourcingComparisons.filter(c => c.id !== id); save.sourcingComparisons(); bump(); };
 
   const th = { padding: '8px 10px', fontSize: 11, fontWeight: 700, color: C.sub, textTransform: 'uppercase', letterSpacing: .4, textAlign: 'left', background: '#F9FAFB', borderBottom: `1.5px solid ${C.bdr}` };
@@ -1503,10 +1620,10 @@ function MatchCompareTab({ rows, S, bump, toast, mobile, setModal }) {
     const i = c2.best, c = i.calc;
     return <td onClick={() => setModal({ type: 'detail', id: i.p.id })} style={{ padding: '8px 10px', borderBottom: `1px solid ${C.bdr}`, background: isBest ? C.greenSoft : 'transparent', cursor: 'pointer', verticalAlign: 'top', minWidth: 170 }}>
       <div style={{ fontSize: 12, color: C.sub, lineHeight: 1.3 }}>{i.p.name}{c2.more > 0 && <span style={{ color: C.amber }}> · +{c2.more} more</span>}</div>
-      <div style={{ fontSize: 15, fontWeight: 800, color: isBest ? C.greenBright : C.txt }}>{metric === 'perl' ? rs(M.val(i)) + ' /L' : metric === 'land' ? rs(c.landingEx) : metric === 'profit' ? rs(c.marginAmt) : pc(c.markupPct)}{isBest && <span style={{ fontSize: 10, marginLeft: 6 }}>BEST</span>}</div>
+      <div style={{ fontSize: 15, fontWeight: 800, color: isBest ? C.greenBright : C.txt }}>{metric === 'perl' ? rs(M.val(i)) + ' /L' : metric === 'land' ? rs(c.landingIncl) : metric === 'purch' ? rs(c.sheet.purchase) : metric === 'profit' ? rs(c.marginAmt) : pc(c.markupPct)}{isBest && <span style={{ fontSize: 10, marginLeft: 6 }}>BEST</span>}</div>
       <div style={{ fontSize: 11, color: C.sub, lineHeight: 1.5 }}>
-        {metric !== 'land' && <div>landing {rs(c.landingEx)} ex-GST · {rs(c.landingIncl)} incl.</div>}
-        {metric === 'land' && <div>{rs(c.landingIncl)} incl. GST · {i.size ? rs(c.landingEx / i.size * 1000) + ' /L' : ''}</div>}
+        {metric !== 'land' && <div>landing {rs(c.landingIncl)} · purchase {rs(c.sheet.purchase)} (incl. GST)</div>}
+        {metric === 'land' && <div>purchase {rs(c.sheet.purchase)} + transport {rs(c.freight)}{i.size ? ' · ' + rs(c.landingIncl / i.size * 1000) + ' /L' : ''}</div>}
         <div>MRP {rs(c.mrpPc)} · {c.packQty} pcs/pack</div>
         {c.marginAmt != null ? <div style={{ color: c.marginAmt < 0 ? C.red : C.sub }}>profit {rs(c.marginAmt)} ({pc(c.markupPct)} on cost)</div> : <div style={{ color: C.amber }}>no selling price yet</div>}
         {i.size && Math.abs(i.size - 0) > 0 && <div style={{ color: C.muted }}>size {fmtSize(i.size)}</div>}
@@ -1524,6 +1641,33 @@ function MatchCompareTab({ rows, S, bump, toast, mobile, setModal }) {
         <button title="Delete" onClick={() => delCmp(c.id)} style={{ border: 'none', background: 'none', cursor: 'pointer', color: C.sub, fontSize: 14, padding: '0 6px' }}>×</button></span>)}
     </div>
 
+
+    {/* automatic suggestions */}
+    <div style={{ ...cardBox, padding: 12, marginBottom: 12 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ fontSize: 13.5, fontWeight: 800 }}>✨ Suggested comparisons {showSug && <span style={{ fontWeight: 500, color: C.sub, fontSize: 12 }}>— {suggestions.length} found across your vendors, grouped by product family and price tier</span>}</div>
+        <Btn size="sm" variant="secondary" onClick={() => setShowSug(!showSug)}>{showSug ? 'Hide' : 'Show suggestions'}</Btn>
+      </div>
+      {showSug && suggestions.length > 0 && <>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', margin: '10px 0' }}>
+          <Chip v={`All (${suggestions.length})`} active={!sugFam} onClick={() => setSugFam('')} />
+          {sugFamilies.map(f => <Chip key={f} v={`${f} (${suggestions.filter(z => z.family === f).length})`} active={sugFam === f} onClick={() => setSugFam(f)} />)}
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : 'repeat(auto-fill,minmax(300px,1fr))', gap: 10 }}>
+          {(sugAll ? sugShown : sugShown.slice(0, 9)).map(z => <div key={z.id} style={{ border: `1px solid ${C.bdr}`, borderRadius: 8, padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ fontSize: 13, fontWeight: 700 }}>{z.family} <span style={{ fontWeight: 500, color: C.sub }}>· {z.tier}</span></div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>{z.slots.map((sl, k) => <div key={k} style={{ fontSize: 12, color: C.sub, lineHeight: 1.35 }}>
+              <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: SET_COLORS[k % 5], marginRight: 6 }} />
+              <b style={{ color: C.txt }}>{vendorById(sl.vendorId)?.name}</b> — {sl.category}{sl.filter ? ` · “${sl.filter}”` : ''} <span style={{ color: C.muted }}>({z.counts[k]}{!sl.filter && z.counts[k] < rows.filter(r => r.p.vendorId === sl.vendorId && (r.p.category || 'Uncategorised') === sl.category).length ? ` — only the ${z.family.toLowerCase()} in it` : ''})</span></div>)}</div>
+            <div style={{ fontSize: 11.5, color: C.muted }}>{z.slots.length} vendors · {z.overlap > 0 ? `${z.overlap} size${z.overlap > 1 ? 's' : ''} in common` : z.sizedOk ? 'similar sizes, none identical — compare ₹ per litre' : 'sizes not available — shown as lists'}</div>
+            <div style={{ display: 'flex', gap: 6 }}><Btn size="sm" onClick={() => openSug(z)}>Open</Btn><Btn size="sm" variant="secondary" onClick={() => saveSug(z)}>Save</Btn></div>
+          </div>)}
+        </div>
+        {sugShown.length > 9 && <div style={{ textAlign: 'center', marginTop: 10 }}><Btn variant="secondary" size="sm" onClick={() => setSugAll(!sugAll)}>{sugAll ? 'Show fewer' : `Show all ${sugShown.length}`}</Btn></div>}
+      </>}
+      {showSug && suggestions.length === 0 && <div style={{ fontSize: 12.5, color: C.sub, marginTop: 8 }}>Nothing to suggest yet — suggestions need similar products from at least two vendors.</div>}
+    </div>
+
     {/* slots */}
     <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : 'repeat(auto-fit,minmax(250px,1fr))', gap: 12, marginBottom: 12 }}>
       {sets.map(x => {
@@ -1535,9 +1679,10 @@ function MatchCompareTab({ rows, S, bump, toast, mobile, setModal }) {
             {slots.length > 2 && <button title="Remove this set" onClick={() => setSlots(ss => ss.filter((_, k) => k !== x.i))} style={{ border: 'none', background: 'none', cursor: 'pointer', color: C.muted, fontSize: 16 }}>×</button>}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <Sel value={x.sl.vendorId} onChange={v => setSlot(x.i, { vendorId: v, category: '', filter: '' })} placeholder="Vendor…" options={vendors.map(v => ({ value: v.id, label: v.name }))} />
-            <Sel value={x.sl.category} onChange={v => setSlot(x.i, { category: v, filter: '' })} placeholder={x.sl.vendorId ? 'Category…' : 'Pick a vendor first'} options={cats} />
+            <Sel value={x.sl.vendorId} onChange={v => setSlot(x.i, { vendorId: v, category: '', filter: '', family: '' })} placeholder="Vendor…" options={vendors.map(v => ({ value: v.id, label: v.name }))} />
+            <Sel value={x.sl.category} onChange={v => setSlot(x.i, { category: v, filter: '', family: '' })} placeholder={x.sl.vendorId ? 'Category…' : 'Pick a vendor first'} options={cats} />
             <Inp value={x.sl.filter} onChange={v => setSlot(x.i, { filter: v })} placeholder='Only items containing… (e.g. "Festive")' />
+            {x.sl.family && <div style={{ fontSize: 11.5, color: C.sub }}>Only <b>{x.sl.family}</b> items <button onClick={() => setSlot(x.i, { family: '' })} style={{ border: 'none', background: 'none', color: C.blue, cursor: 'pointer', fontSize: 11.5, padding: 0 }}>(show all)</button></div>}
             {series.length > 0 && <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>{series.map(([w, n]) => <button key={w} onClick={() => setSlot(x.i, { filter: x.sl.filter === w ? '' : w })}
               style={{ border: `1px solid ${x.sl.filter === w ? x.color : C.bdr}`, background: x.sl.filter === w ? x.color + '18' : C.surf, color: x.sl.filter === w ? x.color : C.sub, borderRadius: 14, padding: '2px 9px', fontSize: 11.5, cursor: 'pointer', fontFamily: 'inherit' }}>{w} <span style={{ color: C.muted }}>{n}</span></button>)}</div>}
             <div style={{ fontSize: 11.5, color: x.items.length ? C.sub : C.muted }}>{x.sl.category ? `${x.items.length} item${x.items.length === 1 ? '' : 's'} selected` : ''}</div>
@@ -1563,7 +1708,7 @@ function MatchCompareTab({ rows, S, bump, toast, mobile, setModal }) {
       {/* summary */}
       <div style={{ ...cardBox, padding: 0, overflowX: 'auto', marginBottom: 12 }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 560 }}>
-          <thead><tr>{['Set', 'Items', 'Best at', 'Avg ₹ per litre (ex-GST)', 'Avg landing % of MRP', 'Avg true profit % on cost'].map((h, k) => <th key={h} style={{ ...th, textAlign: k ? 'right' : 'left' }}>{h}</th>)}</tr></thead>
+          <thead><tr>{['Set', 'Items', 'Best at', 'Avg ₹ per litre (incl. GST)', 'Avg landing % of MRP', 'Avg true profit % on cost'].map((h, k) => <th key={h} style={{ ...th, textAlign: k ? 'right' : 'left' }}>{h}</th>)}</tr></thead>
           <tbody>{summary.map(({ x, n, perl, pctMrp, profit, wins, contested }) => <tr key={x.i}>
             <td style={{ padding: '8px 10px', borderBottom: `1px solid ${C.bdr}`, fontWeight: 700, fontSize: 13 }}><span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 3, background: x.color, marginRight: 8 }} />{label(x)}</td>
             <td style={{ padding: '8px 10px', borderBottom: `1px solid ${C.bdr}`, textAlign: 'right' }}>{n}</td>
@@ -1586,9 +1731,9 @@ function MatchCompareTab({ rows, S, bump, toast, mobile, setModal }) {
       </div> : <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : `repeat(${active.length}, minmax(240px, 1fr))`, gap: 12, overflowX: 'auto' }}>
         {active.map(x => <div key={x.i} style={{ ...cardBox, padding: 0, borderTop: `4px solid ${x.color}` }}>
           <div style={{ padding: '8px 10px', fontSize: 12.5, fontWeight: 700 }}>{label(x)}</div>
-          {[...x.items].sort((a, b) => (a.size ?? 1e9) - (b.size ?? 1e9) || a.calc.landingEx - b.calc.landingEx).map(i => <div key={i.p.id} onClick={() => setModal({ type: 'detail', id: i.p.id })} style={{ padding: '7px 10px', borderTop: `1px solid ${C.bdr}`, cursor: 'pointer', fontSize: 12.5 }}>
+          {[...x.items].sort((a, b) => (a.size ?? 1e9) - (b.size ?? 1e9) || a.calc.landingIncl - b.calc.landingIncl).map(i => <div key={i.p.id} onClick={() => setModal({ type: 'detail', id: i.p.id })} style={{ padding: '7px 10px', borderTop: `1px solid ${C.bdr}`, cursor: 'pointer', fontSize: 12.5 }}>
             <div style={{ fontWeight: 600 }}>{i.p.name}</div>
-            <div style={{ color: C.sub, fontSize: 11.5 }}>{fmtSize(i.size)} · landing {rs(i.calc.landingEx)} ex-GST{i.size ? ` · ${rs(i.calc.landingEx / i.size * 1000)}/L` : ''}{i.calc.marginAmt != null ? ` · profit ${rs(i.calc.marginAmt)} (${pc(i.calc.markupPct)})` : ''}</div>
+            <div style={{ color: C.sub, fontSize: 11.5 }}>{fmtSize(i.size)} · landing {rs(i.calc.landingIncl)} incl. GST{i.size ? ` · ${rs(i.calc.landingIncl / i.size * 1000)}/L` : ''}{i.calc.marginAmt != null ? ` · profit ${rs(i.calc.marginAmt)} (${pc(i.calc.markupPct)})` : ''}</div>
           </div>)}
         </div>)}
       </div>}
@@ -1599,7 +1744,7 @@ function MatchCompareTab({ rows, S, bump, toast, mobile, setModal }) {
           <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: sets.find(x => x.i === i.set)?.color }} /><span style={{ flex: 1 }}>{i.p.name} <span style={{ color: C.muted }}>· {i.v?.name}</span></span>
           <QtyInput width={90} value={null} onCommit={n => setSizeMl(i.p.id, n)} /><span style={{ color: C.muted }}>ml</span></div>)}</div>
       </div>}
-      <div style={{ fontSize: 11.5, color: C.muted, marginTop: 10, lineHeight: 1.6 }}>Items within 10% of each other in size share a row. If a set has several items in a row, the best one by the chosen measure is shown (“+n more”). Costs are ex-GST landing cost so vendors with different GST treatment compare fairly. Tap a cell for the full breakup.</div>
+      <div style={{ fontSize: 11.5, color: C.muted, marginTop: 10, lineHeight: 1.6 }}>Items within 10% of each other in size share a row. If a set has several items in a row, the best one by the chosen measure is shown (“+n more”). Costs include GST: our purchase price after the vendor's discounts, plus the transport we bear. Tap a cell for the full breakup.</div>
     </>}
   </div>;
 }
