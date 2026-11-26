@@ -239,7 +239,7 @@ function CatalogueTab({ rows, S, bump, toast, mobile, setModal, vendorF, setVend
       </div></div> },
     { key: 'pack', label: 'Pack', align: 'right', render: r => `${r.p.packQty || 1} pcs` },
     { key: 'mrp', label: 'MRP /pc', align: 'right', render: r => r.calc ? rs(r.calc.mrpPc) : '—' },
-    { key: 'dealer', label: 'Dealer /pc', align: 'right', render: r => r.calc ? rs(r.calc.dealerPc) : '—' },
+    { key: 'dealer', label: 'Dealer /pc', align: 'right', render: r => r.calc && r.calc.dealerPc != null ? <div>{rs(r.calc.dealerPc)}{r.calc.dealerDerived && <div style={{ fontSize: 11, color: C.sub }}>MRP − {r.calc.t.mrpDiscPct}%</div>}</div> : '—' },
     { key: 'cost', label: 'Landing /pc', align: 'right', render: r => r.calc ? <div><b>{rs(r.calc.cost)}</b><div style={{ fontSize: 11, color: C.sub }}>{r.calc.t.itc ? `incl GST ${rs(r.calc.landingIncl)}` : `ex-GST ${rs(r.calc.landingEx)}`}</div></div> : '—' },
     { key: 'pm', label: '% of MRP', align: 'right', render: r => r.calc ? <div><b style={{ color: C.blue }}>{pc(r.calc.pct.cost)}</b><div style={{ fontSize: 11, color: C.sub }}>{r.calc.t.itc ? `incl GST ${pc(r.calc.pct.landingIncl)}` : `ex-GST ${pc(r.calc.pct.landingEx)}`}</div></div> : '—' },
     { key: 'sell', label: 'Our sell /pc', align: 'right', render: r => r.calc && r.calc.sellIncl != null ? <div><b>{rs(r.calc.sellIncl)}</b><div style={{ fontSize: 11, color: C.sub }}>{r.calc.sellMode === 'mrp' ? `MRP − ${r.calc.t.dealerDiscPct}%` : 'no MRP: target margin'}</div></div> : '—' },
@@ -475,6 +475,7 @@ function TermsFields({ terms, set, inh, level }) {
       <Sel label="GST in the quoted price" value={terms.gstIncl || ''} onChange={x => set('gstIncl', x)} placeholder={inheritLabel(gstName === 'auto' ? 'auto: MRP incl., dealer excl.' : gstName)}
         options={[{ value: 'incl', label: 'Included in price' }, { value: 'excl', label: 'Extra on top' }]} />
     </Grid2>
+    <div style={{ maxWidth: 300 }}>{N('mrpDiscPct', 'Dealer price = MRP less %  (lists with only an MRP)')}</div>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(130px,1fr))', gap: 12 }}>
       {N('distPct', 'Distributor disc %')}{N('addlPct', 'Additional / scheme %')}{N('cashPct', 'Cash disc %')}{N('transDiscPct', 'Transport disc %')}{N('gstPct', 'GST %')}
     </div>
@@ -970,6 +971,8 @@ function ImportModal({ S, bump, toast, onClose }) {
           productsUpd: b.products.filter(p => haveP.has(p.id) && upd.has(p.vendorId)),
           stale: stale.map(p => p.id),
           notes: (b.notes || []).filter(n => !haveN.has(n.id)),
+          notesUpd: (b.notes || []).filter(n => n.replace && haveN.has(n.id)),     // notes this list re-words (e.g. a question that is now answered)
+          forceTerms: b.forceTerms || {},
           total: { vendors: b.vendors.length, products: b.products.length, notes: (b.notes || []).length }, source: b.source,
         });
         return;
@@ -990,7 +993,8 @@ function ImportModal({ S, bump, toast, onClose }) {
     if (bundle) {
       const updV = new Map(bundle.vendorsUpd.map(v => [v.id, v]));
       // a refreshed vendor keeps everything you entered (its terms win over the bundle's)
-      state.sourcingVendors = [...state.sourcingVendors.map(v => updV.has(v.id) ? { ...updV.get(v.id), ...v, terms: { ...(updV.get(v.id).terms || {}), ...(v.terms || {}) } } : v), ...bundle.vendors];
+      const applyForced = (id, terms) => { const t = { ...terms }; for (const [k, val] of Object.entries(bundle.forceTerms[id] || {})) { if (val == null) delete t[k]; else t[k] = val; } return t; };
+      state.sourcingVendors = [...state.sourcingVendors.map(v => updV.has(v.id) ? { ...updV.get(v.id), ...v, terms: applyForced(v.id, { ...(updV.get(v.id).terms || {}), ...(v.terms || {}) }) } : v), ...bundle.vendors.map(v => ({ ...v, terms: applyForced(v.id, v.terms || {}) }))];
       save.sourcingVendors();
       const updP = new Map(bundle.productsUpd.map(p => [p.id, p])), gone = new Set(bundle.stale);
       state.sourcingProducts = [...bundle.products, ...state.sourcingProducts.filter(p => !gone.has(p.id)).map(p => {
@@ -999,7 +1003,10 @@ function ImportModal({ S, bump, toast, onClose }) {
         return { ...p, name: n.name, code: n.code, category: n.category, group: n.group || p.group || '', packQty: n.packQty, mrp: n.mrp, dealer: n.dealer, ov: { ...(p.ov || {}), ...(n.ov || {}) } };
       })];
       save.sourcingProducts();
-      if (bundle.notes.length) { state.sourcingNotes = [...bundle.notes, ...state.sourcingNotes]; save.sourcingNotes(); }
+      if (bundle.notes.length || bundle.notesUpd.length) {
+        const nu = new Map(bundle.notesUpd.map(n => [n.id, n]));
+        state.sourcingNotes = [...bundle.notes, ...state.sourcingNotes.map(n => nu.has(n.id) ? { ...n, text: nu.get(n.id).text, followUp: nu.get(n.id).followUp || '', done: n.done || !nu.get(n.id).followUp } : n)]; save.sourcingNotes();
+      }
       bump(); toast(`Imported: ${bundle.products.length} new, ${bundle.productsUpd.length} updated, ${bundle.stale.length} removed`); onClose(); return;
     }
     if (!vendorId) { toast('Choose a vendor', 'error'); return; }
@@ -1007,7 +1014,7 @@ function ImportModal({ S, bump, toast, onClose }) {
     state.sourcingProducts = [...parsed.items.map(x => ({ ...x, id: nid('P'), vendorId, notes: '', photos: [], ov: {}, status: 'new', orderPacks: 0, createdAt: now })), ...state.sourcingProducts];
     save.sourcingProducts(); bump(); toast(`Imported ${parsed.items.length} products`); onClose();
   };
-  const ready = bundle ? (bundle.products.length + bundle.vendors.length + bundle.notes.length + bundle.productsUpd.length + bundle.vendorsUpd.length) > 0 : !!parsed?.items.length;
+  const ready = bundle ? (bundle.products.length + bundle.vendors.length + bundle.notes.length + bundle.notesUpd.length + bundle.productsUpd.length + bundle.vendorsUpd.length) > 0 : !!parsed?.items.length;
   return <Modal title="Import price list" onClose={onClose} width={640}>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ fontSize: 12.5, color: C.sub, lineHeight: 1.6 }}>
@@ -1022,6 +1029,7 @@ function ImportModal({ S, bump, toast, onClose }) {
       {bundle && <div style={{ ...cardBox, background: C.bg, fontSize: 13, lineHeight: 1.7 }}>
         <div><b>{bundle.vendors.length}</b> new vendors · <b>{bundle.products.length}</b> new products · <b>{bundle.notes.length}</b> new notes</div>
         {bundle.productsUpd.length > 0 && <div style={{ color: C.blueBright }}>{bundle.productsUpd.length} products already in your catalogue are refreshed from this list (name, serial no., category, pack, prices, GST %). Your shortlist, quantities, photos and notes are kept{bundle.vendorsUpd.length ? ', and so are the vendor terms you set' : ''}.</div>}
+        {bundle.vendorsUpd.some(v => bundle.forceTerms[v.id]) && <div style={{ color: C.blueBright }}>Price terms given in this list are applied to: {bundle.vendorsUpd.filter(v => bundle.forceTerms[v.id]).map(v => v.name).join(', ')} (other terms you set stay).</div>}
         {bundle.stale.length > 0 && <div style={{ color: C.amber }}>{bundle.stale.length} older entries of the refreshed vendor are replaced by the new list (none of them were shortlisted or ordered).</div>}
         {(bundle.total.products - bundle.products.length - bundle.productsUpd.length) > 0 && <div style={{ color: C.sub }}>{bundle.total.products - bundle.products.length - bundle.productsUpd.length} products already in your catalogue are skipped.</div>}
         {bundle.vendors.length > 0 && <div style={{ color: C.sub }}>Vendors: {bundle.vendors.map(v => v.name).join(', ')}</div>}
@@ -1337,6 +1345,7 @@ function SheetTab({ rows, S, bump, toast, mobile, setModal }) {
     <div style={{ ...cardBox, marginBottom: 14, padding: 14 }}>
       <div style={{ fontSize: 12, fontWeight: 700, color: C.sub, textTransform: 'uppercase', letterSpacing: .5, marginBottom: 10 }}>{vendor.name} — applies to every item below</div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 12 }}>
+        <TermInput label="Dealer price = MRP less %" value={T.mrpDiscPct} onCommit={x => setTerm('mrpDiscPct', x)} placeholder="0" hint="only for items with no dealer price printed" />
         <MiniSel label="GST in the printed dealer price" value={T.gstIncl || ''} onChange={x => setTerm('gstIncl', x)} placeholder={`Auto (${eff.basis === 'mrp' ? 'MRP incl.' : 'dealer: excl.'})`} options={[{ value: 'incl', label: 'Included' }, { value: 'excl', label: 'Extra on top' }]} />
         <TermInput label="− Distributor discount %" value={T.distPct} onCommit={x => setTerm('distPct', x)} placeholder="0" />
         <TermInput label="− Cash discount %" value={T.cashPct} onCommit={x => setTerm('cashPct', x)} placeholder="0" />

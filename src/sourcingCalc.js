@@ -32,7 +32,7 @@ export const DEFAULT_SETTINGS = {
 
 // Terms that can be set on a vendor (default for all its products) and
 // overridden on a single product. `undefined`/null/'' means "inherit".
-export const TERM_KEYS = ['basis', 'distPct', 'addlPct', 'cashPct', 'transDiscPct', 'gstPct', 'gstIncl', 'freightMode', 'freightVal', 'marginPct', 'dealerDiscPct', 'discMode', 'landingGst'];
+export const TERM_KEYS = ['basis', 'distPct', 'addlPct', 'cashPct', 'transDiscPct', 'mrpDiscPct', 'gstPct', 'gstIncl', 'freightMode', 'freightVal', 'marginPct', 'dealerDiscPct', 'discMode', 'landingGst'];
 
 export const has = v => v !== undefined && v !== null && v !== '' && !(typeof v === 'number' && isNaN(v));
 export const num = v => { if (!has(v)) return null; const n = Number(v); return isNaN(n) ? null : n; };
@@ -51,6 +51,7 @@ export function resolveTerms(product, vendor, settings) {
     addlPct:     n0(pick(ov.addlPct, vt.addlPct, 0)),
     cashPct:     n0(pick(ov.cashPct, vt.cashPct, 0)),
     transDiscPct: n0(pick(ov.transDiscPct, vt.transDiscPct, 0)),   // vendor's discount towards transportation
+    mrpDiscPct:  n0(pick(ov.mrpDiscPct, vt.mrpDiscPct, 0)),         // for lists that print only an MRP: dealer price = MRP less this %
     gstPct:      n0(pick(ov.gstPct, vt.gstPct, s.gstPct)),
     gstIncl:     pick(ov.gstIncl, vt.gstIncl, 'auto'),             // 'auto' | 'incl' | 'excl'
     freightMode: pick(ov.freightMode, vt.freightMode, 'none'),     // 'none' | 'pct' | 'pc' | 'pack'
@@ -75,11 +76,15 @@ export function computePrice(product, vendor, settings) {
   const packQty = Math.max(1, n0(product?.packQty) || 1);
   const perDiv = product?.quotedPer === 'pack' ? packQty : 1; // quoted per pack → per pc
   const mrpPc = num(product?.mrp) != null ? num(product.mrp) / perDiv : null;
-  const dealerPc = num(product?.dealer) != null ? num(product.dealer) / perDiv : null;
+  let dealerPc = num(product?.dealer) != null ? num(product.dealer) / perDiv : null;
   const warnings = [];
+  // A list with only an MRP: the dealer price is MRP less the vendor's stated % (and carries GST, like the MRP).
+  const dealerDerived = dealerPc == null && mrpPc != null && t.mrpDiscPct > 0;
+  if (dealerDerived) dealerPc = mrpPc * (1 - t.mrpDiscPct / 100);
 
   let basis = t.basis;
-  if (basis === 'auto') basis = dealerPc != null ? 'dealer' : 'mrp';
+  if (dealerDerived) basis = 'dealer';
+  else if (basis === 'auto') basis = dealerPc != null ? 'dealer' : 'mrp';
   if (basis === 'dealer' && dealerPc == null) { if (mrpPc != null) { warnings.push('Dealer price missing — discounts applied on MRP'); basis = 'mrp'; } }
   if (basis === 'mrp' && mrpPc == null) { if (dealerPc != null) { warnings.push('MRP missing — discounts applied on dealer price'); basis = 'dealer'; } }
   const base = basis === 'mrp' ? mrpPc : dealerPc;
@@ -87,7 +92,7 @@ export function computePrice(product, vendor, settings) {
 
   // GST treatment of the quoted price. Indian MRP is always GST-inclusive by
   // law; a dealer price is usually quoted before GST. 'auto' follows that.
-  const gstIncluded = t.gstIncl === 'incl' ? true : t.gstIncl === 'excl' ? false : basis === 'mrp';
+  const gstIncluded = t.gstIncl === 'incl' ? true : t.gstIncl === 'excl' ? false : (basis === 'mrp' || dealerDerived);
   const g = t.gstPct / 100;
 
   // Discounts come off the list price (which carries GST when `gstIncluded`).
@@ -161,7 +166,7 @@ export function computePrice(product, vendor, settings) {
   const pctMrp = x => (mrpPc ? x / mrpPc * 100 : null);
 
   return {
-    t, basis, gstIncluded, packQty, warnings,
+    t, basis, gstIncluded, packQty, warnings, dealerDerived,
     mrpPc, dealerPc, base,
     distAmt, addlAmt, cashAmt, transDiscAmt, net, sheet,
     taxable, gstAmt, invoice, freight,
