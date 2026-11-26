@@ -22,8 +22,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const DEFAULT_SETTINGS = {
-  marginPct: 20,        // target margin
-  marginMode: 'onsale', // 'onsale' = margin on selling price, 'markup' = markup on cost
+  marginPct: null,      // no assumed margin: a fixed-margin vendor shows no selling price until a margin is entered
+  marginMode: 'markup', // 'markup' = margin as % on landing cost, 'onsale' = margin as % of the (ex-GST) selling price
   gstPct: 18,
   itc: true,            // we claim GST input credit → ex-GST landing cost is our real cost
   budget: 0,
@@ -32,7 +32,7 @@ export const DEFAULT_SETTINGS = {
 
 // Terms that can be set on a vendor (default for all its products) and
 // overridden on a single product. `undefined`/null/'' means "inherit".
-export const TERM_KEYS = ['basis', 'distPct', 'addlPct', 'cashPct', 'transDiscPct', 'mrpDiscPct', 'mrpMultiple', 'gstPct', 'gstIncl', 'freightMode', 'freightVal', 'marginPct', 'dealerDiscPct', 'discMode', 'landingGst'];
+export const TERM_KEYS = ['basis', 'distPct', 'addlPct', 'cashPct', 'transDiscPct', 'mrpDiscPct', 'mrpMultiple', 'gstPct', 'gstIncl', 'freightMode', 'freightVal', 'marginPct', 'dealerDiscPct', 'discMode', 'landingGst', 'sellMethod', 'marginBase'];
 
 export const has = v => v !== undefined && v !== null && v !== '' && !(typeof v === 'number' && isNaN(v));
 export const num = v => { if (!has(v)) return null; const n = Number(v); return isNaN(n) ? null : n; };
@@ -58,7 +58,12 @@ export function resolveTerms(product, vendor, settings) {
     freightMode: pick(ov.freightMode, vt.freightMode, 'none'),     // 'none' | 'pct' | 'pc' | 'pack'
     freightVal:  n0(pick(ov.freightVal, vt.freightVal, 0)),
     marginPct:   n0(pick(ov.marginPct, vt.marginPct, s.marginPct)),
+    marginSet:   has(pick(ov.marginPct, vt.marginPct, s.marginPct)),     // has a fixed margin actually been entered?
     marginMode:  s.marginMode,
+    // How OUR selling price is arrived at: 'mrp' = MRP less the dealer discount we give; 'margin' = a fixed margin over landing cost
+    // (for vendors whose dealer price does not track the MRP consistently).
+    sellMethod:  pick(ov.sellMethod, vt.sellMethod, 'mrp'),
+    marginBase:  pick(ov.marginBase, vt.marginBase, s.marginMode === 'onsale' ? 'sale' : 'cost'),   // fixed margin is a % on 'cost' (landing cost) or of 'sale' (ex-GST selling price)
     dealerDiscPct: n0(pick(ov.dealerDiscPct, vt.dealerDiscPct, s.dealerDiscPct, 0)), // discount WE give our dealers, as % of MRP
     discMode:    pick(ov.discMode, vt.discMode, 'seq'),            // 'seq' = each discount on the running price, 'flat' = each on the list price
     // Whether landing cost carries GST. 'incl' = GST is part of our cost (no input credit);
@@ -126,17 +131,21 @@ export function computePrice(product, vendor, settings) {
   // Selling side. Our selling price to dealers = MRP − the dealer discount we give (% of MRP). It is GST-inclusive.
   // Items with no MRP cannot work this way and fall back to a target margin % on the ex-GST cost.
   const m = t.marginPct / 100;
-  let sellEx = null, sellIncl = null, dealerDiscAmt = null, sellMode = 'none';
-  if (mrpPc != null) {
+  let sellEx = null, sellIncl = null, dealerDiscAmt = null, sellMode = 'none', impliedDiscPct = null;
+  if (mrpPc != null && t.sellMethod !== 'margin') {
     sellMode = 'mrp';
     dealerDiscAmt = mrpPc * t.dealerDiscPct / 100;
     sellIncl = mrpPc - dealerDiscAmt;
     sellEx = sellIncl / (1 + g);                                   // back-calculate the GST inside the selling price
   } else {
+    // Fixed margin over what the goods cost us — either chosen for this vendor, or because there is no MRP to work from.
+    // On landing cost: profit = margin × landing cost.  Of selling price: profit = margin × (ex-GST) selling price.
     sellMode = 'margin';
-    if (t.marginMode === 'markup') sellEx = landingEx * (1 + m);
-    else if (m < 1) sellEx = landingEx / (1 - m);
+    if (!t.marginSet) sellEx = null;                                     // nothing entered yet — do not assume one
+    else if (t.marginBase === 'sale') { if (m < 1) sellEx = landingEx / (1 - m); }
+    else sellEx = landingEx + m * landingIncl;
     if (sellEx != null) sellIncl = sellEx * (1 + g);
+    if (sellIncl != null && mrpPc != null) { dealerDiscAmt = mrpPc - sellIncl; impliedDiscPct = dealerDiscAmt / mrpPc * 100; }   // what discount off MRP this price amounts to
   }
   const dealerNet = sellIncl;                                      // kept for older callers: price our dealer pays
 
@@ -159,6 +168,8 @@ export function computePrice(product, vendor, settings) {
   const marginAtMrp = marginAtMrpEx, marginAtMrpPct = marginAtMrpExPct;
   if (marginAmt != null && marginAmt < 0) warnings.push('True profit is negative — our selling price does not cover landing cost plus GST payable at this dealer discount');
   if (mrpPc != null && dealerPc != null && dealerPc > mrpPc) warnings.push('Dealer price is higher than MRP — check the figures');
+  const needsMargin = sellMode === 'margin' && !t.marginSet;
+  if (sellMode === 'margin' && mrpPc != null && sellIncl != null && sellIncl > mrpPc + 0.005) warnings.push('Selling price at this fixed margin is above the MRP');
 
   // Price-sheet figures: everything on a GST-inclusive footing, in the order the sheet reads.
   const f = gstIncluded ? 1 : (1 + g);
@@ -178,10 +189,10 @@ export function computePrice(product, vendor, settings) {
     distAmt, addlAmt, cashAmt, transDiscAmt, net, sheet,
     taxable, gstAmt, invoice, freight,
     landingIncl, landingEx, cost,
-    sellEx, sellIncl, marginAmt, dealerDiscAmt, dealerNet, sellMode,
+    sellEx, sellIncl, marginAmt, dealerDiscAmt, dealerNet, sellMode, impliedDiscPct, needsMargin,
     gstIn, gstOut, gstPayable, trueCost,
     marginPctOnSale: sellEx ? marginAmt / sellEx * 100 : null,         // true profit as % of our (ex-GST) selling price
-    markupPct: cost ? marginAmt / cost * 100 : null,                   // true profit as % of landing cost
+    markupPct: (marginAmt != null && cost) ? marginAmt / cost * 100 : null,                   // true profit as % of landing cost
     marginAtMrp, marginAtMrpPct, marginAtMrpEx, marginAtMrpExPct,
     pct: {
       base: pctMrp(base), dist: pctMrp(distAmt), addl: pctMrp(addlAmt), cash: pctMrp(cashAmt), net: pctMrp(net),
@@ -197,7 +208,7 @@ export function computePrice(product, vendor, settings) {
 export function sellAtMargin(calc, marginPct) {
   if (!calc) return null;
   const m = marginPct / 100;
-  const sellEx = calc.t.marginMode === 'markup' ? calc.landingEx * (1 + m) : (m < 1 ? calc.landingEx / (1 - m) : null);
+  const sellEx = calc.t.marginBase === 'sale' ? (m < 1 ? calc.landingEx / (1 - m) : null) : calc.landingEx + m * calc.landingIncl;
   if (sellEx == null) return null;
   const sellIncl = sellEx * (1 + calc.t.gstPct / 100);
   return { sellEx, sellIncl, marginAmt: sellEx - calc.landingEx, pctMrp: calc.mrpPc ? sellIncl / calc.mrpPc * 100 : null };
