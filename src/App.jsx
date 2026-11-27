@@ -14,6 +14,7 @@ import { DB } from './db.js';
 import { startBackups, runBackup, listBackups, loadBackup, compareWithCurrent, restoreMissing, restoreReplace, downloadBackupFile, downloadLocalCopy, labelFor } from './backup.js';
 import { supabase } from './supabaseClient.js';
 import SourcingModule from './Sourcing.jsx';
+import BankImportModal from './BankImport.jsx';
 import { state, save, loadAll, updatePartyPhone, getBestRate, gPS, getPrevItems, parseQty, parseResponse, getAccBal, getSupplierBal, getCustomerBal, getPartyNetBal, getPartyBills, getSupplierBills, getBestPurchRate, getAllCustomerMetrics, getAllVendorMetrics, getExpenseReport, setCategoryBiz, getCategorySubLedger, getAllItemRows, getItemMetrics, getAllItemMetrics, getExpectedStockMap, getReservedStockMap, getFifoStockMap, getItemLandingCost, getFifoSaleMarginMap, getFifoSaleCosts, getFifoProfitInRange, getExpensesInRange, hideFromDashboardOOS, unhideFromDashboardOOS, getReorderItems, setReorderLevel, getSaleProfitAnalysis, getItemMarginByParty, getProfitBreakdownInRange, getCustomerProfitSummary, getRecentModeSaleRate, getMonthlyBI, getMonthlyBIByCategory, getSalesProfitByCategory, getPnL, getBalanceSheet, getRepairExpenseTotal, splitPosNegItems, recordCityTransport, getTopTransportersForCity, getAllTransporterNames, subscribeLive, isExternalNotify, getItemCustomerName, setItemCustomerName, PARTY_INVOICES, PARTY_HISTORY, SUPPLIER_HISTORY, ACCOUNT_OB, ACCOUNT_HISTORY, applyTemplate, DEFAULT_TEMPLATES, describeOrder, getSalesFollowupCandidates, hideSalesFollowup, unhideSalesFollowup, getLastSupplierForItem, hideCategoryFromAnalytics, unhideCategoryFromAnalytics } from './store.js';
 
 // ── CONVENIENT ALIASES (same pattern as monolith) ─────────────────────────────
@@ -6759,6 +6760,7 @@ function AccountsModule() {
   const [page,setPage]       = useState(0);
   const [_fvAcc, _setFvAcc] = useState(0);
   const forceUpdate = () => _setFvAcc(v => v+1);
+  const [showBankImport,setShowBankImport] = useState(false);
   const PAGE = 30;
   const {toast,TC} = useToast();
   const mobile = useIsMobile();
@@ -7028,7 +7030,8 @@ function AccountsModule() {
     {showReturn&&<SalesReturnModal initialParty={selParty} initialDate={date} onClose={()=>setShowReturn(false)} onSaved={()=>{setShowReturn(false);forceUpdate(n=>n+1);}}/>}
     {editReturnSale&&<EditReturnModal sale={editReturnSale} onClose={()=>setEditReturnSale(null)} onSaved={()=>{setEditReturnSale(null);forceUpdate(n=>n+1);}}/>}
 
-    <SectionHead title="Cash & Accounts" sub={`Net: ${fmt(totalBal)}`}/>
+    {showBankImport&&<BankImportModal onClose={()=>setShowBankImport(false)} onDone={forceUpdate}/>}
+    <SectionHead title="Cash & Accounts" sub={`Net: ${fmt(totalBal)}`} action={<Btn onClick={()=>setShowBankImport(true)} variant="secondary" size="sm" icon="⬆">Import bank statement</Btn>}/>
 
     {/* Account balance cards */}
     <div style={{display:'grid',gridTemplateColumns:mobile?'repeat(2,1fr)':'repeat(4,1fr)',gap:12,marginBottom:18}}>

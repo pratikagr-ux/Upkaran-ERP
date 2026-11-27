@@ -2020,6 +2020,10 @@ export const save = {
   supplierPayments: mk('data:supplierPayments', () => state.supplierPayments),
   freightCharges:   mk('data:freightCharges',   () => state.freightCharges),
   txns:             mk('data:txns',             () => state.txns),
+  // Silent twins used by the bank-statement import (a bulk post must not remount the open import screen).
+  txnsSilent:             mkSilent('data:txns',             () => state.txns),
+  paymentsSilent:         mkSilent('data:payments',         () => state.payments),
+  supplierPaymentsSilent: mkSilent('data:supplierPayments', () => state.supplierPayments),
   followups:        mk('data:followups',        () => state.followups),
   templates:        mk('data:templates',        () => state.templates),
   phoneEdits:       mk('data:phoneEdits',       () => state.phoneEdits),
