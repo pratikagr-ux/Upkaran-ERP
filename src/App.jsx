@@ -66,6 +66,22 @@ function requireOwner(toast) {
   return false;
 }
 
+// Remembers the last value typed into a data-entry field (device-local) so the next entry
+// starts from it — survives saves, screen remounts and reloads. sameDayOnly: a remembered
+// DATE is only reused today, so a back-dated session never leaks into tomorrow's entries.
+function lastUsed(key, fallback, { sameDayOnly = false } = {}) {
+  try {
+    const o = JSON.parse(localStorage.getItem('ui:last:' + key) || 'null');
+    if (!o || o.v == null || o.v === '') return fallback;
+    if (sameDayOnly && o.day !== today()) return fallback;
+    return o.v;
+  } catch { return fallback; }
+}
+function rememberLast(key, v) {
+  if (v == null || v === '') return;
+  try { localStorage.setItem('ui:last:' + key, JSON.stringify({ v, day: today() })); } catch {}
+}
+
 // delta>0 = stock in (purchase/return), delta<0 = stock out (sale)
 function adjustStock(itemId, delta) {
   if (!itemId || !delta) return;
@@ -2303,7 +2319,9 @@ function SaleBillModal({sale,onClose,onEdited}){
 
 // ── SALE ENTRY ────────────────────────────────────────────────────────────────
 function SaleEntry({onSaved,mode='sale'}){
-  const[date,setDate]=useState(today());
+  // The date of the last sale entered stays put for the next one (today only) — handy when entering a batch of back-dated sales.
+  const[date,setDate]=useState(()=>mode==='sale'?lastUsed('saleDate',null,{sameDayOnly:true})||today():today());
+  useEffect(()=>{ if(mode==='sale'&&/^\d{4}-\d{2}-\d{2}$/.test(date))rememberLast('saleDate',date); },[date,mode]);
   const[credit,setCredit]=useState(30);
   const[partyId,setPartyId]=useState('');
   const[transport,setTransport]=useState('');
@@ -6675,9 +6693,12 @@ function AccountsModule() {
   // ── FORM STATE — category/account/date persist between saves ──────────────
   const [categoryId,setCategoryId] = useState('party_receipt');
   const [dir,setDir]         = useState('in');
-  const [date,setDate]       = useState(today());
-  const [account,setAccount] = useState('cash');
-  const [toAccount,setToAcc] = useState('upkaran');
+  // Last date (today only) and last account used are remembered for the next entry.
+  const [date,setDate]       = useState(()=>lastUsed('acctDate',null,{sameDayOnly:true})||today());
+  const [account,setAccount] = useState(()=>{const a=lastUsed('acctAccount',null);return a&&ACCOUNTS.some(x=>x.id===a)?a:'cash';});
+  const [toAccount,setToAcc] = useState(()=>{const a=lastUsed('acctAccount',null);return a==='upkaran'?(ACCOUNTS.find(x=>x.id!=='upkaran')?.id||'cash'):'upkaran';});
+  useEffect(()=>{ if(/^\d{4}-\d{2}-\d{2}$/.test(date))rememberLast('acctDate',date); },[date]);
+  useEffect(()=>{ rememberLast('acctAccount',account); },[account]);
   // ── cleared on each save ─────────────────────────────────────────────────
   const [amount,setAmount]   = useState('');
   const [payee,setPayee]     = useState('');
