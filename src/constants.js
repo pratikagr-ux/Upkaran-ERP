@@ -42,6 +42,14 @@ export const EXPENSE_CATS = [
   {id:'other',       label:'Other'},
 ];
 
+// Starter items offered in the "item" dropdown of expense categories that have no party list, shown after
+// the names already used in that category. (Salary has none — it fills up with your staff names.)
+export const PAYEE_ITEM_DEFAULTS = {
+  tour: ['Hotel', 'Food', 'Petrol / diesel', 'Toll', 'Travel (bus / train / flight)', 'Local transport', 'Parking', 'Samples', 'Other'],
+  ghar_kharch: ['Grocery', 'Milk', 'Vegetables & fruits', 'Maid / cook', 'Electricity bill', 'Mobile / internet', 'School fees', 'Medical', 'Repairs', 'Other'],
+  office: ['Stationery', 'Tea / snacks', 'Courier', 'Printing', 'Electricity bill', 'Internet', 'Repairs', 'Other'],
+};
+
 // Pre-ERP cumulative expense totals per category, pulled from the "Party balances"
 // sheet (rows 543-579, bank-entry-punched expense heads). Individual line items
 // (e.g. per-driver salaries, per-route transport) are summed into their matching

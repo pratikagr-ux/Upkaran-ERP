@@ -9,7 +9,7 @@ import { Fragment, useState, useEffect, useMemo, useCallback, useRef } from 'rea
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
-import { C, fmt, fmtL, fmtD, today, uid, ROUTES, ACCOUNTS, ACC_MAP, TXN_CATEGORIES, HISTORICAL_EXPENSES, TAG_COLORS, APP_VERSION } from './constants.js';
+import { C, fmt, fmtL, fmtD, today, uid, ROUTES, ACCOUNTS, ACC_MAP, TXN_CATEGORIES, HISTORICAL_EXPENSES, TAG_COLORS, APP_VERSION, PAYEE_ITEM_DEFAULTS } from './constants.js';
 import { DB } from './db.js';
 import { startBackups, runBackup, listBackups, loadBackup, compareWithCurrent, restoreMissing, restoreReplace, downloadBackupFile, downloadLocalCopy, labelFor } from './backup.js';
 import { supabase } from './supabaseClient.js';
@@ -6842,12 +6842,16 @@ function AccountsModule() {
       if(cur){ cur.count++; if(t.date>cur.lastDate) cur.lastDate=t.date; }
       else counts.set(key,{name,count:1,lastDate:t.date});
     }
-    return [...counts.values()].sort((a,b)=>b.count-a.count||b.lastDate.localeCompare(a.lastDate));
+    const used=[...counts.values()].sort((a,b)=>b.count-a.count||b.lastDate.localeCompare(a.lastDate));
+    // starter items (Grocery, Hotel, …) after the names already used, so the dropdown is never empty for these heads
+    const have=new Set(used.map(p=>p.name.toLowerCase()));
+    const starters=(PAYEE_ITEM_DEFAULTS[categoryId]||[]).filter(n=>!have.has(n.toLowerCase())).map(n=>({name:n,count:0,lastDate:''}));
+    return [...used,...starters];
   },[categoryId,isParty,state.txns.length]);
   const payeeSugg = useMemo(()=>{
     if(isParty) return [];
     const q=payee.trim().toLowerCase();
-    return (q?payeeHistory.filter(p=>p.name.toLowerCase().includes(q)):payeeHistory).slice(0,7);
+    return (q?payeeHistory.filter(p=>p.name.toLowerCase().includes(q)):payeeHistory).slice(0,12);
   },[payeeHistory,payee,isParty]);
   // A discount/write-off can be recorded on its own, with no cash actually
   // changing hands — e.g. writing off the last ₹630 of an old invoice — so
@@ -7176,7 +7180,7 @@ function AccountsModule() {
                   <div key={p.name} onMouseDown={()=>{setPayee(p.name);foc('acct-amount');}} onMouseEnter={()=>setPIdx(i)}
                     style={{padding:'9px 14px',cursor:'pointer',background:i===pIdx?C.blueSoft:'transparent',borderBottom:`1px solid ${C.bdr}`,fontSize:13,display:'flex',justifyContent:'space-between'}}>
                     <span style={{fontWeight:600,color:C.txt}}>{p.name}</span>
-                    <span style={{fontSize:11,color:C.muted}}>used {p.count}×</span>
+                    <span style={{fontSize:11,color:C.muted}}>{p.count>0?'used '+p.count+'×':'suggestion'}</span>
                   </div>
                 ))}
               </div>

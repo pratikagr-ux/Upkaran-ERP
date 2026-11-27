@@ -16,7 +16,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 import { useState, useMemo, useRef, Fragment } from 'react';
 import * as XLSX from 'xlsx';
-import { C, fmt, fmtD, today, uid, ACCOUNTS, ACC_MAP, TXN_CATEGORIES } from './constants.js';
+import { C, fmt, fmtD, today, uid, ACCOUNTS, ACC_MAP, TXN_CATEGORIES, PAYEE_ITEM_DEFAULTS } from './constants.js';
 import { state, save } from './store.js';
 import { Btn, Badge, Modal, useToast, useIsMobile } from './App.jsx';
 import { parseCSV, detectLayout, extractRows, orderAndCheck, assignKeys, findDuplicates, buildHistoryIndex, suggestFor, buildEntries, normDesc } from './bankStatement.js';
@@ -66,6 +66,22 @@ export default function BankImportModal({ onClose, onDone }) {
 
   const batches = useMemo(importBatches, [batchTick, step]);     // earlier imports (hook kept at top level)
   const cats = allCats();
+  // "Item" dropdown for categories with no party list (Ghar Kharch, Salary, Tour, …): names already used in that
+  // category (from the books and from lines classified in this import), then a few starter items.
+  const payeeOptions = useMemo(() => {
+    const counts = {};
+    const add = (cid, name) => { const n = String(name || '').trim(); if (!cid || !n) return; const m = (counts[cid] ||= new Map()); const k = n.toLowerCase(); const cur = m.get(k); if (cur) cur.count++; else m.set(k, { name: n, count: 1 }); };
+    for (const t of state.txns) add(t.type === 'receipt' ? 'other_receipt' : t.category, t.payee);
+    for (const r of rows) add(r.cat, r.payee);
+    const out = {};
+    const cidSet = new Set([...Object.keys(counts), ...Object.keys(PAYEE_ITEM_DEFAULTS)]);
+    for (const cid of cidSet) {
+      const used = [...(counts[cid] ? counts[cid].values() : [])].sort((a, b) => b.count - a.count).map(x => x.name);
+      const have = new Set(used.map(n => n.toLowerCase()));
+      out[cid] = [...used, ...(PAYEE_ITEM_DEFAULTS[cid] || []).filter(n => !have.has(n.toLowerCase()))];
+    }
+    return out;
+  }, [rows, batchTick, state.txns.length]);
   const catById = useMemo(() => Object.fromEntries(cats.map(c => [c.id, c])), [state.customCategories]);
   const partyLists = useMemo(() => ({
     customer: state.parties.filter(p => p.type === 'customer' || p.type === 'both'),
@@ -327,6 +343,7 @@ export default function BankImportModal({ onClose, onDone }) {
   return <Modal title={'Import — ' + (acc?.label || '') + ' · ' + fileName} onClose={close} width={1300} full={full}>
     <TC />
     {['customer', 'supplier', 'transporter'].map(k => <datalist key={k} id={'bank-dl-' + k}>{partyLists[k].map(p => <option key={p.id} value={p.name} />)}</datalist>)}
+    {Object.keys(payeeOptions).map(cid => <datalist key={cid} id={'bank-pay-' + cid}>{payeeOptions[cid].map(n => <option key={n} value={n} />)}</datalist>)}
     <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8, fontSize: 12 }}>
       <Badge v={acc?.short} color="blue" />
       <span style={{ color: C.sub }}>{dateRange} · <b style={{ color: C.txt }}>{rows.length}</b> lines</span>
@@ -353,7 +370,7 @@ export default function BankImportModal({ onClose, onDone }) {
       <select value={bulk.cat} onChange={e => setBulk(b => ({ ...b, cat: e.target.value, partyText: '', payee: '', toAcc: '' }))} style={{ ...inp, width: 190, padding: '5px' }}>
         <option value="">Category…</option>{cats.map(c => <option key={c.id} value={c.id}>{c.icon} {c.label}</option>)}</select>
       {catById[bulk.cat]?.party && <input list={'bank-dl-' + catById[bulk.cat].party} value={bulk.partyText} onChange={e => setBulk(b => ({ ...b, partyText: e.target.value }))} placeholder={'Choose ' + catById[bulk.cat].party + '…'} style={{ ...inp, width: 200 }} />}
-      {bulk.cat && !catById[bulk.cat]?.party && bulk.cat !== 'transfer' && <input value={bulk.payee} onChange={e => setBulk(b => ({ ...b, payee: e.target.value }))} placeholder="Payee / source (optional)" style={{ ...inp, width: 200 }} />}
+      {bulk.cat && !catById[bulk.cat]?.party && bulk.cat !== 'transfer' && <input list={'bank-pay-' + bulk.cat} value={bulk.payee} onChange={e => setBulk(b => ({ ...b, payee: e.target.value }))} placeholder={payeeOptions[bulk.cat]?.length ? '▾ Pick an item or type…' : 'Payee / source (optional)'} style={{ ...inp, width: 200 }} />}
       {bulk.cat === 'transfer' && <select value={bulk.toAcc} onChange={e => setBulk(b => ({ ...b, toAcc: e.target.value }))} style={{ ...inp, width: 150, padding: '5px' }}><option value="">Other account…</option>{ACCOUNTS.filter(a => a.id !== accountId).map(a => <option key={a.id} value={a.id}>{a.label}</option>)}</select>}
       <Btn onClick={applyBulk} size="sm" variant="primary">Apply to selected</Btn>
       <Btn onClick={() => { patchRows(sel, () => ({ skip: true })); setSel(new Set()); }} size="sm" variant="secondary">Skip selected</Btn>
@@ -403,7 +420,7 @@ export default function BankImportModal({ onClose, onDone }) {
                         </div>
                           : r.cat === 'transfer' ? <select value={r.toAcc} onChange={e => patchRows(new Set([r.id]), () => ({ toAcc: e.target.value }))} style={{ ...inp, padding: '5px', borderColor: r.toAcc ? C.bdr : C.amber }}>
                             <option value="">{dirRow === 'out' ? 'To account…' : 'From account…'}</option>{ACCOUNTS.filter(a => a.id !== accountId).map(a => <option key={a.id} value={a.id}>{a.label}</option>)}</select>
-                            : <input value={r.payee} onChange={e => patchRows(new Set([r.id]), () => ({ payee: e.target.value }))} placeholder="Payee / source (optional)" style={inp} />}
+                            : <input list={'bank-pay-' + r.cat} value={r.payee} onChange={e => patchRows(new Set([r.id]), () => ({ payee: e.target.value }))} onFocus={e => { if (!e.target.value && payeeOptions[r.cat]?.length) { try { e.target.showPicker && e.target.showPicker(); } catch { } } }} placeholder={payeeOptions[r.cat]?.length ? '▾ Pick an item or type…' : 'Payee / source (optional)'} style={inp} />}
                     {!r.posted && err && <div style={{ fontSize: 10, color: C.red, marginTop: 2 }}>{err}</div>}
                   </td>
                   <td style={td('left', { minWidth: 160 })}>{!r.posted && <input value={r.note} onChange={e => patchRows(new Set([r.id]), () => ({ note: e.target.value }))} style={inp} />}</td>
