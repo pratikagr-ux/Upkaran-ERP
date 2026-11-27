@@ -2250,13 +2250,22 @@ export function subscribeLive(fn) { liveListeners.add(fn); return () => liveList
 // `key={mod+'#'+liveTick}` remount trick (already built for the cross-tab
 // case) now also fires for local writes, so the currently-open page always
 // gets a guaranteed-fresh remount after ANY state mutation, local or not.
-export function notifyLive() { liveListeners.forEach(fn => fn()); }
+// `external` = the change came from ANOTHER tab/device (storage event or cloud update), not from a
+// save made by this tab. App() uses the flag so a data-entry screen (new sale, purchase, accounts)
+// can refresh in place instead of being remounted — a remount would wipe whatever the user has
+// half-typed there just because a different tab saved something.
+let _notifyExternal = false;
+export function isExternalNotify() { return _notifyExternal; }
+export function notifyLive(external = false) {
+  _notifyExternal = !!external;
+  try { liveListeners.forEach(fn => fn()); } finally { _notifyExternal = false; }
+}
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
     const key = STORAGE_KEY_TO_STATE[e.key];
     if (!key || e.newValue == null) return;
     try { state[key] = JSON.parse(e.newValue); } catch { return; }
-    notifyLive();
+    notifyLive(true);
   });
 }
 
@@ -2294,7 +2303,7 @@ DB.onRemoteUpdate((storageKey, value) => {
   if (!key) return;
   if (key === 'orders') notifyOrderDiff(state.orders, value);
   state[key] = value;
-  notifyLive();
+  notifyLive(true);
 });
 
 export function updatePartyPhone(partyId, phone) {

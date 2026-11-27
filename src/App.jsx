@@ -14,7 +14,7 @@ import { DB } from './db.js';
 import { startBackups, runBackup, listBackups, loadBackup, compareWithCurrent, restoreMissing, restoreReplace, downloadBackupFile, downloadLocalCopy, labelFor } from './backup.js';
 import { supabase } from './supabaseClient.js';
 import SourcingModule from './Sourcing.jsx';
-import { state, save, loadAll, updatePartyPhone, getBestRate, gPS, getPrevItems, parseQty, parseResponse, getAccBal, getSupplierBal, getCustomerBal, getPartyNetBal, getPartyBills, getSupplierBills, getBestPurchRate, getAllCustomerMetrics, getAllVendorMetrics, getExpenseReport, setCategoryBiz, getCategorySubLedger, getAllItemRows, getItemMetrics, getAllItemMetrics, getExpectedStockMap, getReservedStockMap, getFifoStockMap, getItemLandingCost, getFifoSaleMarginMap, getFifoSaleCosts, getFifoProfitInRange, getExpensesInRange, hideFromDashboardOOS, unhideFromDashboardOOS, getReorderItems, setReorderLevel, getSaleProfitAnalysis, getItemMarginByParty, getProfitBreakdownInRange, getCustomerProfitSummary, getRecentModeSaleRate, getMonthlyBI, getMonthlyBIByCategory, getSalesProfitByCategory, getPnL, getBalanceSheet, getRepairExpenseTotal, splitPosNegItems, recordCityTransport, getTopTransportersForCity, getAllTransporterNames, subscribeLive, getItemCustomerName, setItemCustomerName, PARTY_INVOICES, PARTY_HISTORY, SUPPLIER_HISTORY, ACCOUNT_OB, ACCOUNT_HISTORY, applyTemplate, DEFAULT_TEMPLATES, describeOrder, getSalesFollowupCandidates, hideSalesFollowup, unhideSalesFollowup, getLastSupplierForItem, hideCategoryFromAnalytics, unhideCategoryFromAnalytics } from './store.js';
+import { state, save, loadAll, updatePartyPhone, getBestRate, gPS, getPrevItems, parseQty, parseResponse, getAccBal, getSupplierBal, getCustomerBal, getPartyNetBal, getPartyBills, getSupplierBills, getBestPurchRate, getAllCustomerMetrics, getAllVendorMetrics, getExpenseReport, setCategoryBiz, getCategorySubLedger, getAllItemRows, getItemMetrics, getAllItemMetrics, getExpectedStockMap, getReservedStockMap, getFifoStockMap, getItemLandingCost, getFifoSaleMarginMap, getFifoSaleCosts, getFifoProfitInRange, getExpensesInRange, hideFromDashboardOOS, unhideFromDashboardOOS, getReorderItems, setReorderLevel, getSaleProfitAnalysis, getItemMarginByParty, getProfitBreakdownInRange, getCustomerProfitSummary, getRecentModeSaleRate, getMonthlyBI, getMonthlyBIByCategory, getSalesProfitByCategory, getPnL, getBalanceSheet, getRepairExpenseTotal, splitPosNegItems, recordCityTransport, getTopTransportersForCity, getAllTransporterNames, subscribeLive, isExternalNotify, getItemCustomerName, setItemCustomerName, PARTY_INVOICES, PARTY_HISTORY, SUPPLIER_HISTORY, ACCOUNT_OB, ACCOUNT_HISTORY, applyTemplate, DEFAULT_TEMPLATES, describeOrder, getSalesFollowupCandidates, hideSalesFollowup, unhideSalesFollowup, getLastSupplierForItem, hideCategoryFromAnalytics, unhideCategoryFromAnalytics } from './store.js';
 
 // ── CONVENIENT ALIASES (same pattern as monolith) ─────────────────────────────
 const _p  = () => state.parties;
@@ -42,6 +42,32 @@ function computeRole() {
   if (!state.users || state.users.length === 0) return 'owner';
   const u = state.users.find(x => (x.email || '').toLowerCase() === email);
   return u ? u.role : 'staff';
+}
+// Data-entry forms that currently hold unsaved work register here (see useUnsavedGuard). While any
+// does, a change that arrives from another tab/device must not remount the screen — that would wipe
+// the sale/purchase/entry being typed. See the live-refresh effect in App().
+const unsavedForms = new Set();
+// A cross-tab change that arrived while something was open/unsaved: the screen is refreshed once the last
+// such form/pop-up is closed, so lists don't stay stale (nothing is lost by then — it was all saved or closed).
+let refreshWhenFormsClear = false;
+let onFormsCleared = null;
+function releaseUnsaved(id) {
+  unsavedForms.delete(id);
+  if (unsavedForms.size === 0 && refreshWhenFormsClear) { refreshWhenFormsClear = false; onFormsCleared && onFormsCleared(); }
+}
+function useUnsavedGuard(dirty) {
+  const idRef = useRef({});
+  useEffect(() => {
+    if (dirty) unsavedForms.add(idRef.current); else releaseUnsaved(idRef.current);
+    return () => { releaseUnsaved(idRef.current); };
+  }, [dirty]);
+}
+// Re-renders the calling component on every live update; add the returned number to the deps of
+// any useMemo that reads shared data (stock, purchases …) so it recomputes when another tab saves.
+function useLiveVersion() {
+  const [v, setV] = useState(0);
+  useEffect(() => subscribeLive(() => setV(x => x + 1)), []);
+  return v;
 }
 function useRole() {
   const [, setTick] = useState(0);
@@ -831,6 +857,7 @@ function Sel({label,value,onChange,options,placeholder,required}){
 let modalIdCounter = 0;
 function Modal({title,onClose,children,width=560,full=false}){
   const mobile = useIsMobile();
+  useUnsavedGuard(true);     // an open pop-up (edit sale, payment, reconcile …) must not be wiped by another tab's save
   // Make the hardware/browser Back button close this modal instead of
   // navigating away underneath it (or exiting the PWA). We push one dummy
   // history entry when the modal mounts; a Back press fires `popstate`,
@@ -2322,6 +2349,7 @@ function SaleEntry({onSaved,mode='sale'}){
   // The date of the last sale entered stays put for the next one (today only) — handy when entering a batch of back-dated sales.
   const[date,setDate]=useState(()=>mode==='sale'?lastUsed('saleDate',null,{sameDayOnly:true})||today():today());
   useEffect(()=>{ if(mode==='sale'&&/^\d{4}-\d{2}-\d{2}$/.test(date))rememberLast('saleDate',date); },[date,mode]);
+  const live=useLiveVersion();   // refresh stock/expected figures in place when another tab saves
   const[credit,setCredit]=useState(30);
   const[partyId,setPartyId]=useState('');
   const[transport,setTransport]=useState('');
@@ -2330,6 +2358,7 @@ function SaleEntry({onSaved,mode='sale'}){
   const[fAmt,setFAmt]=useState('');
   const[fAddToInv,setFAddToInv]=useState(false);
   const[lines,setLines]=useState([]);
+  useUnsavedGuard(lines.length>0||!!partyId);     // a half-entered sale must survive another tab's saves
   const[input,setInput]=useState('');
   const[si,setSi]=useState(0);
   const[step,setStep]=useState('item');
@@ -2361,12 +2390,12 @@ function SaleEntry({onSaved,mode='sale'}){
   const total=useMemo(()=>[...lines,...freightLine].reduce((s,l)=>s+(l.qty*l.rate),0),[lines,freightLine]);
   const prevItems=useMemo(()=>sel?getPrevItems(sel.name):[]  ,[sel]);
   const prevItemIds=useMemo(()=>new Set(prevItems.map(p=>p.item.id)),[prevItems]);
-  const expectedMap=useMemo(()=>getExpectedStockMap(),[state.purchases.length]);
+  const expectedMap=useMemo(()=>getExpectedStockMap(),[state.purchases.length,live]);
   const itemFreq=useMemo(()=>{
     const map={};
     for(const m of getAllItemMetrics())map[m.item.id]=m.totalSoldQty;
     return map;
-  },[state.sales.length]);
+  },[state.sales.length,live]);
   const allTransporterNames=useMemo(()=>getAllTransporterNames(),[state.sales.length]);
   const cityTopTransporters=useMemo(()=>sel?getTopTransportersForCity(sel.city):[],[sel]);
   const trSuggestions=useMemo(()=>{
@@ -2399,7 +2428,7 @@ function SaleEntry({onSaved,mode='sale'}){
       score+=Math.min(15,(itemFreq[it.id]||0)/20);
       return{it,score};
     }).filter(x=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,10).map(x=>x.it);
-  },[input,step,prevItemIds,itemFreq]);
+  },[input,step,prevItemIds,itemFreq,live]);
 
   const pickItem=it=>{
     const rate=sel?getBestRate(sel.name,it.internal||'',it.customer||'',it.sale,it.id):it.sale;
@@ -6706,6 +6735,7 @@ function AccountsModule() {
   const [pq,setPq]           = useState('');
   const [pIdx,setPIdx]       = useState(0);
   const [notes,setNotes]     = useState('');
+  useUnsavedGuard(!!amount||!!partyId||!!payee||!!notes);     // a half-typed entry must survive another tab's saves
   const [selInvIds,setSelInvIds] = useState([]);   // selected invoice dates for this payment
   const [discount,setDiscount]   = useState({});   // per-invoice discount {disc_DATE: amount}
   const [supplierDiscount,setSupplierDiscount] = useState('');   // aggregate write-off against a vendor payment
@@ -10265,8 +10295,10 @@ function PurchaseEntry({onSaved}){
   const[receivedDate,setReceivedDate]=useState(today());
   // Restoring a purchase record that was lost: the stock it added is already in the item, so only the record itself is re-created.
   const[restoreOnly,setRestoreOnly]=useState(false);
+  const live=useLiveVersion();   // refresh item stock in the suggestions when another tab saves
   const[partyId,setPartyId]=useState('');
   const[lines,setLines]=useState([]);
+  useUnsavedGuard(lines.length>0||!!partyId);     // a half-entered purchase must survive another tab's saves
   const[input,setInput]=useState('');
   const[si,setSi]=useState(0);
   const[step,setStep]=useState('item');
@@ -10347,7 +10379,7 @@ function PurchaseEntry({onSaved}){
       if(cn.includes(q))score+=15;
       return{it,score};
     }).filter(x=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,10).map(x=>x.it);
-  },[input,step]);
+  },[input,step,live]);
 
   const pickItem=it=>{
     const rate=sel?getBestPurchRate(sel.name,it.id,it.purch):it.purch;
@@ -12226,7 +12258,18 @@ function App(){
   // store.js's storage-event listener; remounting the active module here
   // picks it up without the user having to hit F5.
   const[liveTick,setLiveTick]=useState(0);
-  useEffect(()=>subscribeLive(()=>setLiveTick(t=>t+1)),[]);
+  const[,setSoftTick]=useState(0);
+  // A change from ANOTHER tab/device normally remounts the active screen so it shows fresh data. But if a
+  // data-entry form is holding unsaved work (a half-entered sale, purchase, account entry), remounting
+  // would wipe it — so then the screen only re-renders in place (stock figures etc. still refresh).
+  useEffect(()=>{
+    onFormsCleared=()=>setLiveTick(t=>t+1);
+    const unsub=subscribeLive(()=>{
+      if(isExternalNotify()&&unsavedForms.size>0){refreshWhenFormsClear=true;setSoftTick(t=>t+1);}
+      else setLiveTick(t=>t+1);
+    });
+    return()=>{unsub();onFormsCleared=null;};
+  },[]);
 
   // Lifted out of OrdersModule on purpose: a handler that calls save.orders()
   // (e.g. finishing a new Sales Order, or marking one Dispatched) and then
