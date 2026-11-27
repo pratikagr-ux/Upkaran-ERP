@@ -11,6 +11,7 @@ import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { C, fmt, fmtL, fmtD, today, uid, ROUTES, ACCOUNTS, ACC_MAP, TXN_CATEGORIES, HISTORICAL_EXPENSES, TAG_COLORS, APP_VERSION } from './constants.js';
 import { DB } from './db.js';
+import { startBackups, runBackup, listBackups, loadBackup, compareWithCurrent, restoreMissing, restoreReplace, downloadBackupFile, downloadLocalCopy, labelFor } from './backup.js';
 import { supabase } from './supabaseClient.js';
 import SourcingModule from './Sourcing.jsx';
 import { state, save, loadAll, updatePartyPhone, getBestRate, gPS, getPrevItems, parseQty, parseResponse, getAccBal, getSupplierBal, getCustomerBal, getPartyNetBal, getPartyBills, getSupplierBills, getBestPurchRate, getAllCustomerMetrics, getAllVendorMetrics, getExpenseReport, setCategoryBiz, getCategorySubLedger, getAllItemRows, getItemMetrics, getAllItemMetrics, getExpectedStockMap, getReservedStockMap, getFifoStockMap, getItemLandingCost, getFifoSaleMarginMap, getFifoSaleCosts, getFifoProfitInRange, getExpensesInRange, hideFromDashboardOOS, unhideFromDashboardOOS, getReorderItems, setReorderLevel, getSaleProfitAnalysis, getItemMarginByParty, getProfitBreakdownInRange, getCustomerProfitSummary, getRecentModeSaleRate, getMonthlyBI, getMonthlyBIByCategory, getSalesProfitByCategory, getPnL, getBalanceSheet, getRepairExpenseTotal, splitPosNegItems, recordCityTransport, getTopTransportersForCity, getAllTransporterNames, subscribeLive, getItemCustomerName, setItemCustomerName, PARTY_INVOICES, PARTY_HISTORY, SUPPLIER_HISTORY, ACCOUNT_OB, ACCOUNT_HISTORY, applyTemplate, DEFAULT_TEMPLATES, describeOrder, getSalesFollowupCandidates, hideSalesFollowup, unhideSalesFollowup, getLastSupplierForItem, hideCategoryFromAnalytics, unhideCategoryFromAnalytics } from './store.js';
@@ -11244,6 +11245,134 @@ function BackupRestore() {
   );
 }
 
+// ── Sync warning + backups ────────────────────────────────────────────────────
+// Shown at the top of every screen ONLY when something needs attention: changes that
+// haven't reached the cloud yet, or a save that was blocked because it would have
+// deleted a big share of a list (a stale or incomplete copy). Nothing is shown
+// when everything is saved.
+function SyncBanner(){
+  const[st,setSt]=useState(()=>DB.getSyncStatus());
+  const[since,setSince]=useState(null);
+  const[,tick]=useState(0);
+  useEffect(()=>DB.onSyncStatus(setSt),[]);
+  useEffect(()=>{const t=setInterval(()=>tick(x=>x+1),5000);return()=>clearInterval(t);},[]);
+  useEffect(()=>{ if(st.pendingKeys.length||st.blocked.length){ setSince(v=>v||Date.now()); } else setSince(null); },[st]);
+  if(!st.cloud)return null;
+  const names=keys=>keys.map(k=>labelFor(k)).join(', ');
+  const stuck=st.pendingKeys.length>0&&since&&(Date.now()-since>15000);
+  if(!st.blocked.length&&!stuck)return null;
+  const box=(bg,bd,fg)=>({padding:'8px 14px',background:bg,borderBottom:`1px solid ${bd}`,color:fg,fontSize:12,display:'flex',alignItems:'center',gap:10,flexWrap:'wrap',flexShrink:0});
+  return <div>
+    {st.blocked.map(b=><div key={b.key} style={box(C.redSoft,C.red+'55',C.red)}>
+      <span style={{flex:1,minWidth:220}}><b>⚠ Not sent — {labelFor(b.key)}:</b> {b.reason}. That usually means this screen holds an old or incomplete copy, so it was held back to protect your data.</span>
+      <button onClick={()=>DB.resolveBlocked(b.key,'discard')} style={{padding:'4px 10px',borderRadius:6,border:`1px solid ${C.red}`,background:'#fff',color:C.red,cursor:'pointer',fontWeight:700,fontSize:12,fontFamily:'inherit'}}>Use the cloud copy (recommended)</button>
+      <button onClick={()=>{if(window.confirm('Send this change anyway? Only do this if you really meant to delete those records.'))DB.resolveBlocked(b.key,'push');}} style={{padding:'4px 10px',borderRadius:6,border:`1px solid ${C.bdr}`,background:'#fff',color:C.sub,cursor:'pointer',fontSize:12,fontFamily:'inherit'}}>Send it anyway</button>
+    </div>)}
+    {stuck&&<div style={box(C.amberSoft,C.amber+'55',C.amber)}>
+      <span style={{flex:1,minWidth:220}}><b>⚠ Not saved to the cloud yet:</b> {names(st.pendingKeys)}. {st.online?('Retrying'+(st.lastError?' — '+st.lastError:'')+'.'):'You appear to be offline.'} Your changes are safe on this device — keep this tab open until this message goes away.</span>
+      <button onClick={()=>DB.retrySyncNow()} style={{padding:'4px 10px',borderRadius:6,border:`1px solid ${C.amber}`,background:'#fff',color:C.amber,cursor:'pointer',fontWeight:700,fontSize:12,fontFamily:'inherit'}}>Retry now</button>
+    </div>}
+  </div>;
+}
+
+function RestoreBackupModal({b,onClose}){
+  const{toast,TC}=useToast();
+  const[data,setData]=useState(null);
+  const[err,setErr]=useState('');
+  const[rows,setRows]=useState([]);
+  const[sel,setSel]=useState({});
+  const[mode,setMode]=useState('missing');
+  const[busy,setBusy]=useState(false);
+  useEffect(()=>{
+    loadBackup(b.key).then(d=>{
+      setData(d);const c=compareWithCurrent(d);setRows(c);
+      const s={};c.forEach(r=>{if(r.missing>0)s[r.key]=true;});setSel(s);
+    }).catch(e=>setErr(e.message||String(e)));
+  },[]);
+  const apply=async()=>{
+    if(!requireOwner(toast))return;
+    const keys=Object.keys(sel).filter(k=>sel[k]);
+    if(!keys.length)return toast('Tick at least one list','error');
+    if(mode==='replace'&&!window.confirm('Replace '+keys.map(labelFor).join(', ')+' with this backup? Everything entered after the backup in those lists will be DISCARDED.'))return;
+    setBusy(true);
+    try{
+      if(mode==='missing')await restoreMissing(data,keys);else await restoreReplace(data,keys);
+      toast('Restored ✓ '+keys.map(labelFor).join(', '));
+      onClose(true);
+    }catch(e){toast('Restore failed: '+(e.message||e),'error');}
+    finally{setBusy(false);}
+  };
+  const when=b.when.toLocaleString('en-IN',{dateStyle:'medium',timeStyle:b.kind==='day'?undefined:'short'});
+  return <Modal title={'Restore from backup — '+(b.kind==='day'?'start of ':'')+when} onClose={()=>onClose(false)} width={720}>
+    <TC/>
+    {err&&<div style={{color:C.red,fontSize:13}}>{err}</div>}
+    {!err&&!data&&<div style={{color:C.sub,fontSize:13}}>Loading backup…</div>}
+    {data&&<>
+      <div style={{fontSize:12,color:C.sub,marginBottom:10}}>Pick what to bring back. <b>Add back missing records</b> keeps everything you've entered since and only adds records this backup has that the app doesn't — the safe choice after a loss. Restoring records does <b>not</b> change stock; check Stock Reconciliations afterwards.</div>
+      <div style={{overflowX:'auto',marginBottom:12}}><table style={{width:'100%',borderCollapse:'collapse',fontSize:12}}>
+        <thead><tr style={{background:'#F6F8FA'}}>{['','List','In backup','In app now','Missing from app'].map((h,i)=><th key={i} style={{padding:'6px 8px',textAlign:i>1?'right':'left',fontSize:10,textTransform:'uppercase',color:C.sub,borderBottom:`1px solid ${C.bdr}`}}>{h}</th>)}</tr></thead>
+        <tbody>{rows.map(r=><tr key={r.key} style={{borderBottom:`1px solid ${C.bdr}`,background:r.missing>0?'#FFFDF5':'transparent'}}>
+          <td style={{padding:'5px 8px'}}><input type="checkbox" checked={!!sel[r.key]} onChange={e=>setSel(p=>({...p,[r.key]:e.target.checked}))}/></td>
+          <td style={{padding:'5px 8px',fontWeight:600}}>{r.label}</td>
+          <td style={{padding:'5px 8px',textAlign:'right'}}>{r.inBackup??'—'}</td>
+          <td style={{padding:'5px 8px',textAlign:'right'}}>{r.now??'—'}</td>
+          <td style={{padding:'5px 8px',textAlign:'right',fontWeight:700,color:r.missing>0?C.red:C.muted}}>{r.isList?(r.missing>0?r.missing:'—'):'n/a'}</td></tr>)}</tbody>
+      </table></div>
+      <div style={{display:'flex',flexDirection:'column',gap:6,fontSize:13,marginBottom:12}}>
+        <label style={{display:'flex',gap:6,alignItems:'center',cursor:'pointer'}}><input type="radio" checked={mode==='missing'} onChange={()=>setMode('missing')}/> Add back missing records (keeps everything newer) <b style={{color:C.green}}>— recommended</b></label>
+        <label style={{display:'flex',gap:6,alignItems:'center',cursor:'pointer'}}><input type="radio" checked={mode==='replace'} onChange={()=>setMode('replace')}/> Replace with the backup (discards everything newer in those lists)</label>
+      </div>
+      <div style={{display:'flex',gap:8,justifyContent:'flex-end'}}>
+        <Btn onClick={()=>onClose(false)} variant="secondary">Cancel</Btn>
+        <Btn onClick={apply} variant={mode==='replace'?'danger':'success'} disabled={busy}>{busy?'Restoring…':(mode==='replace'?'Replace with backup':'Add back missing records')}</Btn>
+      </div>
+    </>}
+  </Modal>;
+}
+
+function BackupPanel(){
+  const{toast,TC}=useToast();
+  const[list,setList]=useState(null);
+  const[err,setErr]=useState('');
+  const[busy,setBusy]=useState(false);
+  const[restore,setRestore]=useState(null);
+  const load=()=>{listBackups().then(setList).catch(e=>setErr(e.message||String(e)));};
+  useEffect(()=>{if(supabase)load();},[]);
+  if(!supabase)return null;
+  const backupNow=async()=>{
+    setBusy(true);
+    try{const r=await runBackup({force:true});toast(r.ok?'Backup saved ✓':'Not backed up: '+(r.skipped||'unknown'),r.ok?undefined:'error');load();}
+    catch(e){toast('Backup failed: '+(e.message||e),'error');}
+    finally{setBusy(false);}
+  };
+  const KEYS=['data:sales','data:purchases','data:payments','data:txns','data:parties','data:items'];
+  return <div style={{background:C.surf,borderRadius:8,border:`1px solid ${C.bdr}`,padding:20,marginBottom:20}}>
+    <TC/>
+    <h3 style={{margin:'0 0 4px',fontSize:14,fontWeight:700,color:C.txt}}>Backups & recovery</h3>
+    <p style={{margin:'0 0 12px',fontSize:12,color:C.sub}}>The app keeps its own backups in your cloud storage: one every hour for 3 days, and one from the start of each day for 45 days. If records are ever lost, open a backup from before the loss and add the missing records back — nothing newer is lost.</p>
+    <div style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:12}}>
+      <Btn onClick={backupNow} disabled={busy} size="sm">{busy?'Backing up…':'Back up now'}</Btn>
+      <Btn onClick={()=>downloadLocalCopy()} size="sm" variant="secondary">Download a copy of this device's data</Btn>
+      <Btn onClick={load} size="sm" variant="secondary">Refresh list</Btn>
+    </div>
+    {err&&<div style={{color:C.red,fontSize:12,marginBottom:8}}>Couldn't load backups: {err}</div>}
+    {list&&list.length===0&&<div style={{fontSize:12,color:C.sub}}>No backups yet — the first one is taken shortly after the app opens. Press "Back up now" to take one immediately.</div>}
+    {list&&list.length>0&&<div style={{maxHeight:320,overflowY:'auto',border:`1px solid ${C.bdr}`,borderRadius:6}}>
+      {list.map(b=><div key={b.key} style={{display:'flex',alignItems:'center',gap:10,padding:'8px 10px',borderBottom:`1px solid ${C.bdr}`,flexWrap:'wrap'}}>
+        <Badge v={b.kind==='day'?'Start of day':'Hourly'} color={b.kind==='day'?'blue':'gray'}/>
+        <div style={{flex:1,minWidth:200}}>
+          <div style={{fontSize:12,fontWeight:700,color:C.txt}}>{b.when.toLocaleString('en-IN',{dateStyle:'medium',timeStyle:b.kind==='day'?undefined:'short'})}</div>
+          <div style={{fontSize:11,color:C.sub}}>{KEYS.filter(k=>b.counts[k]!=null).map(k=>labelFor(k)+' '+b.counts[k]).join(' · ')}</div>
+        </div>
+        <Btn onClick={()=>setRestore(b)} size="sm" variant="secondary">View / restore…</Btn>
+        <Btn onClick={()=>downloadBackupFile(b.key).catch(e=>toast('Download failed: '+(e.message||e),'error'))} size="sm" variant="ghost">Download</Btn>
+      </div>)}
+    </div>}
+    {restore&&<RestoreBackupModal b={restore} onClose={done=>{setRestore(null);if(done)load();}}/>}
+  </div>;
+}
+
+
 // Cloud sync status + the one-time "push this device's data up" action —
 // used exactly once, from whichever device already holds the real
 // accumulated business data, to seed the cloud table the first time this
@@ -11257,9 +11386,9 @@ function CloudSyncPanel(){
   useEffect(()=>{ DB.getSession().then(s=>setEmail(s?.user?.email||null)); },[]);
   if(!supabase)return null;
   const upload=async()=>{
-    if(!window.confirm('Upload this device\'s current data to the cloud? Only do this from the device that already has your real, up-to-date data — it will overwrite the cloud copy.'))return;
+    if(!window.confirm('Re-send this device\'s data to the cloud? Records the cloud is missing are added; nothing the cloud already has is overwritten or deleted.'))return;
     setBusy(true);
-    try{ const n=await DB.pushAllLocal(); toast(`Uploaded ${n} data keys to the cloud ✓`); }
+    try{ const n=await DB.pushAllLocal(); toast(`Synced ${n} data lists with the cloud ✓`); }
     catch(e){ toast('Upload failed: '+e.message,'error'); }
     finally{ setBusy(false); }
   };
@@ -11269,7 +11398,7 @@ function CloudSyncPanel(){
     <h3 style={{margin:'0 0 4px',fontSize:14,fontWeight:700,color:C.txt}}>Cloud Sync</h3>
     <p style={{margin:'0 0 12px',fontSize:12,color:C.sub}}>Signed in as <strong style={{color:C.txt}}>{email||'…'}</strong> — this device's data syncs automatically across every signed-in device.</p>
     <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-      <Btn onClick={upload} disabled={busy} size="sm">{busy?'Uploading…':'Upload this device\'s data to cloud'}</Btn>
+      <Btn onClick={upload} disabled={busy} size="sm">{busy?'Syncing…':'Sync this device\'s data now'}</Btn>
       <button onClick={signOut} style={{fontSize:12,color:C.sub,background:'none',border:`1px solid ${C.bdr}`,cursor:'pointer',fontFamily:'inherit',padding:'6px 12px',borderRadius:6}}>Sign out</button>
     </div>
   </div>;
@@ -11384,6 +11513,7 @@ function Settings(){
 
     <div style={{height:16}}/>
     <CloudSyncPanel/>
+    <BackupPanel/>
     <NotificationsPanel/>
     <BackupRestore/>
   </div>;
@@ -12022,7 +12152,7 @@ function App(){
   // project becomes a durable Owner row instead of just an implicit default.
   const bootAfterAuth=(email)=>{
     state.currentUserEmail=email||'';
-    DB.initSync().then(loadAll).then(()=>{ ensureOwnerBootstrap(email); setReady(true); });
+    DB.initSync().then(loadAll).then(()=>{ ensureOwnerBootstrap(email); setReady(true); startBackups(); });
   };
 
   // Tracks which signed-in user we've already run the full boot sequence
@@ -12222,6 +12352,8 @@ function App(){
           <span style={{fontSize:mobile?13:14,fontWeight:700,color:C.txt,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{NAV.find(n=>n.id===mod)?.label||'Dashboard'}</span>
         </div>
       </div>
+
+      <SyncBanner/>
 
       {/* Content */}
       <div style={{flex:1,overflowY:'auto',padding:mobile?'16px 14px 80px 14px':20}}>
