@@ -950,6 +950,8 @@ function ImportModal({ S, bump, toast, onClose }) {
   const [vendorId, setVendorId] = useState(state.sourcingVendors[0]?.id || '');
   const [parsed, setParsed] = useState(null);      // Excel: {map, items, total}
   const [bundle, setBundle] = useState(null);      // JSON: {vendors, products, notes} filtered to what is new
+  const [photoB, setPhotoB] = useState(null);      // JSON photo bundle: {photos:{key:dataUrl}, targets:[[productId,key]], skipped}
+  const [busy, setBusy] = useState('');
   const fileRef = useRef(null);
 
   const template = () => {
@@ -958,10 +960,20 @@ function ImportModal({ S, bump, toast, onClose }) {
   };
   const onFile = async file => {
     if (!file) return;
-    setParsed(null); setBundle(null);
+    setParsed(null); setBundle(null); setPhotoB(null);
     try {
       if (/\.json$/i.test(file.name)) {
         const b = JSON.parse(await file.text());
+        if (b.photos && b.map && typeof b.photos === 'object') {          // a photo bundle: product id → picture
+          const have = new Map(state.sourcingProducts.map(p => [p.id, p]));
+          const targets = [], skipped = { has: 0, unknown: 0 };
+          for (const [pid, key] of Object.entries(b.map)) {
+            const p = have.get(pid);
+            if (!p) skipped.unknown++; else if ((p.photos || []).length) skipped.has++; else if (b.photos[key]) targets.push([pid, key]);
+          }
+          setPhotoB({ photos: b.photos, targets, skipped, source: b.source, keys: new Set(targets.map(t => t[1])).size });
+          return;
+        }
         if (!Array.isArray(b.vendors) || !Array.isArray(b.products)) { toast('This JSON is not a sourcing data bundle', 'error'); return; }
         const haveV = new Map(state.sourcingVendors.map(v => [v.id, v])), haveP = new Map(state.sourcingProducts.map(p => [p.id, p])), haveN = new Set(state.sourcingNotes.map(n => n.id));
         const upd = new Set(b.updateVendors || []);            // vendors whose lists are being refreshed
@@ -993,7 +1005,36 @@ function ImportModal({ S, bump, toast, onClose }) {
       setParsed({ map, items, total: json.length });
     } catch (e) { toast('Could not read that file', 'error'); }
   };
+  const doPhotos = async () => {
+    const keys = [...new Set(photoB.targets.map(t => t[1]))], refOf = {};
+    try {
+      if (supabase) {                                  // upload each picture once, a few at a time; the product keeps just the URL
+        let done = 0;
+        const queue = [...keys];
+        const worker = async () => {
+          while (queue.length) {
+            const k = queue.shift();
+            const blob = await (await fetch(photoB.photos[k])).blob();
+            refOf[k] = await addPhotoFile(new File([blob], k + '.jpg', { type: 'image/jpeg' }), k);
+            setBusy(`Uploading photos… ${++done} of ${keys.length}`);
+          }
+        };
+        await Promise.all([worker(), worker(), worker(), worker(), worker()]);
+      } else {                                         // no cloud sync: small copies kept in the browser, saved in one go
+        setBusy('Saving photos…');
+        const before = state.sourcingPhotos, next = { ...before };
+        keys.forEach(k => { refOf[k] = 'loc:' + nid('PH'); next[refOf[k]] = photoB.photos[k]; });
+        state.sourcingPhotos = next;
+        if (!(await save.sourcingPhotos())) { state.sourcingPhotos = before; throw new Error('Browser storage is full — sign in with cloud sync to add this many photos'); }
+      }
+      const tgt = new Map(photoB.targets);
+      state.sourcingProducts = state.sourcingProducts.map(p => tgt.has(p.id) && !(p.photos || []).length ? { ...p, photos: [refOf[tgt.get(p.id)]] } : p);
+      save.sourcingProducts(); bump(); toast(`Added photos to ${tgt.size} products`); onClose();
+    } catch (e) { toast(e.message || 'Could not add the photos', 'error'); }
+    setBusy('');
+  };
   const doImport = () => {
+    if (photoB) { doPhotos(); return; }
     if (bundle) {
       const updV = new Map(bundle.vendorsUpd.map(v => [v.id, v]));
       // a refreshed vendor keeps everything you entered (its terms win over the bundle's)
@@ -1018,18 +1059,25 @@ function ImportModal({ S, bump, toast, onClose }) {
     state.sourcingProducts = [...parsed.items.map(x => ({ ...x, id: nid('P'), vendorId, notes: '', photos: [], ov: {}, status: 'new', orderPacks: 0, createdAt: now })), ...state.sourcingProducts];
     save.sourcingProducts(); bump(); toast(`Imported ${parsed.items.length} products`); onClose();
   };
-  const ready = bundle ? (bundle.products.length + bundle.vendors.length + bundle.notes.length + bundle.notesUpd.length + bundle.productsUpd.length + bundle.vendorsUpd.length) > 0 : !!parsed?.items.length;
+  const ready = photoB ? photoB.targets.length > 0 && !busy : bundle ? (bundle.products.length + bundle.vendors.length + bundle.notes.length + bundle.notesUpd.length + bundle.productsUpd.length + bundle.vendorsUpd.length) > 0 : !!parsed?.items.length;
   return <Modal title="Import price list" onClose={onClose} width={640}>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ fontSize: 12.5, color: C.sub, lineHeight: 1.6 }}>
         <b>Excel / CSV</b> — first sheet, one product per row. Recognised columns: <b>Name</b>, Code, Category, <b>Pcs per pack</b>, <b>MRP</b>, <b>Dealer price</b>, Price per (pc / pack). Rows with no price are skipped. Discounts, GST and freight come from the vendor's terms.<br />
-        <b>JSON</b> — a sourcing data bundle (vendors, products and notes). Anything already imported is skipped, so it is safe to import twice.
+        <b>JSON</b> — a sourcing data bundle (vendors, products and notes), or a photo bundle (pictures for products already imported). Anything already imported is skipped, so it is safe to import twice.
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}><Label>File (.xlsx, .xls, .csv or .json)</Label><input ref={fileRef} type="file" accept=".xlsx,.xls,.csv,.json" onChange={e => onFile(e.target.files[0])} style={{ fontSize: 13 }} /></div>
-      {!bundle && <Grid2>
+      {!bundle && !photoB && <Grid2>
         <Sel label="Import Excel rows into vendor" value={vendorId} onChange={setVendorId} placeholder="Choose vendor" options={state.sourcingVendors.map(v => ({ value: v.id, label: v.name }))} />
         <div style={{ alignSelf: 'end' }}><Btn size="sm" variant="ghost" onClick={template}>⬇ Download Excel template</Btn></div>
       </Grid2>}
+      {photoB && <div style={{ ...cardBox, background: C.bg, fontSize: 13, lineHeight: 1.7 }}>
+        <div><b>{photoB.keys}</b> pictures for <b>{photoB.targets.length}</b> products that have no photo yet.</div>
+        {photoB.skipped.has > 0 && <div style={{ color: C.sub }}>{photoB.skipped.has} products already have a photo — left as they are.</div>}
+        {photoB.skipped.unknown > 0 && <div style={{ color: C.amber }}>{photoB.skipped.unknown} pictures belong to products that are not in your catalogue yet — import the price-list data first.</div>}
+        <div style={{ color: C.sub, fontSize: 12 }}>Taken from the vendors' own catalogues. Where a catalogue shows one picture for a whole range (most of Daacchi and Breeze), every model in that range gets the same picture — replace it with the exact one whenever you like.</div>
+        {busy && <div style={{ color: C.blueBright, fontWeight: 600 }}>{busy}</div>}
+      </div>}
       {bundle && <div style={{ ...cardBox, background: C.bg, fontSize: 13, lineHeight: 1.7 }}>
         <div><b>{bundle.vendors.length}</b> new vendors · <b>{bundle.products.length}</b> new products · <b>{bundle.notes.length}</b> new notes</div>
         {bundle.productsUpd.length > 0 && <div style={{ color: C.blueBright }}>{bundle.productsUpd.length} products already in your catalogue are refreshed from this list (name, serial no., category, pack, prices, GST %). Your shortlist, quantities, photos and notes are kept{bundle.vendorsUpd.length ? ', and so are the vendor terms you set' : ''}.</div>}
@@ -1047,7 +1095,7 @@ function ImportModal({ S, bump, toast, onClose }) {
         </table></div>
       </div>}
     </div>
-    <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}><Btn variant="secondary" onClick={onClose}>Cancel</Btn><Btn onClick={doImport} disabled={!ready}>{bundle ? 'Import everything' : `Import ${parsed ? parsed.items.length : ''} products`}</Btn></div>
+    <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}><Btn variant="secondary" onClick={onClose}>Cancel</Btn><Btn onClick={doImport} disabled={!ready}>{photoB ? 'Add photos' : bundle ? 'Import everything' : `Import ${parsed ? parsed.items.length : ''} products`}</Btn></div>
   </Modal>;
 }
 
@@ -1549,7 +1597,7 @@ const METRICS = {
 
 function MatchCompareTab({ rows, S, bump, toast, mobile, setModal }) {
   const blankSlot = () => ({ vendorId: '', category: '', filter: '', family: '' });
-  const [showSug, setShowSug] = usePersistedTab('sourcing.matchSug', true);
+  const [showSug, setShowSug] = usePersistedTab('sourcing.matchSug2', false);
   const [sugFam, setSugFam] = useState('');
   const [sugAll, setSugAll] = useState(false);
   const [slots, setSlots] = usePersistedTab('sourcing.matchSlots', [blankSlot(), blankSlot(), blankSlot()]);
@@ -1643,18 +1691,18 @@ function MatchCompareTab({ rows, S, bump, toast, mobile, setModal }) {
 
 
     {/* automatic suggestions */}
-    <div style={{ ...cardBox, padding: 12, marginBottom: 12 }}>
+    <div style={{ ...cardBox, padding: showSug ? 12 : '8px 12px', marginBottom: 12 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-        <div style={{ fontSize: 13.5, fontWeight: 800 }}>✨ Suggested comparisons {showSug && <span style={{ fontWeight: 500, color: C.sub, fontSize: 12 }}>— {suggestions.length} found across your vendors, grouped by product family and price tier</span>}</div>
-        <Btn size="sm" variant="secondary" onClick={() => setShowSug(!showSug)}>{showSug ? 'Hide' : 'Show suggestions'}</Btn>
+        <div style={{ fontSize: 13, fontWeight: 700, color: showSug ? C.txt : C.sub }}>✨ Suggested comparisons {showSug && <span style={{ fontWeight: 500, color: C.sub, fontSize: 12 }}>— {suggestions.length} found across your vendors, by product family and price tier</span>}</div>
+        <Btn size="sm" variant="ghost" onClick={() => setShowSug(!showSug)}>{showSug ? 'Hide' : 'Show ▾'}</Btn>
       </div>
       {showSug && suggestions.length > 0 && <>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', margin: '10px 0' }}>
           <Chip v={`All (${suggestions.length})`} active={!sugFam} onClick={() => setSugFam('')} />
           {sugFamilies.map(f => <Chip key={f} v={`${f} (${suggestions.filter(z => z.family === f).length})`} active={sugFam === f} onClick={() => setSugFam(f)} />)}
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : 'repeat(auto-fill,minmax(300px,1fr))', gap: 10 }}>
-          {(sugAll ? sugShown : sugShown.slice(0, 9)).map(z => <div key={z.id} style={{ border: `1px solid ${C.bdr}`, borderRadius: 8, padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : 'repeat(auto-fill,minmax(300px,1fr))', gap: 10, maxHeight: 340, overflowY: 'auto', paddingRight: 4 }}>
+          {(sugAll ? sugShown : sugShown.slice(0, 12)).map(z => <div key={z.id} style={{ border: `1px solid ${C.bdr}`, borderRadius: 8, padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
             <div style={{ fontSize: 13, fontWeight: 700 }}>{z.family} <span style={{ fontWeight: 500, color: C.sub }}>· {z.tier}</span></div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>{z.slots.map((sl, k) => <div key={k} style={{ fontSize: 12, color: C.sub, lineHeight: 1.35 }}>
               <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: SET_COLORS[k % 5], marginRight: 6 }} />
@@ -1663,7 +1711,7 @@ function MatchCompareTab({ rows, S, bump, toast, mobile, setModal }) {
             <div style={{ display: 'flex', gap: 6 }}><Btn size="sm" onClick={() => openSug(z)}>Open</Btn><Btn size="sm" variant="secondary" onClick={() => saveSug(z)}>Save</Btn></div>
           </div>)}
         </div>
-        {sugShown.length > 9 && <div style={{ textAlign: 'center', marginTop: 10 }}><Btn variant="secondary" size="sm" onClick={() => setSugAll(!sugAll)}>{sugAll ? 'Show fewer' : `Show all ${sugShown.length}`}</Btn></div>}
+        {sugShown.length > 12 && <div style={{ textAlign: 'center', marginTop: 10 }}><Btn variant="secondary" size="sm" onClick={() => setSugAll(!sugAll)}>{sugAll ? 'Show fewer' : `Show all ${sugShown.length}`}</Btn></div>}
       </>}
       {showSug && suggestions.length === 0 && <div style={{ fontSize: 12.5, color: C.sub, marginTop: 8 }}>Nothing to suggest yet — suggestions need similar products from at least two vendors.</div>}
     </div>
