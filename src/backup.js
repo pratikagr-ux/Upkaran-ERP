@@ -151,20 +151,20 @@ async function pruneBackups(uid, now) {
 }
 
 let started = false;
-// Call once after sign-in/boot. First backup shortly after start, then every 20 minutes (only writes if data changed).
+// Call once after sign-in/boot. First backup shortly after start, then every hour (only writes if data changed).
 export function startBackups() {
   if (started || !supabase || typeof window === 'undefined') return;
   started = true;
   const tick = () => runBackup().catch(e => console.warn('[backup] failed:', e?.message || e));
   setTimeout(tick, 20000);
-  setInterval(tick, 20 * 60 * 1000);
+  setInterval(tick, 60 * 60 * 1000);
 }
 
 // ── listing / reading / comparing ────────────────────────────────────────────
 export async function listBackups() {
   if (!supabase) return [];
   const uid = await userId();
-  if (!uid) return [];
+  if (!uid) throw new Error('not signed in to the cloud on this device — backups can only be listed when signed in');
   const { data, error } = await supabase.from(TABLE)
     .select('key,updated_at,counts:value->counts,bytes:value->bytes')
     .eq('user_id', uid).like('key', 'backup:%').order('updated_at', { ascending: false }).limit(150);

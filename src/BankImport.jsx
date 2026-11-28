@@ -59,29 +59,56 @@ export default function BankImportModal({ onClose, onDone }) {
   const [meta, setMeta] = useState(null);                     // order / balance check
   const [filter, setFilter] = useState('all');
   const [sel, setSel] = useState(() => new Set());
-  const [bulk, setBulk] = useState({ cat: '', partyText: '', payee: '', toAcc: '' });
+  const [bulk, setBulk] = useState({ text: '', cat: '', toAcc: '' });
   const [batchTick, setBatchTick] = useState(0);
   const [busy, setBusy] = useState(false);
   const fileRef = useRef(null);
 
   const batches = useMemo(importBatches, [batchTick, step]);     // earlier imports (hook kept at top level)
   const cats = allCats();
-  // "Item" dropdown for categories with no party list (Ghar Kharch, Salary, Tour, …): names already used in that
-  // category (from the books and from lines classified in this import), then a few starter items.
-  const payeeOptions = useMemo(() => {
-    const counts = {};
-    const add = (cid, name) => { const n = String(name || '').trim(); if (!cid || !n) return; const m = (counts[cid] ||= new Map()); const k = n.toLowerCase(); const cur = m.get(k); if (cur) cur.count++; else m.set(k, { name: n, count: 1 }); };
-    for (const t of state.txns) add(t.type === 'receipt' ? 'other_receipt' : t.category, t.payee);
-    for (const r of rows) add(r.cat, r.payee);
-    const out = {};
-    const cidSet = new Set([...Object.keys(counts), ...Object.keys(PAYEE_ITEM_DEFAULTS)]);
-    for (const cid of cidSet) {
-      const used = [...(counts[cid] ? counts[cid].values() : [])].sort((a, b) => b.count - a.count).map(x => x.name);
-      const have = new Set(used.map(n => n.toLowerCase()));
-      out[cid] = [...used, ...(PAYEE_ITEM_DEFAULTS[cid] || []).filter(n => !have.has(n.toLowerCase()))];
+  // One "Party / Description" box per line. Picking a party fills the category from its role (customer → receipt,
+  // supplier → vendor payment, …); picking a known description fills the category it was last booked under (Milk →
+  // Ghar Kharch). whoIndex maps what's typed to what it means. A party who is both customer and supplier — or whose
+  // name is shared — is offered once per role: "Name (customer)" / "Name (supplier)".
+  const catById0 = Object.fromEntries(cats.map(c => [c.id, c]));
+  const whoIndex = useMemo(() => {
+    const map = new Map(), partyOpts = [];
+    const roleCat = { customer: 'party_receipt', supplier: 'vendor', transporter: 'transporter_payment' };
+    const nameCount = new Map();
+    const live = state.parties.filter(p => p.active !== false);
+    live.forEach(p => { const k = p.name.trim().toLowerCase(); nameCount.set(k, (nameCount.get(k) || 0) + 1); });
+    for (const p of live) {
+      const roles = p.type === 'both' ? ['customer', 'supplier'] : [p.type === 'transporter' ? 'transporter' : p.type === 'supplier' ? 'supplier' : 'customer'];
+      const ambiguous = roles.length > 1 || nameCount.get(p.name.trim().toLowerCase()) > 1;
+      for (const role of roles) {
+        const label = ambiguous ? p.name.trim() + ' (' + role + ')' : p.name.trim();
+        map.set(label.toLowerCase(), { kind: 'party', partyId: p.id, cat: roleCat[role] });
+        partyOpts.push({ label, cat: roleCat[role] });
+      }
     }
-    return out;
-  }, [rows, batchTick, state.txns.length]);
+    // descriptions: what each name was booked under before (books + lines classified in this import) + unique starter items
+    const hist = new Map();
+    const addDesc = (cat, name) => { const n = String(name || '').trim(); if (!cat || !n || cat === 'transfer' || catById0[cat]?.party) return; const k = n.toLowerCase(); const cur = hist.get(k) || { name: n, cats: new Map(), count: 0 }; cur.cats.set(cat, (cur.cats.get(cat) || 0) + 1); cur.count++; hist.set(k, cur); };
+    for (const t of state.txns) { if (t.partyId || t.type === 'transfer' || t.type === 'party_payment') continue; addDesc(t.type === 'receipt' ? 'other_receipt' : t.category, t.payee); }
+    for (const r of rows) if (!r.partyId) addDesc(r.cat, r.payee);
+    const descOpts = [...hist.values()].map(d => ({ name: d.name, cat: [...d.cats.entries()].sort((a, b) => b[1] - a[1])[0][0], count: d.count }));
+    const where = new Map();
+    for (const [cid, names] of Object.entries(PAYEE_ITEM_DEFAULTS)) for (const n of names) { const k = n.toLowerCase(); (where.get(k) || where.set(k, { n, cs: [] }).get(k)).cs.push(cid); }
+    const have = new Set(descOpts.map(d => d.name.toLowerCase()));
+    for (const { n, cs } of where.values()) if (cs.length === 1 && !have.has(n.toLowerCase())) descOpts.push({ name: n, cat: cs[0], count: 0 });
+    for (const d of descOpts) if (!map.has(d.name.toLowerCase())) map.set(d.name.toLowerCase(), { kind: 'desc', name: d.name, cat: d.cat });
+    return { map, partyOpts, descOpts };
+  }, [rows, batchTick, state.txns.length, state.parties.length, state.customCategories]);
+  // dropdown contents per direction: the likelier side first (receipts → customers; payments → suppliers / transporters / expense items)
+  const whoOptions = useMemo(() => {
+    const mk = dir => {
+      const pref = o => (dir === 'in') === (o.cat === 'party_receipt');
+      const parties = [...whoIndex.partyOpts].sort((a, b) => (pref(b) - pref(a)) || a.label.localeCompare(b.label)).map(x => x.label);
+      const descs = [...whoIndex.descOpts].sort((a, b) => ((catById0[b.cat]?.dir === dir) - (catById0[a.cat]?.dir === dir)) || b.count - a.count).map(d => d.name);
+      return [...parties, ...descs];
+    };
+    return { in: mk('in'), out: mk('out') };
+  }, [whoIndex]);
   const catById = useMemo(() => Object.fromEntries(cats.map(c => [c.id, c])), [state.customCategories]);
   const partyLists = useMemo(() => ({
     customer: state.parties.filter(p => p.type === 'customer' || p.type === 'both'),
@@ -104,7 +131,7 @@ export default function BankImportModal({ onClose, onDone }) {
     const idx = buildHistoryIndex(state.txns);
     setRows(keyed.map((r, i) => {
       const sug = suggestFor({ ...r, accountId: acc }, idx);
-      return { ...r, id: i, accountId: acc, skip: !!dupes[r.key], dupe: dupes[r.key] || null, cat: '', partyId: '', partyText: '', payee: '', toAcc: '', note: r.desc.slice(0, 160), sug: sug && (sug.cat === 'transfer' ? sug.toAcc : true) ? sug : null, posted: false };
+      return { ...r, id: i, accountId: acc, skip: !!dupes[r.key], dupe: dupes[r.key] || null, cat: '', partyId: '', partyText: '', payee: '', toAcc: '', note: r.desc.slice(0, 160), sug: sug && (sug.cat === 'transfer' ? sug.toAcc : true) ? sug : null, posted: false, catManual: false };
     }));
     setMeta({ order: checked.order, checked: checked.balanceChecked, bad: checked.balanceBad });
     setSel(new Set()); setFilter('all');
@@ -163,37 +190,52 @@ export default function BankImportModal({ onClose, onDone }) {
 
   // ── editing rows ───────────────────────────────────────────────────────────
   const patchRows = (ids, patchFn) => setRows(prev => prev.map(r => ids.has(r.id) ? { ...r, ...patchFn(r) } : r));
+  const stripRole = t => String(t || '').trim().replace(/\s*\((customer|supplier|transporter)\)\s*$/i, '');
   const resolveParty = (catId, text) => {
     const c = catById[catId]; if (!c || !c.party) return '';
-    return partyByName[c.party]?.get(String(text || '').trim().toLowerCase())?.id || '';
+    return partyByName[c.party]?.get(stripRole(text).toLowerCase())?.id || '';
   };
-  // changing category keeps what still applies and clears what doesn't
-  const catPatch = (r, catId) => {
-    const c = catById[catId];
-    const keepParty = c && c.party && catById[r.cat]?.party === c.party;
-    return { cat: catId, partyId: keepParty ? r.partyId : '', partyText: keepParty ? r.partyText : '', toAcc: catId === 'transfer' ? (r.toAcc && r.toAcc !== r.accountId ? r.toAcc : '') : '', payee: c && !c.party && catId !== 'transfer' ? r.payee : '' };
+  // Text typed in Party / Description → resolve the party / known description and fill the category in
+  // (unless the category was chosen by hand). forceCat = a category to apply regardless.
+  const whoPatch = (r, text, forceCat) => {
+    const t = String(text || '');
+    const res = whoIndex.map.get(t.trim().toLowerCase());
+    let cat = r.cat;
+    if (forceCat !== undefined) cat = forceCat;
+    else if (res && (!r.catManual || !r.cat)) cat = res.cat || r.cat;
+    const c = catById[cat];
+    let partyId = '', payee = '';
+    if (c && c.party) partyId = (res && res.kind === 'party' && catById[res.cat]?.party === c.party) ? res.partyId : resolveParty(cat, t);
+    else payee = t;                                          // a description (also for transfers / unchosen category)
+    return { partyText: t, cat, partyId, payee, toAcc: cat === 'transfer' ? (r.toAcc && r.toAcc !== r.accountId ? r.toAcc : '') : '' };
   };
-  const setCat = (id, catId) => patchRows(new Set([id]), r => catPatch(r, catId));
-  const setPartyText = (id, text) => patchRows(new Set([id]), r => ({ partyText: text, partyId: resolveParty(r.cat, text) }));
-  const applySuggestion = r => {
-    const s = r.sug; if (!s) return;
-    patchRows(new Set([r.id]), () => ({ cat: s.cat, partyId: s.partyId || '', partyText: s.partyName || '', payee: s.payee || '', toAcc: s.toAcc && s.toAcc !== r.accountId ? s.toAcc : '' }));
+  const setCat = (id, catId) => patchRows(new Set([id]), r => ({ ...whoPatch(r, r.partyText, catId), catManual: !!catId }));
+  const setWho = (id, text) => patchRows(new Set([id]), r => whoPatch(r, text));
+  const suggestionPatch = r => {
+    const s = r.sug; if (!s) return {};
+    const text = s.partyName || s.payee || '';
+    const base = whoPatch(r, text, s.cat);
+    return { ...base, partyId: s.partyId || base.partyId, toAcc: s.toAcc && s.toAcc !== r.accountId ? s.toAcc : base.toAcc, catManual: false };
   };
+  const applySuggestion = r => patchRows(new Set([r.id]), () => suggestionPatch(r));
   const applyAllSuggestions = () => {
-    setRows(prev => prev.map(r => (!r.cat && r.sug && !r.posted && !r.skip) ? { ...r, cat: r.sug.cat, partyId: r.sug.partyId || '', partyText: r.sug.partyName || '', payee: r.sug.payee || '', toAcc: r.sug.toAcc && r.sug.toAcc !== r.accountId ? r.sug.toAcc : '' } : r));
+    setRows(prev => prev.map(r => (!r.cat && r.sug && !r.posted && !r.skip) ? { ...r, ...suggestionPatch(r) } : r));
   };
   // copy one row's classification onto every other UNclassified row with the same kind of narration
   const similarIds = r => rows.filter(x => x.id !== r.id && !x.cat && !x.posted && normDesc(x.desc) && normDesc(x.desc) === normDesc(r.desc) && ((x.credit > 0) === (r.credit > 0)));
   const applyToSimilar = r => {
     const ids = new Set(similarIds(r).map(x => x.id));
-    patchRows(ids, () => ({ cat: r.cat, partyId: r.partyId, partyText: r.partyText, payee: r.payee, toAcc: r.toAcc }));
+    patchRows(ids, () => ({ cat: r.cat, partyId: r.partyId, partyText: r.partyText, payee: r.payee, toAcc: r.toAcc, catManual: r.catManual }));
     toast('Applied to ' + ids.size + ' similar line' + (ids.size === 1 ? '' : 's'));
   };
   const applyBulk = () => {
     if (!sel.size) return;
-    if (!bulk.cat) return toast('Choose a category first', 'error');
-    const c = catById[bulk.cat];
-    patchRows(sel, r => ({ cat: bulk.cat, partyText: c.party ? bulk.partyText : '', partyId: c.party ? resolveParty(bulk.cat, bulk.partyText) : '', payee: !c.party && bulk.cat !== 'transfer' ? bulk.payee : '', toAcc: bulk.cat === 'transfer' ? bulk.toAcc : '' }));
+    if (!bulk.cat && !bulk.text.trim()) return toast('Type a party / description or choose a category first', 'error');
+    patchRows(sel, r => {
+      const p = bulk.cat ? { ...whoPatch(r, bulk.text.trim() ? bulk.text : r.partyText, bulk.cat), catManual: true } : whoPatch(r, bulk.text);
+      if (p.cat === 'transfer' && bulk.toAcc && bulk.toAcc !== r.accountId) p.toAcc = bulk.toAcc;
+      return p;
+    });
     toast('Set on ' + sel.size + ' line' + (sel.size === 1 ? '' : 's'));
   };
 
@@ -342,8 +384,8 @@ export default function BankImportModal({ onClose, onDone }) {
     : { t: 'no balance column to cross-check', c: C.muted });
   return <Modal title={'Import — ' + (acc?.label || '') + ' · ' + fileName} onClose={close} width={1300} full={full}>
     <TC />
-    {['customer', 'supplier', 'transporter'].map(k => <datalist key={k} id={'bank-dl-' + k}>{partyLists[k].map(p => <option key={p.id} value={p.name} />)}</datalist>)}
-    {Object.keys(payeeOptions).map(cid => <datalist key={cid} id={'bank-pay-' + cid}>{payeeOptions[cid].map(n => <option key={n} value={n} />)}</datalist>)}
+    {['in', 'out'].map(d => <datalist key={d} id={'bank-who-' + d}>{whoOptions[d].map(n => <option key={n} value={n} />)}</datalist>)}
+    <datalist id="bank-who-all">{[...whoOptions.in, ...whoOptions.out.filter(n => !whoOptions.in.includes(n))].map(n => <option key={n} value={n} />)}</datalist>
     <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8, fontSize: 12 }}>
       <Badge v={acc?.short} color="blue" />
       <span style={{ color: C.sub }}>{dateRange} · <b style={{ color: C.txt }}>{rows.length}</b> lines</span>
@@ -367,10 +409,9 @@ export default function BankImportModal({ onClose, onDone }) {
 
     {sel.size > 0 && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', padding: '8px 10px', background: C.blueSoft, border: `1px solid ${C.blue}55`, borderRadius: 8, marginBottom: 8 }}>
       <b style={{ fontSize: 12, color: C.blue }}>{sel.size} selected →</b>
-      <select value={bulk.cat} onChange={e => setBulk(b => ({ ...b, cat: e.target.value, partyText: '', payee: '', toAcc: '' }))} style={{ ...inp, width: 190, padding: '5px' }}>
-        <option value="">Category…</option>{cats.map(c => <option key={c.id} value={c.id}>{c.icon} {c.label}</option>)}</select>
-      {catById[bulk.cat]?.party && <input list={'bank-dl-' + catById[bulk.cat].party} value={bulk.partyText} onChange={e => setBulk(b => ({ ...b, partyText: e.target.value }))} placeholder={'Choose ' + catById[bulk.cat].party + '…'} style={{ ...inp, width: 200 }} />}
-      {bulk.cat && !catById[bulk.cat]?.party && bulk.cat !== 'transfer' && <input list={'bank-pay-' + bulk.cat} value={bulk.payee} onChange={e => setBulk(b => ({ ...b, payee: e.target.value }))} placeholder={payeeOptions[bulk.cat]?.length ? '▾ Pick an item or type…' : 'Payee / source (optional)'} style={{ ...inp, width: 200 }} />}
+      <input list="bank-who-all" value={bulk.text} onChange={e => setBulk(b => ({ ...b, text: e.target.value }))} placeholder="Party / description…" style={{ ...inp, width: 220 }} />
+      <select value={bulk.cat} onChange={e => setBulk(b => ({ ...b, cat: e.target.value }))} style={{ ...inp, width: 190, padding: '5px' }}>
+        <option value="">Category: auto from the above</option>{cats.map(c => <option key={c.id} value={c.id}>{c.icon} {c.label}</option>)}</select>
       {bulk.cat === 'transfer' && <select value={bulk.toAcc} onChange={e => setBulk(b => ({ ...b, toAcc: e.target.value }))} style={{ ...inp, width: 150, padding: '5px' }}><option value="">Other account…</option>{ACCOUNTS.filter(a => a.id !== accountId).map(a => <option key={a.id} value={a.id}>{a.label}</option>)}</select>}
       <Btn onClick={applyBulk} size="sm" variant="primary">Apply to selected</Btn>
       <Btn onClick={() => { patchRows(sel, () => ({ skip: true })); setSel(new Set()); }} size="sm" variant="secondary">Skip selected</Btn>
@@ -382,10 +423,10 @@ export default function BankImportModal({ onClose, onDone }) {
         <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 1000 }}>
           <thead><tr>
             <th style={th()}><input type="checkbox" checked={visible.length > 0 && visible.filter(r => !r.posted).every(r => sel.has(r.id))} onChange={e => setSel(e.target.checked ? new Set(visible.filter(r => !r.posted).map(r => r.id)) : new Set())} /></th>
-            <th style={th()}>Date</th><th style={th()}>Narration</th><th style={th('right')}>Debit</th><th style={th('right')}>Credit</th><th style={th()}>Category</th><th style={th()}>Party / Payee / To account</th><th style={th()}>Note</th><th style={th()}></th>
+            <th style={th()}>Date</th><th style={th()}>Party / Description</th><th style={th('right')}>Debit</th><th style={th('right')}>Credit</th><th style={th()}>Category <span style={{ fontWeight: 400, textTransform: 'none' }}>(auto)</span></th><th style={th()}>Note</th><th style={th()}></th>
           </tr></thead>
           <tbody>
-            {visible.length === 0 && <tr><td colSpan={9} style={{ padding: 18, textAlign: 'center', color: C.sub, fontSize: 12 }}>Nothing in this view.</td></tr>}
+            {visible.length === 0 && <tr><td colSpan={8} style={{ padding: 18, textAlign: 'center', color: C.sub, fontSize: 12 }}>Nothing in this view.</td></tr>}
             {visible.map(r => {
               const c = catById[r.cat], err = problemOf(r), dirRow = r.credit > 0 ? 'in' : 'out';
               const reversed = c && c.dir !== 'contra' && c.dir !== dirRow;
@@ -395,33 +436,29 @@ export default function BankImportModal({ onClose, onDone }) {
                 <tr style={{ borderTop: `1px solid ${C.bdr}`, background: r.posted ? '#F0FDF4' : err ? '#FFF5F5' : r.skip ? '#F9FAFB' : 'transparent', opacity: dim ? .62 : 1 }}>
                   <td style={td()}>{!r.posted && <input type="checkbox" checked={sel.has(r.id)} onChange={e => setSel(p => { const n = new Set(p); e.target.checked ? n.add(r.id) : n.delete(r.id); return n; })} />}</td>
                   <td style={td('left', { whiteSpace: 'nowrap', fontWeight: 600 })}>{fmtD(r.date)}</td>
-                  <td style={td('left', { maxWidth: 360 })}>
-                    <div style={{ wordBreak: 'break-word' }}>{r.desc || '—'}</div>
+                  <td style={td('left', { minWidth: 250, maxWidth: 380 })}>
+                    {r.posted ? <div style={{ fontWeight: 600 }}>{r.partyText || '—'}</div>
+                      : <input list={'bank-who-' + dirRow} value={r.partyText} onChange={e => setWho(r.id, e.target.value)} placeholder="Party or description…"
+                        style={{ ...inp, fontWeight: 600, borderColor: c?.party ? (r.partyId ? C.green : (r.partyText ? C.red : C.amber)) : (!r.cat && !r.skip ? C.amber : C.bdr) }} />}
+                    {!r.posted && c?.party && r.partyText && !r.partyId && <div style={{ fontSize: 10, color: C.red }}>no {c.party} with that exact name — pick from the list (add the party in Parties first if new)</div>}
+                    {!r.posted && r.partyId && <div style={{ fontSize: 10, color: C.green }}>✓ {c?.party} found</div>}
+                    <div style={{ fontSize: 11, color: C.muted, marginTop: 3, wordBreak: 'break-word' }}>{r.desc || '—'}</div>
                     {r.ref && <div style={{ fontSize: 10, color: C.muted }}>ref {r.ref}</div>}
                     {r.dupe && <div style={{ marginTop: 2 }}><Badge v={r.dupe.kind === 'imported' ? 'already imported' : 'possible duplicate'} color="amber" /> <span style={{ fontSize: 10, color: C.amber }}>{r.dupe.text}</span></div>}
                     {r.posted && <Badge v="✓ posted" color="green" />}
                   </td>
                   <td style={td('right', { color: C.red, fontWeight: 700 })}>{r.debit > 0 ? fmt(r.debit) : ''}</td>
                   <td style={td('right', { color: C.green, fontWeight: 700 })}>{r.credit > 0 ? fmt(r.credit) : ''}</td>
-                  <td style={td('left', { minWidth: 170 })}>
-                    {r.posted ? <span style={{ fontSize: 12 }}>{c ? c.icon + ' ' + c.label : ''}</span> : <>
+                  <td style={td('left', { minWidth: 180 })}>
+                    {r.posted ? <span style={{ fontSize: 12 }}>{c ? c.icon + ' ' + c.label : ''}{r.toAcc ? ' → ' + ACC_MAP[r.toAcc]?.short : ''}</span> : <>
                       <select value={r.cat} onChange={e => setCat(r.id, e.target.value)} style={{ ...inp, padding: '5px', borderColor: !r.cat && !r.skip ? C.amber : C.bdr }}>
                         <option value="">— choose —</option>{catOptions(r).map(x => <option key={x.id} value={x.id}>{x.icon} {x.label}</option>)}</select>
+                      {r.cat === 'transfer' && <select value={r.toAcc} onChange={e => patchRows(new Set([r.id]), () => ({ toAcc: e.target.value }))} style={{ ...inp, padding: '5px', marginTop: 4, borderColor: r.toAcc ? C.bdr : C.amber }}>
+                        <option value="">{dirRow === 'out' ? 'To account…' : 'From account…'}</option>{ACCOUNTS.filter(a => a.id !== accountId).map(a => <option key={a.id} value={a.id}>{a.label}</option>)}</select>}
                       {!r.cat && r.sug && !r.skip && <div style={{ fontSize: 10, marginTop: 2, color: C.blue }}>💡 {catById[r.sug.cat]?.label}{r.sug.partyName ? ' · ' + r.sug.partyName : ''} <button onClick={() => applySuggestion(r)} style={{ border: `1px solid ${C.blue}`, background: '#fff', color: C.blue, borderRadius: 10, padding: '0 7px', fontSize: 10, cursor: 'pointer', fontFamily: 'inherit' }}>use</button></div>}
                       {reversed && <div style={{ fontSize: 10, color: C.amber, marginTop: 2 }}>↩ booked as a reversal / refund</div>}
+                      {err && <div style={{ fontSize: 10, color: C.red, marginTop: 2 }}>{err}</div>}
                     </>}
-                  </td>
-                  <td style={td('left', { minWidth: 190 })}>
-                    {r.posted ? <span style={{ fontSize: 12 }}>{r.partyText || r.payee || (r.toAcc ? '→ ' + ACC_MAP[r.toAcc]?.short : '')}</span>
-                      : !c ? <span style={{ fontSize: 11, color: C.muted }}>choose a category first</span>
-                        : c.party ? <div>
-                          <input list={'bank-dl-' + c.party} value={r.partyText} onChange={e => setPartyText(r.id, e.target.value)} placeholder={'Type to find ' + c.party + '…'} style={{ ...inp, borderColor: r.partyId ? C.green : (r.partyText ? C.red : C.amber) }} />
-                          {r.partyText && !r.partyId && <div style={{ fontSize: 10, color: C.red }}>no {c.party} with that exact name — pick from the list (add the party in Parties first if new)</div>}
-                        </div>
-                          : r.cat === 'transfer' ? <select value={r.toAcc} onChange={e => patchRows(new Set([r.id]), () => ({ toAcc: e.target.value }))} style={{ ...inp, padding: '5px', borderColor: r.toAcc ? C.bdr : C.amber }}>
-                            <option value="">{dirRow === 'out' ? 'To account…' : 'From account…'}</option>{ACCOUNTS.filter(a => a.id !== accountId).map(a => <option key={a.id} value={a.id}>{a.label}</option>)}</select>
-                            : <input list={'bank-pay-' + r.cat} value={r.payee} onChange={e => patchRows(new Set([r.id]), () => ({ payee: e.target.value }))} onFocus={e => { if (!e.target.value && payeeOptions[r.cat]?.length) { try { e.target.showPicker && e.target.showPicker(); } catch { } } }} placeholder={payeeOptions[r.cat]?.length ? '▾ Pick an item or type…' : 'Payee / source (optional)'} style={inp} />}
-                    {!r.posted && err && <div style={{ fontSize: 10, color: C.red, marginTop: 2 }}>{err}</div>}
                   </td>
                   <td style={td('left', { minWidth: 160 })}>{!r.posted && <input value={r.note} onChange={e => patchRows(new Set([r.id]), () => ({ note: e.target.value }))} style={inp} />}</td>
                   <td style={td('left', { whiteSpace: 'nowrap' })}>

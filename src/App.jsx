@@ -6721,8 +6721,10 @@ function TeamModule(){
 
 function AccountsModule() {
   // ── FORM STATE — category/account/date persist between saves ──────────────
-  const [categoryId,setCategoryId] = useState('party_receipt');
-  const [dir,setDir]         = useState('in');
+  // Category is chosen AFTER the party / description: picking a party or a known description fills it in
+  // (customer → receipt, supplier → vendor payment, …). '' = not chosen yet — Save asks for one.
+  const [categoryId,setCategoryId] = useState('');
+  const [dir,setDir]         = useState('out');
   // Last date (today only) and last account used are remembered for the next entry.
   const [date,setDate]       = useState(()=>lastUsed('acctDate',null,{sameDayOnly:true})||today());
   const [account,setAccount] = useState(()=>{const a=lastUsed('acctAccount',null);return a&&ACCOUNTS.some(x=>x.id===a)?a:'cash';});
@@ -6736,7 +6738,7 @@ function AccountsModule() {
   const [pq,setPq]           = useState('');
   const [pIdx,setPIdx]       = useState(0);
   const [notes,setNotes]     = useState('');
-  useUnsavedGuard(!!amount||!!partyId||!!payee||!!notes);     // a half-typed entry must survive another tab's saves
+  useUnsavedGuard(!!amount||!!partyId||!!payee||!!pq||!!notes);     // a half-typed entry must survive another tab's saves
   const [selInvIds,setSelInvIds] = useState([]);   // selected invoice dates for this payment
   const [discount,setDiscount]   = useState({});   // per-invoice discount {disc_DATE: amount}
   const [supplierDiscount,setSupplierDiscount] = useState('');   // aggregate write-off against a vendor payment
@@ -6766,7 +6768,8 @@ function AccountsModule() {
   const mobile = useIsMobile();
 
   const allCats = useMemo(()=>getAllCats(),[state.customCategories.length]);
-  const catMeta = useMemo(()=>allCats.find(c=>c.id===categoryId)||allCats[0],[allCats,categoryId]);
+  const NO_CAT = {id:'',label:'Category',dir:'out',party:null,icon:''};
+  const catMeta = useMemo(()=>allCats.find(c=>c.id===categoryId)||NO_CAT,[allCats,categoryId]);
   const isTransfer  = categoryId==='transfer';
   const partyKind    = catMeta.party;
   const isSupplier    = partyKind==='supplier';
@@ -6774,12 +6777,18 @@ function AccountsModule() {
   const isCustomerParty = partyKind==='customer';
   const isParty  = !!partyKind;
 
-  const chooseCategory = id => {
+  // Does a party of this type belong under a category whose party kind is `kind`?
+  const partyFits = (p,kind) => !!p&&(kind==='customer'?(p.type==='customer'||p.type==='both'):kind==='supplier'?(p.type==='supplier'||p.type==='both'):kind==='transporter'?p.type==='transporter':false);
+  const chooseCategory = (id,keepParty) => {
     if(id==='__new__'){ setNewCat(true); return; }
     setCategoryId(id);
     const m=allCats.find(c=>c.id===id);
     setDir(m?.dir==='contra'?'contra':(m?.dir||'out'));
-    setPId(''); setPq(''); setPayee(''); setSelInvIds([]); setDiscount({}); setSupplierDiscount(''); setRepair({}); setRepairExpOv({});
+    // The text typed in Party / Description stays. A selected party stays only if it fits the new category;
+    // otherwise it is dropped and its name becomes the description.
+    const sp=keepParty||state.parties.find(p=>p.id===partyId);
+    if(!(m&&m.party&&partyFits(sp,m.party))){ if(sp&&!keepParty){ setPayee(sp.name); setPq(sp.name); } setPId(''); }
+    setSelInvIds([]); setDiscount({}); setSupplierDiscount(''); setRepair({}); setRepairExpOv({});
     // Switching into Transfer with From/To already pointing at the same
     // account (e.g. left over from before this category was picked) would
     // hit the same "From and To must differ" trap fixed on the From-Account
@@ -6800,8 +6809,7 @@ function AccountsModule() {
   const custs    = useMemo(()=>state.parties.filter(p=>p.type==='customer'||p.type==='both'),[state.parties.length]);
   const supps    = useMemo(()=>state.parties.filter(p=>p.type==='supplier'||p.type==='both'),[state.parties.length]);
   const transporters = useMemo(()=>state.parties.filter(p=>p.type==='transporter'),[state.parties.length]);
-  const partyList = isSupplier?supps:isTransporter?transporters:custs;
-  const selParty = useMemo(()=>partyList.find(p=>p.id===partyId),[partyList,partyId]);
+  const selParty = useMemo(()=>state.parties.find(p=>p.id===partyId),[partyId,state.parties.length]);
   const partyOD  = useMemo(()=>{
     if(!selParty) return 0;
     // 'both'-type parties show the one netted balance (per the single-ledger
@@ -6823,36 +6831,50 @@ function AccountsModule() {
     if(!selParty||isSupplier||isTransporter) return [];
     return state.sales.filter(s=>s.partyId===selParty.id&&s.type==='return').sort((a,b)=>b.date.localeCompare(a.date)||(b.createdAt||'').localeCompare(a.createdAt||''));
   },[selParty?.id,isSupplier,isTransporter,state.sales.length]);
-  const psugg    = useMemo(()=>pq.length<1?[]:partyList.filter(p=>p.name.toLowerCase().includes(pq.toLowerCase())||p.city?.toLowerCase().includes(pq.toLowerCase())).slice(0,7),[partyList,pq]);
-  // Non-party categories (Salary, Ghar Kharch, Office Expenses, etc.) have no
-  // party master to pick from, but the same names recur constantly — e.g.
-  // the same 4-5 staff names every month for Salary, or "Milk"/"Grocery"/
-  // "Maid" for Ghar Kharch. Build a per-category pick-list from this app's
-  // own past entries (ranked by how often used, then most recent) so typing
-  // one letter surfaces it instead of retyping the full name every time.
-  const payeeHistory = useMemo(()=>{
-    if(isParty) return [];
-    const counts=new Map();
+  // ── Party / Description suggestions (one box for both) ─────────────────────
+  // Picking a party fills the category from its role; picking a known description fills the category it was
+  // last booked under. Anything else is kept as free text and the category is chosen by hand.
+  const PARTY_ROLE_LABEL = {party_receipt:'Customer · receipt',vendor:'Supplier · payment',transporter_payment:'Transporter · payment'};
+  const descIndex = useMemo(()=>{
+    const m=new Map();
     for(const t of state.txns){
-      if(t.category!==categoryId) continue;
-      const name=(t.payee||'').trim();
-      if(!name) continue;
-      const key=name.toLowerCase();
-      const cur=counts.get(key);
-      if(cur){ cur.count++; if(t.date>cur.lastDate) cur.lastDate=t.date; }
-      else counts.set(key,{name,count:1,lastDate:t.date});
+      if(t.partyId||t.type==='transfer'||t.type==='party_payment') continue;
+      const name=(t.payee||'').trim(); if(!name) continue;
+      const cat=t.type==='receipt'?'other_receipt':t.category; if(!cat) continue;
+      const k=name.toLowerCase(); const cur=m.get(k)||{name,cats:new Map(),count:0,lastDate:''};
+      cur.cats.set(cat,(cur.cats.get(cat)||0)+1); cur.count++; if(t.date>cur.lastDate)cur.lastDate=t.date; m.set(k,cur);
     }
-    const used=[...counts.values()].sort((a,b)=>b.count-a.count||b.lastDate.localeCompare(a.lastDate));
-    // starter items (Grocery, Hotel, …) after the names already used, so the dropdown is never empty for these heads
-    const have=new Set(used.map(p=>p.name.toLowerCase()));
-    const starters=(PAYEE_ITEM_DEFAULTS[categoryId]||[]).filter(n=>!have.has(n.toLowerCase())).map(n=>({name:n,count:0,lastDate:''}));
-    return [...used,...starters];
-  },[categoryId,isParty,state.txns.length]);
-  const payeeSugg = useMemo(()=>{
-    if(isParty) return [];
-    const q=payee.trim().toLowerCase();
-    return (q?payeeHistory.filter(p=>p.name.toLowerCase().includes(q)):payeeHistory).slice(0,12);
-  },[payeeHistory,payee,isParty]);
+    const out=[...m.values()].map(d=>({name:d.name,cat:[...d.cats.entries()].sort((a,b)=>b[1]-a[1])[0][0],count:d.count,lastDate:d.lastDate}))
+      .sort((a,b)=>b.count-a.count||b.lastDate.localeCompare(a.lastDate));
+    // starter items (Grocery, Hotel, …): only those that belong to ONE category can pick it automatically
+    const where=new Map();
+    for(const [cid,names] of Object.entries(PAYEE_ITEM_DEFAULTS)) for(const n of names){ const k=n.toLowerCase(); (where.get(k)||where.set(k,{n,cs:[]}).get(k)).cs.push(cid); }
+    const have=new Set(out.map(d=>d.name.toLowerCase()));
+    for(const {n,cs} of where.values()) if(cs.length===1&&!have.has(n.toLowerCase())) out.push({name:n,cat:cs[0],count:0,lastDate:''});
+    return out;
+  },[state.txns.length]);
+  const sugg = useMemo(()=>{
+    const q=pq.trim().toLowerCase();
+    const rows=[];
+    if(q){
+      const roles=p=>p.type==='both'?['party_receipt','vendor']:p.type==='supplier'?['vendor']:p.type==='transporter'?['transporter_payment']:['party_receipt'];
+      state.parties.filter(p=>p.active!==false&&(p.name.toLowerCase().includes(q)||(p.city||'').toLowerCase().includes(q)))
+        .sort((x,y)=>(y.name.toLowerCase().startsWith(q)-x.name.toLowerCase().startsWith(q))||x.name.localeCompare(y.name))
+        .slice(0,7).forEach(p=>roles(p).forEach(cat=>rows.push({kind:'party',p,cat,key:p.id+':'+cat})));
+      // a category already chosen by hand? show matching-role parties first
+      if(categoryId) rows.sort((x,y)=>((y.cat===categoryId)-(x.cat===categoryId)));
+    }
+    const descs=(q?descIndex.filter(d=>d.name.toLowerCase().includes(q)):descIndex).slice(0,q?6:8);
+    descs.forEach(d=>rows.push({kind:'desc',d,key:'d:'+d.name}));
+    if(q.length>=2&&!rows.some(r=>r.kind==='party')){
+      const types=isSupplier?['supplier']:isTransporter?['transporter']:isCustomerParty?['customer']:['customer','supplier'];
+      types.forEach(t=>rows.push({kind:'add',type:t,key:'add:'+t}));
+    }
+    return rows;
+  },[pq,descIndex,state.parties.length,categoryId,isSupplier,isTransporter,isCustomerParty]);
+  const pickParty = (p,cat) => { chooseCategory(cat,p); setPId(p.id); setPq(''); setPayee(''); setPIdx(0); foc('acct-amount'); };
+  const pickDesc = d => { if(d.cat)chooseCategory(d.cat); else setPId(''); setPq(d.name); setPayee(d.name); setPIdx(0); foc('acct-amount'); };
+  const pickRow = r => { if(!r)return; if(r.kind==='party')pickParty(r.p,r.cat); else if(r.kind==='desc')pickDesc(r.d); else if(r.kind==='add')setQuickAdd({name:pq,type:r.type}); };
   // A discount/write-off can be recorded on its own, with no cash actually
   // changing hands — e.g. writing off the last ₹630 of an old invoice — so
   // Save must accept that case even though the Amount field is 0.
@@ -6860,7 +6882,6 @@ function AccountsModule() {
   const suppDiscTotal=parseFloat(supplierDiscount)||0;
   const repairTotal=Object.values(repair||{}).reduce((s,v)=>s+(parseFloat(v)||0),0);
   const canSave=(parseFloat(amount)||0)>0||(isCustomerParty&&discTotal>0)||(isSupplier&&suppDiscTotal>0)||(isCustomerParty&&repairTotal>0);
-  const showAdd  = pq.length>=2&&psugg.length===0;
 
   const balances = useMemo(()=>ACCOUNTS.map(a=>({...a,bal:getAccBal(a.id)})),[state.txns.length,state.payments.length]);
   const totalBal = balances.reduce((s,a)=>s+a.bal,0);
@@ -6895,8 +6916,8 @@ function AccountsModule() {
     if(e.key==='Enter'){e.preventDefault();nextFocus('date');}
   };
 
-  // Cursor flow: date → category → party/payee → amount → account → notes → save
-  const FIELD_ORDER = ['date','category','party','amount','account','notes'];
+  // Cursor flow: date → party/description → amount → category → account → notes → save
+  const FIELD_ORDER = ['date','party','amount','category','account','notes'];
   const nextFocus = cur => {
     const idx = FIELD_ORDER.indexOf(cur);
     const next = FIELD_ORDER[idx+1];
@@ -6915,13 +6936,14 @@ function AccountsModule() {
   // used for one entry never silently carries over to the next.
   const clearTransient = () => {
     setAmount('');setPayee('');setPId('');setPq('');setPIdx(0);setNotes('');setSelInvIds([]);setDiscount({});setSupplierDiscount('');setRepair({});setRepairExpOv({});
-    setDir(catMeta.dir==='contra'?'contra':(catMeta.dir||'out'));
+    setCategoryId('');setDir('out');        // the next entry's party / description picks its own category
     foc('acct-party');
   };
 
   const doSave = () => {
     const amtRaw=parseFloat(amount)||0;
     if(!canSave) return toast('Enter a valid amount or discount','error');
+    if(!categoryId){ toast('Choose a category','error'); foc('acct-category'); return; }
     if(isTransfer&&account===toAccount) return toast('From and To must differ','error');
     // A party-type category (supplier/customer/transporter payment) with text
     // typed into the party box but never actually selected from the dropdown
@@ -7029,8 +7051,8 @@ function AccountsModule() {
   return <div>
     <TC/>
     {ledger&&<AccountLedger accId={ledger} onClose={()=>setLedger(null)}/>}
-    {quickAdd!==null&&<QuickAddPartyModal defaultName={quickAdd} type={isSupplier?'supplier':isTransporter?'transporter':'customer'} onClose={()=>setQuickAdd(null)}
-      onAdded={p=>{setPId(p.id);setPq('');setQuickAdd(null);foc('acct-amount');}}/>}
+    {quickAdd!==null&&<QuickAddPartyModal defaultName={quickAdd.name} type={quickAdd.type} onClose={()=>setQuickAdd(null)}
+      onAdded={p=>{chooseCategory(quickAdd.type==='supplier'?'vendor':quickAdd.type==='transporter'?'transporter_payment':'party_receipt',p);setPId(p.id);setPq('');setPayee('');setQuickAdd(null);foc('acct-amount');}}/>}
     {showReturn&&<SalesReturnModal initialParty={selParty} initialDate={date} onClose={()=>setShowReturn(false)} onSaved={()=>{setShowReturn(false);forceUpdate(n=>n+1);}}/>}
     {editReturnSale&&<EditReturnModal sale={editReturnSale} onClose={()=>setEditReturnSale(null)} onSaved={()=>{setEditReturnSale(null);forceUpdate(n=>n+1);}}/>}
 
@@ -7056,10 +7078,10 @@ function AccountsModule() {
     <div style={{background:C.surf,borderRadius:10,border:`1px solid ${C.bdr}`,marginBottom:18}}>
       {newCat&&<NewCategoryModal onClose={()=>setNewCat(false)} onCreated={cat=>{setNewCat(false);chooseCategory(cat.id);}}/>}
 
-      {/* Field row — order: Date | Category | Party/Payee (or To Account) | Amount | Account | Notes | Save */}
+      {/* Field row — order: Date | Party / Description | Amount | Category (auto) | Account | Notes | Save */}
       <div style={{padding:'16px 16px 16px',
         display:mobile?'flex':'grid',flexDirection:mobile?'column':undefined,
-        gridTemplateColumns:mobile?undefined:'120px 1.3fr 1.6fr 120px 1fr 1fr auto',
+        gridTemplateColumns:mobile?undefined:'120px 1.7fr 120px 1.3fr 1fr 1fr auto',
         gridTemplateRows:mobile?undefined:'auto auto',gap:mobile?14:10,position:'relative'}}>
 
         {/* 1. DATE */}
@@ -7070,22 +7092,93 @@ function AccountsModule() {
             style={fieldStyle(focusedField==='date')}/>
         </div>
 
-        {/* 2. CATEGORY */}
+        {/* 2. PARTY / DESCRIPTION — picking a party or a known description fills in the category */}
+        <div style={{gridRow:1,alignSelf:mobile?'stretch':'end',position:'relative'}}>
+          <label style={labelStyle}>Party / Description
+            {!selParty&&<span style={{color:C.muted,fontWeight:400,marginLeft:5,fontSize:9}}>party name, or e.g. Milk / Salary — Ramesh</span>}
+          </label>
+          {selParty&&isParty
+            ?<div style={{padding:'7px 11px',borderRadius:7,border:`1.5px solid ${C.green}`,background:C.greenSoft,display:'flex',alignItems:'center',gap:8,boxSizing:'border-box'}}>
+              <div style={{flex:1,minWidth:0}}>
+                <div style={{fontWeight:700,fontSize:13,color:C.txt,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{selParty.name}<span style={{fontSize:10,fontWeight:500,color:C.sub,marginLeft:6}}>{PARTY_ROLE_LABEL[categoryId]||''}</span></div>
+                <div style={{fontSize:10,color:C.sub,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>
+                  {selParty.city}{partyOD!==0?<span style={{color:partyOD>0?C.red:C.green,marginLeft:6}}>{partyOD>0?'OD '+fmt(partyOD):'Credit '+fmt(-partyOD)}</span>:''}
+                </div>
+              </div>
+              <button onClick={()=>{setPId('');setPq('');setPayee('');setPIdx(0);setSelInvIds([]);setDiscount({});setCategoryId('');foc('acct-party');}}
+                style={{background:'none',border:'none',cursor:'pointer',color:C.muted,fontSize:18,padding:0,flexShrink:0,lineHeight:1}}>×</button>
+            </div>
+            :<input id="acct-party" autoComplete="off" autoCorrect="off"
+              value={pq}
+              onChange={e=>{ setPq(e.target.value); setPayee(e.target.value); setPIdx(0); }}
+              onFocus={()=>setFocused('party')} onBlur={()=>setTimeout(()=>setFocused(''),150)}
+              onKeyDown={e=>{
+                if(e.key==='ArrowDown'){e.preventDefault();setPIdx(i=>Math.min(i+1,sugg.length-1));}
+                else if(e.key==='ArrowUp'){e.preventDefault();setPIdx(i=>Math.max(i,1)-1);}
+                else if(e.key==='Enter'){
+                  e.preventDefault();
+                  const r=sugg[pIdx]||sugg[0];
+                  // pick the highlighted party / description; "+ Add new party" only by Enter once a party category is chosen
+                  if(pq.trim()&&r&&(r.kind!=='add'||isParty)) pickRow(r);
+                  else foc('acct-amount');
+                }
+              }}
+              placeholder="Type a party name, or a description…"
+              style={fieldStyle(focusedField==='party')}/>}
+          {/* Combined dropdown — parties (with role) and past descriptions */}
+          {!selParty&&focusedField==='party'&&sugg.length>0&&(
+            <div style={{position:'absolute',top:'100%',left:0,right:0,background:C.surf,
+              border:`1px solid ${C.bdr}`,borderRadius:'0 0 9px 9px',zIndex:2000,
+              boxShadow:'0 12px 32px rgba(0,0,0,.18)',overflow:'hidden',maxHeight:260,overflowY:'auto'}}>
+              {sugg.map((r,i)=>{
+                const base={padding:'8px 14px',cursor:'pointer',background:i===pIdx?C.blueSoft:'transparent',borderBottom:`1px solid ${C.bdr}`,fontSize:13};
+                if(r.kind==='party'){
+                  const od=r.p.type==='both'?getPartyNetBal(r.p.id):(r.cat!=='party_receipt')?getSupplierBal(r.p.id):getCustomerBal(r.p.id);
+                  return <div key={r.key} onMouseDown={()=>pickParty(r.p,r.cat)} onMouseEnter={()=>setPIdx(i)} style={base}>
+                    <span style={{fontWeight:600,color:C.txt}}>{r.p.name}</span>
+                    <span style={{fontSize:11,color:C.sub,marginLeft:8}}>{r.p.city}</span>
+                    <span style={{fontSize:10,marginLeft:8,padding:'1px 6px',borderRadius:8,background:r.cat==='party_receipt'?C.greenSoft:C.redSoft,color:r.cat==='party_receipt'?C.green:C.red,fontWeight:700}}>{PARTY_ROLE_LABEL[r.cat]}</span>
+                    {od!==0&&<span style={{fontSize:11,color:od>0?C.red:C.green,marginLeft:8,fontWeight:600}}>{od>0?'OD '+fmt(od):'Cr '+fmt(-od)}</span>}
+                  </div>;
+                }
+                if(r.kind==='desc') return <div key={r.key} onMouseDown={()=>pickDesc(r.d)} onMouseEnter={()=>setPIdx(i)} style={{...base,display:'flex',justifyContent:'space-between',gap:8}}>
+                  <span style={{fontWeight:600,color:C.txt}}>{r.d.name}</span>
+                  <span style={{fontSize:11,color:C.muted,whiteSpace:'nowrap'}}>{(allCats.find(c=>c.id===r.d.cat)?.label)||''}{r.d.count>0?' · used '+r.d.count+'×':' · suggestion'}</span>
+                </div>;
+                return <div key={r.key} onMouseDown={()=>pickRow(r)} onMouseEnter={()=>setPIdx(i)} style={{...base,color:C.blue,fontWeight:600,background:C.blueSoft}}>
+                  + Add "{pq}" as new {r.type}
+                </div>;
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* 3. AMOUNT */}
         <div style={{gridRow:1,alignSelf:mobile?'stretch':'end'}}>
-          <label style={labelStyle}>Category</label>
+          <label style={labelStyle}>Amount ₹ <span style={{color:C.muted,fontWeight:400}}>e.g. 5000</span></label>
+          <div style={{position:'relative'}}>
+            <span style={{position:'absolute',left:9,top:'50%',transform:'translateY(-50%)',fontWeight:800,color:C.sub,fontSize:13,pointerEvents:'none'}}>₹</span>
+            <input id="acct-amount" type="number" value={amount} onChange={e=>setAmount(e.target.value)}
+              onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();foc('acct-category');}}}
+              onFocus={()=>setFocused('amount')} onBlur={()=>setFocused('')}
+              placeholder="0"
+              style={{...fieldStyle(focusedField==='amount'),paddingLeft:22,fontSize:15,fontWeight:700}}/>
+          </div>
+        </div>
+
+        {/* 4. CATEGORY — filled in from the party / description; change it here if it's wrong */}
+        <div style={{gridRow:1,alignSelf:mobile?'stretch':'end'}}>
+          <label style={labelStyle}>Category{categoryId&&<span style={{color:C.muted,fontWeight:400,marginLeft:5,fontSize:9}}>auto · change if wrong</span>}</label>
           <select id="acct-category" value={categoryId} onChange={e=>chooseCategory(e.target.value)}
-            onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();foc('acct-party');}else categoryTypeahead(e);}}
+            onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();foc('acct-account');}else categoryTypeahead(e);}}
             onFocus={()=>setFocused('category')} onBlur={()=>setFocused('')}
-            style={fieldStyle(focusedField==='category',{color:C.txt})}>
+            style={fieldStyle(focusedField==='category',{color:categoryId?C.txt:C.muted,...(!categoryId&&(parseFloat(amount)||0)>0?{border:`1.5px solid ${C.amber}`}:{})})}>
+            {!categoryId&&<option value="">— choose —</option>}
             {allCats.map(cx=><option key={cx.id} value={cx.id}>{cx.icon} {cx.label}</option>)}
             <option value="__new__">+ New Category…</option>
           </select>
-        </div>
-
-        {/* Direction toggle — sits a row lower, under Category, so it never disturbs the main row's alignment */}
-        <div style={{gridRow:2,gridColumn:2,alignSelf:mobile?'stretch':'start'}}>
-          {mobile&&!isTransfer&&<label style={labelStyle}>Direction</label>}
-          {!isTransfer&&<div style={{display:'flex',gap:mobile?6:4}}>
+          {/* Direction toggle — a row lower, under Category, so it never disturbs the main row's alignment */}
+          {categoryId&&!isTransfer&&<div style={{display:'flex',gap:mobile?6:4,marginTop:5}}>
             {['in','out'].map(d=><button key={d} onClick={()=>setDir(d)} type="button" style={{
               flex:1,padding:mobile?'7px 6px':'3px 6px',borderRadius:5,border:`1px solid ${dir===d?(d==='in'?C.green:C.red):C.bdr}`,
               background:dir===d?(d==='in'?C.greenSoft:C.redSoft):'transparent',
@@ -7093,114 +7186,11 @@ function AccountsModule() {
               {d==='in'?'↑ In':'↓ Out'}
             </button>)}
           </div>}
-          {!isTransfer&&dir!==catMeta.dir&&<div style={{fontSize:9,color:C.amber,fontWeight:700,marginTop:4}}>⚠ Unusual for {catMeta.label} — normally {catMeta.dir==='in'?'In':'Out'}</div>}
-          {isTransfer&&<div style={{fontSize:9,color:C.muted}}>Contra — moves between your own accounts</div>}
+          {categoryId&&!isTransfer&&dir!==catMeta.dir&&<div style={{fontSize:9,color:C.amber,fontWeight:700,marginTop:4}}>⚠ Unusual for {catMeta.label} — normally {catMeta.dir==='in'?'In':'Out'}</div>}
+          {isTransfer&&<div style={{fontSize:9,color:C.muted,marginTop:4}}>Contra — moves between your own accounts</div>}
         </div>
 
-        {/* 3. PARTY / PAYEE — or To-Account for a transfer */}
-        {isTransfer
-          ?<div style={{gridRow:1,alignSelf:mobile?'stretch':'end'}}>
-            <label style={labelStyle}>To Account</label>
-            <select value={toAccount} onChange={e=>setToAcc(e.target.value)}
-              onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();foc('acct-amount');}}}
-              style={fieldStyle(false,{color:C.txt})}>
-              {ACCOUNTS.filter(a=>a.id!==account).map(a=><option key={a.id} value={a.id}>{a.icon} {a.short}</option>)}
-            </select>
-          </div>
-          :<div style={{gridRow:1,alignSelf:mobile?'stretch':'end',position:'relative'}}>
-            <label style={labelStyle}>
-              {isSupplier?'Supplier':isTransporter?'Transporter':isParty?'Party':'Payee / Description'}
-              {!selParty&&<span style={{color:C.muted,fontWeight:400,marginLeft:5,fontSize:9}}>
-                {isSupplier?'e.g. OCB Global':isTransporter?'e.g. Mahamaya Transport':isParty?'e.g. Ravi Traders':'e.g. Pankaj Logistics'}
-              </span>}
-            </label>
-            {selParty&&isParty
-              ?<div style={{padding:'7px 11px',borderRadius:7,border:`1.5px solid ${C.green}`,background:C.greenSoft,display:'flex',alignItems:'center',gap:8,boxSizing:'border-box'}}>
-                <div style={{flex:1,minWidth:0}}>
-                  <div style={{fontWeight:700,fontSize:13,color:C.txt,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{selParty.name}</div>
-                  <div style={{fontSize:10,color:C.sub,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>
-                    {selParty.city}{partyOD!==0?<span style={{color:partyOD>0?C.red:C.green,marginLeft:6}}>{partyOD>0?'OD '+fmt(partyOD):'Credit '+fmt(-partyOD)}</span>:''}
-                  </div>
-                </div>
-                <button onClick={()=>{setPId('');setPq('');setPIdx(0);setSelInvIds([]);setDiscount({});foc('acct-party');}}
-                  style={{background:'none',border:'none',cursor:'pointer',color:C.muted,fontSize:18,padding:0,flexShrink:0,lineHeight:1}}>×</button>
-              </div>
-              :<input id="acct-party" autoComplete="off" autoCorrect="off"
-                value={isParty?pq:payee}
-                onChange={e=>{ isParty?(setPq(e.target.value),setPIdx(0)):(setPayee(e.target.value),setPIdx(0)); }}
-                onFocus={()=>setFocused('party')} onBlur={()=>setTimeout(()=>setFocused(''),150)}
-                onKeyDown={e=>{
-                  if(isParty){
-                    if(e.key==='ArrowDown'){e.preventDefault();setPIdx(i=>Math.min(i+1,psugg.length-1));}
-                    if(e.key==='ArrowUp')  {e.preventDefault();setPIdx(i=>Math.max(i-1,0));}
-                    if(e.key==='Enter'&&psugg.length){e.preventDefault();const p=psugg[pIdx]||psugg[0];setPId(p.id);setPq('');foc('acct-amount');}
-                    else if(e.key==='Enter'&&showAdd){e.preventDefault();setQuickAdd(pq);}
-                    else if(e.key==='Enter'){e.preventDefault();foc('acct-amount');}
-                  } else {
-                    if(e.key==='ArrowDown'){e.preventDefault();setPIdx(i=>Math.min(i+1,payeeSugg.length-1));}
-                    if(e.key==='ArrowUp')  {e.preventDefault();setPIdx(i=>Math.max(i-1,0));}
-                    if(e.key==='Enter'&&payeeSugg.length&&!payeeSugg.some(p=>p.name.toLowerCase()===payee.trim().toLowerCase())){e.preventDefault();setPayee((payeeSugg[pIdx]||payeeSugg[0]).name);foc('acct-amount');}
-                    else if(e.key==='Enter'){e.preventDefault();foc('acct-amount');}
-                  }
-                }}
-                placeholder={isSupplier?'Type supplier name…':isTransporter?'Type transporter name…':isParty?'Type party name…':'Durgesh / OCB Global'}
-                style={fieldStyle(focusedField==='party')}/>}
-            {/* Dropdown — high z-index so it floats above ledger */}
-            {isParty&&!selParty&&(psugg.length>0||showAdd)&&(
-              <div style={{position:'absolute',top:'100%',left:0,right:0,background:C.surf,
-                border:`1px solid ${C.bdr}`,borderRadius:'0 0 9px 9px',zIndex:2000,
-                boxShadow:'0 12px 32px rgba(0,0,0,.18)',overflow:'hidden',maxHeight:220,overflowY:'auto'}}>
-                {psugg.map((p,i)=>(
-                  <div key={p.id} onMouseDown={()=>{setPId(p.id);setPq('');foc('acct-amount');}} onMouseEnter={()=>setPIdx(i)}
-                    style={{padding:'9px 14px',cursor:'pointer',background:i===pIdx?C.blueSoft:'transparent',borderBottom:`1px solid ${C.bdr}`,fontSize:13}}>
-                    <span style={{fontWeight:600,color:C.txt}}>{p.name}</span>
-                    <span style={{fontSize:11,color:C.sub,marginLeft:8}}>{p.city}</span>
-                    {/* p comes from partyList, which is already picked by the
-                        form's own mode (isSupplier/isTransporter) above — use
-                        that mode rather than p.type directly, EXCEPT for a
-                        'both' party, which always shows its one netted
-                        balance (per the single-ledger redesign) regardless
-                        of which category/mode the user has open. */}
-                    {(()=>{const _od=p.type==='both'?getPartyNetBal(p.id):(isSupplier||isTransporter)?getSupplierBal(p.id):getCustomerBal(p.id);return _od!==0&&<span style={{fontSize:11,color:_od>0?C.red:C.green,marginLeft:8,fontWeight:600}}>{_od>0?'OD '+fmt(_od):'Credit '+fmt(-_od)}</span>;})()}
-                  </div>
-                ))}
-                {showAdd&&<div onMouseDown={()=>setQuickAdd(pq)}
-                  style={{padding:'9px 14px',cursor:'pointer',color:C.blue,fontWeight:600,fontSize:13,background:C.blueSoft}}>
-                  + Add "{pq}" as new {isSupplier?'supplier':isTransporter?'transporter':'party'}
-                </div>}
-              </div>
-            )}
-            {/* Payee pick-list — non-party categories (Salary, Ghar Kharch, etc.):
-                names reused from this category's own past entries */}
-            {!isParty&&focusedField==='party'&&payeeSugg.length>0&&(
-              <div style={{position:'absolute',top:'100%',left:0,right:0,background:C.surf,
-                border:`1px solid ${C.bdr}`,borderRadius:'0 0 9px 9px',zIndex:2000,
-                boxShadow:'0 12px 32px rgba(0,0,0,.18)',overflow:'hidden',maxHeight:220,overflowY:'auto'}}>
-                {payeeSugg.map((p,i)=>(
-                  <div key={p.name} onMouseDown={()=>{setPayee(p.name);foc('acct-amount');}} onMouseEnter={()=>setPIdx(i)}
-                    style={{padding:'9px 14px',cursor:'pointer',background:i===pIdx?C.blueSoft:'transparent',borderBottom:`1px solid ${C.bdr}`,fontSize:13,display:'flex',justifyContent:'space-between'}}>
-                    <span style={{fontWeight:600,color:C.txt}}>{p.name}</span>
-                    <span style={{fontSize:11,color:C.muted}}>{p.count>0?'used '+p.count+'×':'suggestion'}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>}
-
-        {/* 4. AMOUNT */}
-        <div style={{gridRow:1,alignSelf:mobile?'stretch':'end'}}>
-          <label style={labelStyle}>Amount ₹ <span style={{color:C.muted,fontWeight:400}}>e.g. 5000</span></label>
-          <div style={{position:'relative'}}>
-            <span style={{position:'absolute',left:9,top:'50%',transform:'translateY(-50%)',fontWeight:800,color:C.sub,fontSize:13,pointerEvents:'none'}}>₹</span>
-            <input id="acct-amount" type="number" value={amount} onChange={e=>setAmount(e.target.value)}
-              onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();foc('acct-account');}}}
-              onFocus={()=>setFocused('amount')} onBlur={()=>setFocused('')}
-              placeholder="0"
-              style={{...fieldStyle(focusedField==='amount'),paddingLeft:22,fontSize:15,fontWeight:700}}/>
-          </div>
-        </div>
-
-        {/* 5. ACCOUNT */}
+        {/* 5. ACCOUNT (+ To Account for a transfer) */}
         <div style={{gridRow:1,alignSelf:mobile?'stretch':'end'}}>
           <label style={labelStyle}>{isTransfer?'From Account':'Account'}</label>
           <select id="acct-account" value={account} onChange={e=>{
@@ -7218,11 +7208,19 @@ function AccountsModule() {
                 if(fallback)setToAcc(fallback.id);
               }
             }}
-            onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();foc('acct-notes');}}}
+            onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();foc(isTransfer?'acct-toacc':'acct-notes');}}}
             onFocus={()=>setFocused('account')} onBlur={()=>setFocused('')}
             style={fieldStyle(focusedField==='account',{color:C.txt})}>
             {ACCOUNTS.map(a=><option key={a.id} value={a.id}>{a.icon} {a.short} {fmt(getAccBal(a.id))}</option>)}
           </select>
+          {isTransfer&&<div style={{marginTop:6}}>
+            <label style={labelStyle}>To Account</label>
+            <select id="acct-toacc" value={toAccount} onChange={e=>setToAcc(e.target.value)}
+              onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();foc('acct-notes');}}}
+              style={fieldStyle(false,{color:C.txt})}>
+              {ACCOUNTS.filter(a=>a.id!==account).map(a=><option key={a.id} value={a.id}>{a.icon} {a.short}</option>)}
+            </select>
+          </div>}
         </div>
 
         {/* 6. NOTES */}
@@ -12456,6 +12454,6 @@ function App(){
 
 // Shared UI primitives, reused by Sourcing.jsx (which imports them back from
 // here — a circular import, harmless because they're only used at render time).
-export { Btn, IconBtn, Inp, Sel, Modal, Grid2, SectionHead, StatCard, Chip, Badge, CardTable, useToast, useIsMobile, usePersistedTab };
+export { Btn, IconBtn, Inp, Sel, Modal, Grid2, SectionHead, StatCard, Chip, Badge, CardTable, useToast, useIsMobile, usePersistedTab, AccountsModule };
 
 export default App;

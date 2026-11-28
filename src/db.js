@@ -229,7 +229,10 @@ function schedulePush(key) {
       syncState.lastError = '';
     } catch (e) {
       if (!(e && e.blocked)) {
-        syncState.lastError = String((e && e.message) || e).slice(0, 200);
+        const raw = String((e && e.message) || e);
+        syncState.lastError = /egress|quota|restricted|exceed/i.test(raw + ' ' + String((e && e.code) || ''))
+          ? 'Supabase has blocked this project (monthly data-transfer allowance used up) — nothing can be saved to the cloud until it is upgraded or the allowance resets'
+          : raw.slice(0, 200);
         console.warn('[db] cloud save failed — will retry:', key, syncState.lastError);
       }
       saveBaseCopy(key);                       // so a reload can still merge these changes properly
