@@ -12138,7 +12138,7 @@ function ProfitAnalysisModule(){
 // set skips this entirely and runs purely local, same as before this
 // feature existed. One sign-in per device/browser; session persists after
 // that (Supabase's client stores it in localStorage itself).
-function LoginScreen({ onSignedIn }) {
+function LoginScreen({ onSignedIn, onOffline }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -12179,6 +12179,11 @@ function LoginScreen({ onSignedIn }) {
       <button type="submit" disabled={busy} style={{width:'100%',padding:'10px 0',borderRadius:7,border:'none',background:C.blue,color:'#fff',fontSize:13,fontWeight:700,cursor:busy?'default':'pointer',opacity:busy?0.7:1,fontFamily:'inherit'}}>
         {busy ? 'Signing in…' : 'Sign in'}
       </button>
+      {err && onOffline && /egress|quota|restricted|network|fetch|offline|timeout|unavailable/i.test(err) && (()=>{ let ok=false; try{ ok=!!localStorage.getItem('data:parties'); }catch{} return ok; })() &&
+        <div style={{marginTop:14,paddingTop:14,borderTop:`1px solid ${C.bdr}`}}>
+          <div style={{fontSize:11,color:C.sub,marginBottom:8}}>The cloud can't be reached right now. You can keep working with the data saved on this device — new entries are held here and sent to the cloud the next time you sign in.</div>
+          <button type="button" onClick={()=>onOffline(email.trim())} style={{width:'100%',padding:'9px 0',borderRadius:7,border:`1.5px solid ${C.bdr}`,background:C.surf,color:C.txt,fontSize:13,fontWeight:600,cursor:'pointer',fontFamily:'inherit'}}>Continue offline with this device's data</button>
+        </div>}
     </form>
   </div>;
 }
@@ -12210,6 +12215,7 @@ function App(){
   // project becomes a durable Owner row instead of just an implicit default.
   const bootAfterAuth=(email)=>{
     state.currentUserEmail=email||'';
+    try{ if(email)localStorage.setItem('__lastEmail',email); }catch{}
     DB.initSync().then(loadAll).then(()=>{ ensureOwnerBootstrap(email); setReady(true); startBackups(); });
   };
 
@@ -12301,7 +12307,11 @@ function App(){
   // function's other hooks, fixes that.
   const role=useRole();
 
-  if(authed===false)return <LoginScreen onSignedIn={(email)=>{setAuthed(true);bootAfterAuth(email);}}/>;
+  if(authed===false)return <LoginScreen onSignedIn={(email)=>{setAuthed(true);bootAfterAuth(email);}} onOffline={(typed)=>{
+    // Cloud unreachable: open on this device's own data only (no cloud pull, no backups); unsent changes stay queued.
+    let last=''; try{ last=localStorage.getItem('__lastEmail')||typed||''; }catch{ last=typed||''; }
+    state.currentUserEmail=last; setAuthed(true); loadAll().then(()=>setReady(true));
+  }}/>;
 
   if(!ready)return <div style={{display:'flex',alignItems:'center',justifyContent:'center',height:'100vh',background:C.bg}}>
     <div style={{textAlign:'center'}}>
