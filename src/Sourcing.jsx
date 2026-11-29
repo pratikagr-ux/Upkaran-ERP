@@ -1666,7 +1666,10 @@ function MatchCompareTab({ rows, S, bump, toast, mobile, setModal }) {
   const cardCell = (c2, isBest) => {
     if (!c2.best) return <td style={{ padding: '8px 10px', color: C.muted, borderBottom: `1px solid ${C.bdr}`, textAlign: 'center' }}>—</td>;
     const i = c2.best, c = i.calc;
-    return <td onClick={() => setModal({ type: 'detail', id: i.p.id })} style={{ padding: '8px 10px', borderBottom: `1px solid ${C.bdr}`, background: isBest ? C.greenSoft : 'transparent', cursor: 'pointer', verticalAlign: 'top', minWidth: 170 }}>
+    return <td onClick={() => setModal({ type: 'detail', id: i.p.id })} style={{ padding: '8px 10px', borderBottom: `1px solid ${C.bdr}`, background: isBest ? C.greenSoft : 'transparent', cursor: 'pointer', verticalAlign: 'top', minWidth: 230 }}>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+      <Thumb refs={i.p.photos} size={64} />
+      <div style={{ minWidth: 0, flex: 1 }}>
       <div style={{ fontSize: 12, color: C.sub, lineHeight: 1.3 }}>{i.p.name}{c2.more > 0 && <span style={{ color: C.amber }}> · +{c2.more} more</span>}</div>
       <div style={{ fontSize: 15, fontWeight: 800, color: isBest ? C.greenBright : C.txt }}>{metric === 'perl' ? rs(M.val(i)) + ' /L' : metric === 'land' ? rs(c.landingIncl) : metric === 'purch' ? rs(c.sheet.purchase) : metric === 'profit' ? rs(c.marginAmt) : pc(c.markupPct)}{isBest && <span style={{ fontSize: 10, marginLeft: 6 }}>BEST</span>}</div>
       <div style={{ fontSize: 11, color: C.sub, lineHeight: 1.5 }}>
@@ -1675,6 +1678,8 @@ function MatchCompareTab({ rows, S, bump, toast, mobile, setModal }) {
         <div>MRP {rs(c.mrpPc)} · {c.packQty} pcs/pack</div>
         {c.marginAmt != null ? <div style={{ color: c.marginAmt < 0 ? C.red : C.sub }}>profit {rs(c.marginAmt)} ({pc(c.markupPct)} on cost)</div> : <div style={{ color: C.amber }}>no selling price yet</div>}
         {i.size && Math.abs(i.size - 0) > 0 && <div style={{ color: C.muted }}>size {fmtSize(i.size)}</div>}
+      </div>
+      </div>
       </div>
     </td>;
   };
@@ -1779,10 +1784,11 @@ function MatchCompareTab({ rows, S, bump, toast, mobile, setModal }) {
       </div> : <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : `repeat(${active.length}, minmax(240px, 1fr))`, gap: 12, overflowX: 'auto' }}>
         {active.map(x => <div key={x.i} style={{ ...cardBox, padding: 0, borderTop: `4px solid ${x.color}` }}>
           <div style={{ padding: '8px 10px', fontSize: 12.5, fontWeight: 700 }}>{label(x)}</div>
-          {[...x.items].sort((a, b) => (a.size ?? 1e9) - (b.size ?? 1e9) || a.calc.landingIncl - b.calc.landingIncl).map(i => <div key={i.p.id} onClick={() => setModal({ type: 'detail', id: i.p.id })} style={{ padding: '7px 10px', borderTop: `1px solid ${C.bdr}`, cursor: 'pointer', fontSize: 12.5 }}>
+          {[...x.items].sort((a, b) => (a.size ?? 1e9) - (b.size ?? 1e9) || a.calc.landingIncl - b.calc.landingIncl).map(i => <div key={i.p.id} onClick={() => setModal({ type: 'detail', id: i.p.id })} style={{ padding: '7px 10px', borderTop: `1px solid ${C.bdr}`, cursor: 'pointer', fontSize: 12.5, display: 'flex', gap: 10, alignItems: 'center' }}>
+            <Thumb refs={i.p.photos} size={44} /><div style={{ minWidth: 0 }}>
             <div style={{ fontWeight: 600 }}>{i.p.name}</div>
             <div style={{ color: C.sub, fontSize: 11.5 }}>{fmtSize(i.size)} · landing {rs(i.calc.landingIncl)} incl. GST{i.size ? ` · ${rs(i.calc.landingIncl / i.size * 1000)}/L` : ''}{i.calc.marginAmt != null ? ` · profit ${rs(i.calc.marginAmt)} (${pc(i.calc.markupPct)})` : ''}</div>
-          </div>)}
+          </div></div>)}
         </div>)}
       </div>}
 
