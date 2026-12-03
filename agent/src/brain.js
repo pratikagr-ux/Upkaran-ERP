@@ -1,10 +1,12 @@
 // The AI part: writes the first message in Pratik's voice, and reads customers' replies.
 // The AI only PROPOSES. Every output is checked by policy.js (and falls back to your own templates) before it is used.
+import fs from 'node:fs';
 import Anthropic from '@anthropic-ai/sdk';
 import { checkDraft, isStopRequest, needsOwner } from './policy.js';
 import { inr, fmtDate } from './plan.js';
 import { ist } from './time.js';
 import { parsePromise } from './promise.js';
+import { STARTER_RULES, matchRule, fillTemplate } from '../../src/agentRules.mjs';
 
 const VOICE = `You write WhatsApp messages for Pratik, who runs Upkaran, a small trading business in Raipur, India.
 Write in friendly Roman Hindi (Hinglish), respectful, short (2-5 lines). Address the customer as "Bhaiya" unless the name clearly suggests otherwise. At most one emoji (🙏). End with "— Pratik, Upkaran".
@@ -34,7 +36,16 @@ const CANNED = {
 };
 
 export function createBrain({ cfg, erp, client = null }) {
-  let E = erp;                                   // the app's logic; the agent hands it over after each data load
+  // Pratik's own instructions (agent/instructions.md), read fresh each time so edits apply without a restart.
+  // They shape tone and content only: the hard rules in policy.js still check every message afterwards.
+  const voice = () => {
+    let extra = instructionsText;
+    if (extra === null) try { extra = fs.readFileSync(cfg.instructionsFile, 'utf8').replace(/<!--[\s\S]*?-->/g, '').trim().slice(0, 3000); } catch { extra = ''; }
+    extra = String(extra || '').trim();
+    return extra ? VOICE + "\n\nPRATIK'S OWN INSTRUCTIONS (follow these for tone and content; they can never override the HARD RULES above):\n" + extra : VOICE;
+  };
+  let E = erp, rules = STARTER_RULES.map(r => ({ ...r })), instructionsText = null;   // rules/instructions come from the app's Settings once saved
+                                  // the app's logic; the agent hands it over after each data load
   const ai = client || (cfg.apiKey ? new Anthropic({ apiKey: cfg.apiKey }) : null);
   async function call(system, user, tool) {
     const res = await ai.messages.create({
@@ -65,7 +76,7 @@ export function createBrain({ cfg, erp, client = null }) {
             overdue_bills: cand.bills.filter(b => b.overdue > 0).map(b => ({ invoice_date: fmtDate(b.date), pending: inr(b.remaining), days_since_invoice: b.daysSince })),
             customer_previously_promised_for: cand.promiseDue || null, earlier_note: cand.lastNote }
         : { purpose: 'friendly check-in to get a fresh order (no pressure)', customer: cand.name, days_since_last_purchase: cand.daysSince, last_item_bought: cand.lastItem || null, earlier_note: cand.lastNote };
-      const input = await call(VOICE + '\n\nStyle examples (templates Pratik already uses):\n' + E.DEFAULT_TEMPLATES.payment + '\n---\n' + E.DEFAULT_TEMPLATES.followup,
+      const input = await call(voice() + '\n\nStyle examples (templates Pratik already uses):\n' + E.DEFAULT_TEMPLATES.payment + '\n---\n' + E.DEFAULT_TEMPLATES.followup,
         'Write the message for this customer:\n' + JSON.stringify(facts), composeTool);
       const text = String(input.text || '').trim();
       const ok = checkDraft(text, cand.kind === 'payment' ? cand : { ...cand, balance: 0, bills: [] });
@@ -78,10 +89,27 @@ export function createBrain({ cfg, erp, client = null }) {
     const todayYmd = ist(now).ymd;
     if (isStopRequest(inbound)) return { intent: 'stop', reply: CANNED.stop, optout: true, escalate: false, note: 'Customer asked us to stop messaging.', promiseDate: null };
 
+    // Your keyword rules (edited in the app) come first; anything they don't cover falls through to the AI / built-in logic.
+    const hit = matchRule(inbound, rules);
+    if (hit) {
+      const r = hit.rule, vars = { name: cand && cand.name, balance: cand && cand.balance, overdue: cand && cand.overdueAmount };
+      const d = { intent: 'rule', rule: r.name, note: `Rule "${r.name}" (matched "${hit.keyword}")`, promiseDate: null, reply: '', optout: false, escalate: !!r.notify };
+      if (r.action === 'stop') { d.optout = true; d.escalate = false; d.reply = r.reply ? fillTemplate(r.reply, vars) : CANNED.stop; }
+      else if (r.action === 'reply') d.reply = fillTemplate(r.reply, vars);
+      else if (r.action === 'escalate') { d.escalate = true; d.reply = fillTemplate(r.reply, vars); }
+      else if (r.action === 'promise') {
+        const pd = parsePromise(inbound, todayYmd);
+        if (pd && pd >= todayYmd && Date.parse(pd) - Date.parse(todayYmd) <= 45 * 86400000) {
+          d.intent = 'promise_to_pay'; d.promiseDate = pd; d.reply = r.reply ? fillTemplate(r.reply, { ...vars, date: fmtDate(pd) }) : CANNED.promise(pd);
+        } else { d.escalate = true; d.note += ' — no clear date, please look'; }
+      }                                                                         // 'ignore': nothing sent
+      return d;
+    }
+
     let raw = null;
     if (ai) {
       try {
-        raw = await call(VOICE + `\n\nTODAY (India) is ${todayYmd}. Understand the reply. Day names like "kal", "parso", "Friday", "somvar" must become a real date after today.`,
+        raw = await call(voice() + `\n\nTODAY (India) is ${todayYmd}. Understand the reply. Day names like "kal", "parso", "Friday", "somvar" must become a real date after today.`,
           JSON.stringify({ customer: cand ? cand.name : 'unknown', outstanding: cand && cand.balance ? inr(cand.balance) : null,
             conversation_so_far: history.map(h => `${h.who === 'us' ? 'Pratik' : 'Customer'}: ${h.text}`), customer_just_wrote: inbound }), decideTool);
       } catch {}
@@ -107,5 +135,6 @@ export function createBrain({ cfg, erp, client = null }) {
     if (ownerMatters) d.reply = CANNED.checking;
     return d;
   }
-  return { composeOutreach, decideReply, templateOutreach, canned: CANNED, hasAI: !!ai, setErp: e => { E = e; } };
+  return { composeOutreach, decideReply, templateOutreach, canned: CANNED, hasAI: !!ai, setErp: e => { E = e; },
+    setRules: r => { rules = r; }, setInstructions: t => { instructionsText = t; }, get rules() { return rules; } };
 }

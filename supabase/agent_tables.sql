@@ -56,3 +56,7 @@ create policy "own agent control" on public.agent_control for all to authenticat
 grant select, insert, update, delete on public.agent_events, public.agent_notes, public.agent_control to authenticated;
 grant all on public.agent_events, public.agent_notes, public.agent_control to service_role;
 grant usage, select on all sequences in schema public to authenticated, service_role;
+
+-- Settings edited on the app's Agent screen (limits, hours, keyword reply rules, instructions). Safe to run again.
+alter table public.agent_control add column if not exists settings    jsonb;
+alter table public.agent_control add column if not exists settings_at timestamptz;

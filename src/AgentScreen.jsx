@@ -5,6 +5,8 @@
 //  • Needs you   customers whose reply the agent would not handle (disputes, "already paid", ...)
 //  • Promises    dates customers gave; one tap adds them to Follow-ups
 //  • Activity    every message it sent / would send / received, by day
+//  • Settings    limits and hours, keyword reply rules (with a tester), and instructions for the AI — saved here,
+//                picked up by the agent within about 20 seconds (and always kept inside hard safety ceilings)
 //
 // The agent runs on the office Mac and writes its activity to the agent_* tables (supabase/agent_tables.sql).
 // This screen only READS those tables, except: marking things done, adding promises to Follow-ups here
@@ -17,6 +19,7 @@ import { DB } from './db.js';
 import { supabase } from './supabaseClient.js';
 import { state, save } from './store.js';
 import { Btn, Badge, StatCard, Chip, SectionHead, useToast, useIsMobile } from './App.jsx';
+import { ACTIONS, STARTER_RULES, DEFAULT_LIMITS, LIMIT_RANGES, sanitizeSettings, matchRule, fillTemplate } from './agentRules.mjs';
 
 const pad = n => String(n).padStart(2, '0');
 const localYmd = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -36,6 +39,121 @@ function StatusBadge({ e }) {
   if (e.status === 'failed') return <Badge v="Failed" color="red" />;
   return <Badge v={e.status || '—'} color="gray" />;
 }
+
+// ── Settings: limits, keyword reply rules, instructions ─────────────────────────────────────────────
+const inp = { padding: '6px 9px', border: `1px solid ${C.bdr}`, borderRadius: 7, fontFamily: 'inherit', fontSize: 13, boxSizing: 'border-box' };
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const LIMIT_FIELDS = [
+  ['maxNewPerDay', 'Most new conversations a day', 'the daily ceiling'], ['rampStart', 'Day-1 limit', 'first sending day'], ['rampStep', 'Grow by (per day)', 'until it reaches the daily ceiling'],
+  ['maxPerHour', 'Most per hour', ''], ['gapSecondsMin', 'Shortest pause between messages (sec)', ''], ['gapSecondsMax', 'Longest pause (sec)', ''],
+  ['paymentGapDays', 'Payment reminder to the same customer every (days)', ''], ['salesGapDays', 'Sales check-in to the same customer every (days)', ''],
+  ['salesEvery', 'Every Nth new conversation is a sales check-in', '0 = payment first, sales last'], ['minBalance', 'Skip balances below (₹)', ''],
+  ['maxUnansweredPayment', 'Stop after this many unanswered reminders', 'then it asks you to call'],
+];
+const newRule = () => ({ id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: 'New rule', enabled: true, action: 'reply', notify: false, keywords: [], reply: '' });
+
+function SettingsPanel({ control, toast, onSaved }) {
+  const mobile = useIsMobile();
+  const saved = useRef(null);
+  const fromControl = () => sanitizeSettings(control?.settings || { limits: DEFAULT_LIMITS, rules: STARTER_RULES, instructions: '' });
+  const [draft, setDraft] = useState(fromControl);
+  const [kwText, setKwText] = useState(() => Object.fromEntries(fromControl().rules.map(r => [r.id, r.keywords.join(', ')])));
+  const [probe, setProbe] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { // the saved copy changed (first load, or saved elsewhere) and there are no edits in progress → follow it
+    const next = fromControl(), key = JSON.stringify(control?.settings || null);
+    if (saved.current !== key && (saved.current === null || JSON.stringify(draft) === saved.current_draft)) { setDraft(next); setKwText(Object.fromEntries(next.rules.map(r => [r.id, r.keywords.join(', ')]))); saved.current_draft = JSON.stringify(next); }
+    saved.current = key;
+  }, [control?.settings_at]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  const setLimit = (k, v) => setDraft(d => ({ ...d, limits: { ...d.limits, [k]: v === '' ? '' : Number(v) } }));
+  const toggleDay = i => setDraft(d => ({ ...d, limits: { ...d.limits, daysOn: d.limits.daysOn.includes(i) ? d.limits.daysOn.filter(x => x !== i) : [...d.limits.daysOn, i].sort() } }));
+  const setRule = (id, patch) => setDraft(d => ({ ...d, rules: d.rules.map(r => r.id === id ? { ...r, ...patch } : r) }));
+  const move = (i, dir) => setDraft(d => { const r = [...d.rules], j = i + dir; if (j < 0 || j >= r.length) return d; [r[i], r[j]] = [r[j], r[i]]; return { ...d, rules: r }; });
+  const withKeywords = () => ({ ...draft, rules: draft.rules.map(r => ({ ...r, keywords: (kwText[r.id] ?? r.keywords.join(', ')).split(',').map(x => x.trim()).filter(Boolean) })) });
+
+  const save = async () => {
+    const clean = sanitizeSettings(withKeywords());
+    setBusy(true);
+    const s = await DB.getSession();
+    if (!s) { toast('Sign in again first', 'error'); setBusy(false); return; }
+    const at = new Date().toISOString();
+    const { error } = await supabase.from('agent_control').upsert({ user_id: s.user.id, settings: clean, settings_at: at }, { onConflict: 'user_id' });
+    setBusy(false);
+    if (error) { toast(/settings/.test(error.message) ? 'Run the updated supabase/agent_tables.sql first (it adds the settings columns)' : error.message, 'error'); return; }
+    setDraft(clean); setKwText(Object.fromEntries(clean.rules.map(r => [r.id, r.keywords.join(', ')])));
+    saved.current = JSON.stringify(clean); saved.current_draft = JSON.stringify(clean);
+    onSaved({ settings: clean, settings_at: at }); toast('Saved — the agent applies it within about 20 seconds');
+  };
+
+  const test = (() => {
+    if (!probe.trim()) return null;
+    const hit = matchRule(probe, withKeywords().rules);
+    if (!hit) return { none: true };
+    const r = hit.rule;
+    return { r, kw: hit.keyword, text: fillTemplate(r.reply, { name: 'Demo Traders', balance: 12000, overdue: 9000, date: 'tomorrow’s date' }) };
+  })();
+
+  const dirty = JSON.stringify(sanitizeSettings(withKeywords())) !== JSON.stringify(sanitizeSettings(control?.settings || { limits: DEFAULT_LIMITS, rules: STARTER_RULES, instructions: '' }));
+  const L = draft.limits;
+  const label = { fontSize: 12, color: C.sub, display: 'block', marginBottom: 3 };
+
+  return <div>
+    <div style={{ fontWeight: 800, margin: '4px 0 8px' }}>When and how much it sends</div>
+    <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'end', marginBottom: 10 }}>
+      <label><span style={label}>From (hour, IST)</span><input type="number" min={LIMIT_RANGES.hoursStart[0]} max={LIMIT_RANGES.hoursStart[1]} value={L.hoursStart} onChange={e => setLimit('hoursStart', e.target.value)} style={{ ...inp, width: 70 }} /></label>
+      <label><span style={label}>To (hour, IST)</span><input type="number" min={LIMIT_RANGES.hoursEnd[0]} max={LIMIT_RANGES.hoursEnd[1]} value={L.hoursEnd} onChange={e => setLimit('hoursEnd', e.target.value)} style={{ ...inp, width: 70 }} /></label>
+      <div><span style={label}>Working days</span><div style={{ display: 'flex', gap: 4 }}>{DAYS.map((d, i) => <Chip key={d} v={d} active={L.daysOn.includes(i)} onClick={() => toggleDay(i)} />)}</div></div>
+    </div>
+    <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : 'repeat(3, 1fr)', gap: 10, marginBottom: 6 }}>
+      {LIMIT_FIELDS.map(([k, name, hint]) => <label key={k}><span style={label}>{name}{hint ? <span style={{ color: C.sub }}> · {hint}</span> : null}</span>
+        <input type="number" min={LIMIT_RANGES[k][0]} max={LIMIT_RANGES[k][1]} value={L[k]} onChange={e => setLimit(k, e.target.value)} style={{ ...inp, width: '100%' }} /></label>)}
+    </div>
+    <div style={{ fontSize: 11, color: C.sub, marginBottom: 14 }}>Whatever you type is kept inside safety ceilings (for example at most {LIMIT_RANGES.maxNewPerDay[1]} new conversations a day, hours between {LIMIT_RANGES.hoursStart[0]}:00 and {LIMIT_RANGES.hoursEnd[1]}:00).</div>
+
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', margin: '4px 0 4px' }}>
+      <div style={{ fontWeight: 800 }}>Reply rules <span style={{ fontWeight: 500, color: C.sub, fontSize: 12 }}>— when a customer’s reply contains these words, do this. The first rule from the top that matches is used.</span></div>
+      <div style={{ display: 'flex', gap: 6 }}>
+        <Btn size="sm" variant="secondary" onClick={() => { const r = newRule(); setDraft(d => ({ ...d, rules: [...d.rules, r] })); setKwText(k => ({ ...k, [r.id]: '' })); }}>+ Add rule</Btn>
+        <Btn size="sm" variant="ghost" onClick={() => { const st = sanitizeSettings({ rules: STARTER_RULES }).rules; setDraft(d => ({ ...d, rules: st })); setKwText(Object.fromEntries(st.map(r => [r.id, r.keywords.join(', ')]))); }}>Reset to starter rules</Btn>
+      </div>
+    </div>
+    <div style={{ fontSize: 11, color: C.sub, marginBottom: 8 }}>Words match whole words (kal, kar diya). Put * at the end to match more (order* matches orders). In the reply text you can use {'{name}'}, {'{balance}'}, {'{overdue}'} and {'{date}'}. Anything not covered by a rule is passed to you.</div>
+    {draft.rules.map((r, i) => <div key={r.id} style={{ border: `1px solid ${C.bdr}`, borderRadius: 9, padding: 10, marginBottom: 8, opacity: r.enabled ? 1 : 0.55 }}>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 }}>
+        <input type="checkbox" checked={r.enabled} onChange={e => setRule(r.id, { enabled: e.target.checked })} title="On / off" />
+        <input value={r.name} onChange={e => setRule(r.id, { name: e.target.value })} style={{ ...inp, flex: 1, minWidth: 150, fontWeight: 700 }} />
+        <select value={r.action} onChange={e => setRule(r.id, { action: e.target.value })} style={inp}>{Object.entries(ACTIONS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+        <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 4 }}><input type="checkbox" checked={r.notify} onChange={e => setRule(r.id, { notify: e.target.checked })} /> Also alert me</label>
+        <Btn size="sm" variant="ghost" onClick={() => move(i, -1)}>↑</Btn><Btn size="sm" variant="ghost" onClick={() => move(i, 1)}>↓</Btn>
+        <Btn size="sm" variant="danger" onClick={() => setDraft(d => ({ ...d, rules: d.rules.filter(x => x.id !== r.id) }))}>Delete</Btn>
+      </div>
+      <input placeholder="Words, separated by commas (e.g. kal, parso, friday)" value={kwText[r.id] ?? r.keywords.join(', ')} onChange={e => setKwText(k => ({ ...k, [r.id]: e.target.value }))} style={{ ...inp, width: '100%', marginBottom: 6 }} />
+      {['reply', 'escalate', 'promise', 'stop'].includes(r.action) && <textarea rows={2} placeholder={r.action === 'escalate' ? 'Optional polite line to the customer (leave empty to send nothing)' : 'Reply to the customer'} value={r.reply} onChange={e => setRule(r.id, { reply: e.target.value })} style={{ ...inp, width: '100%', resize: 'vertical' }} />}
+    </div>)}
+
+    <div style={{ border: `1px dashed ${C.bdr}`, borderRadius: 9, padding: 10, margin: '10px 0 14px' }}>
+      <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Test a reply</div>
+      <input placeholder="Type what a customer might write, e.g. “bhaiya kal tak kar dunga”" value={probe} onChange={e => setProbe(e.target.value)} style={{ ...inp, width: '100%' }} />
+      {test && <div style={{ marginTop: 8, fontSize: 13 }}>
+        {test.none
+          ? <span>No rule matches → the agent passes it to you (and sends one fixed polite line).</span>
+          : <><span>Matches <b>{test.r.name}</b> (word “{test.kw}”) → <b>{ACTIONS[test.r.action]}</b>{test.r.notify ? ' · alerts you' : ''}</span>
+              {test.text && <div style={{ marginTop: 6, padding: '8px 10px', background: C.bg, borderRadius: 7, whiteSpace: 'pre-wrap' }}>{test.text}</div>}</>}
+      </div>}
+    </div>
+
+    <div style={{ fontWeight: 800, margin: '4px 0 4px' }}>Instructions for the AI</div>
+    <div style={{ fontSize: 11, color: C.sub, marginBottom: 6 }}>Tone and business notes. Used only once an Anthropic key is connected on the Mac. They can never switch off the safety rules.</div>
+    <textarea rows={5} value={draft.instructions} onChange={e => setDraft(d => ({ ...d, instructions: e.target.value }))} style={{ ...inp, width: '100%', resize: 'vertical', marginBottom: 12 }} />
+
+    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+      <Btn onClick={save} disabled={busy || !dirty}>{busy ? 'Saving…' : 'Save settings'}</Btn>
+      {dirty ? <span style={{ fontSize: 12, color: C.amber }}>Unsaved changes</span> : <span style={{ fontSize: 12, color: C.sub }}>{control?.settings_at ? 'Saved ' + ago(control.settings_at) : 'Using the starter settings (nothing saved yet)'}</span>}
+    </div>
+  </div>;
+}
+
 const KIND = { payment: 'Payment reminder', sales: 'Sales check-in', reply: 'Reply', owner: 'To you' };
 
 export default function AgentModule() {
@@ -51,6 +169,7 @@ export default function AgentModule() {
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('all');
   const [open, setOpen] = useState({});
+  const [showSettings, setShowSettings] = useState(false);
   const [, tick] = useState(0);
   const maxId = useRef(0);
 
@@ -236,6 +355,12 @@ export default function AgentModule() {
           : <div key={e.id} style={{ padding: '7px 0', borderTop: `1px solid ${C.bdr}`, fontSize: 12, color: e.type === 'auto-paused' || e.type === 'send-failed' ? C.red : C.sub }}>
               {timeOf(e.at)} · {e.type === 'send-failed' ? 'A message failed to send' : e.type === 'draft-rejected' ? `A draft for ${e.name || 'a customer'} was blocked by a safety rule` : e.type === 'auto-paused' ? 'Agent paused itself after repeated failures' : e.type === 'mode-change' ? 'Mode changed' : 'Control'}{e.note ? ` — ${e.note}` : ''}
             </div>)}
+      </div>
+      <div style={card}>
+        <button onClick={() => setShowSettings(v => !v)} style={{ all: 'unset', boxSizing: 'border-box', width: '100%', fontWeight: 800, cursor: 'pointer', display: 'flex', justifyContent: 'space-between', fontFamily: 'inherit', fontSize: 14, color: C.txt }}>
+          <span>⚙ Settings &amp; reply rules</span><span style={{ color: C.sub }}>{showSettings ? '▲' : '▼'}</span>
+        </button>
+        {showSettings && <div style={{ marginTop: 12 }}><SettingsPanel control={control} toast={toast} onSaved={p => setControl(c => ({ ...(c || {}), ...p }))} /></div>}
       </div>
     </>}
   </div>;

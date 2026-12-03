@@ -64,5 +64,12 @@ export function createCloud({ url, serviceKey, userId = '', outboxFile, log = ()
     return ['pause', 'resume'].includes(cmd) ? cmd : null;
   }
 
-  return { flush, heartbeat, takeCommand, get missingTables() { return missingTables; } };
+  // The app's saved settings (limits, rules, instructions) with the time they were saved.
+  async function readSettings() {
+    const user_id = await userIdOf();
+    const rows = await api('GET', `/agent_control?select=settings,settings_at&user_id=eq.${user_id}`);
+    return rows && rows[0] && rows[0].settings ? rows[0] : null;
+  }
+
+  return { flush, heartbeat, takeCommand, readSettings, get missingTables() { return missingTables; } };
 }

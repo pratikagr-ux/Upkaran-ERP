@@ -10,6 +10,7 @@ import { buildCandidates } from '../src/plan.js';
 import { normPhone } from '../src/phone.js';
 import { parsePromise } from '../src/promise.js';
 import { createCloud } from '../src/cloud.js';
+import { STARTER_RULES, matchRule, keywordMatches, normText, fillTemplate, sanitizeSettings } from '../../src/agentRules.mjs';
 
 let pass = 0, fail = 0;
 const t = async (name, fn) => { try { await fn(); pass++; } catch (e) { fail++; console.log('FAIL', name, '\n   ', e.message); } };
@@ -209,6 +210,15 @@ await t('AI draft that is fine is used; AI error falls back', async () => {
   b = await build({ ai: ai2 }); await b.agent.tick(); ok(/Namaste Bhaiya/.test(b.transport.sent[0].text), 'template');
 });
 
+await t('your own instructions reach the AI (and edits apply without a restart)', async () => {
+  const f = path.join(tmp(), 'instructions.md'); fs.writeFileSync(f, '<!-- ignore me -->\nAlways mention that stock is available.');
+  const ai = fakeAI(); ai.next = { text: 'Namaste Bhaiya 🙏 aapke ₹12,000 pending hain.\n— Pratik, Upkaran' };
+  const cfg = cfgBase({ instructionsFile: f }); const b = createBrain({ cfg, erp: await loadErp(rows()), client: ai });
+  const c = { kind: 'payment', name: 'Alpha Traders', phone: '919811111111', balance: 12000, overdueAmount: 12000, bills: [{ date: '2026-10-01', remaining: 12000, daysSince: 60, overdue: 30 }] };
+  await b.composeOutreach(c); ok(/Always mention that stock is available/.test(ai.calls[0].system) && !/ignore me/.test(ai.calls[0].system), 'instructions in, comments out');
+  fs.writeFileSync(f, 'Changed rule.'); await b.composeOutreach(c); ok(/Changed rule/.test(ai.calls[1].system), 'edit picked up');
+  const none = createBrain({ cfg: cfgBase({ instructionsFile: '/nonexistent' }), erp: await loadErp(rows()), client: ai }); await none.composeOutreach(c); ok(!/OWN INSTRUCTIONS/.test(ai.calls[2].system), 'no file is fine');
+});
 // ── replies ──
 const inboundSetup = async (ai = null) => { const b = await build({ ai }); await b.agent.tick(); b.transport.sent.length = 0; b.clock.t += 600000; return b; };
 await t('customer promises a date: noted, thanked, left alone until then', async () => {
@@ -223,7 +233,7 @@ await t('customer promises a date: noted, thanked, left alone until then', async
 await t('promise date in the past or too far is not trusted', async () => {
   const ai = fakeAI(); ai.next = { intent: 'promise_to_pay', promise_date: '2026-12-01', reply_text: '', note: 'x' };
   const b = await inboundSetup(ai);
-  const r = await b.agent.handleInbound({ phone: '919811111111', text: 'kal dunga' });
+  const r = await b.agent.handleInbound({ phone: '919811111111', text: 'jaldi karunga bhaiya' });
   eq(r.escalated, true); eq(b.store.st.promises.A, undefined);
 });
 await t('dispute / already paid: fixed polite line + owner is told, no argument', async () => {
@@ -266,7 +276,6 @@ await t('daily summary goes to the owner once, after 7pm', async () => {
   eq(b.transport.sent.filter(m => /Agent summary/.test(m.text)).length, 1);
 });
 
-// ── app screen support ──
 const fakeDb = () => {
   const db = { events: [], notes: [], control: { u1: { command: null, heartbeat: null } }, calls: [] };
   db.fetch = async (url, opt = {}) => {
@@ -282,6 +291,48 @@ const fakeDb = () => {
   };
   return db;
 };
+// ── keyword rules and app settings ──
+await t('keyword matching: whole words, phrases, prefix *, Hindi, punctuation', () => {
+  ok(keywordMatches(normText('Maine PAYMENT kar diya!'), 'kar diya')); ok(!keywordMatches(normText('orders bhejo'), 'order')); ok(keywordMatches(normText('orders bhejo'), 'order*'));
+  ok(keywordMatches(normText('बिल गलत है'), 'गलत')); ok(!keywordMatches(normText('karna'), 'kal')); ok(keywordMatches(normText('kal.'), 'kal'));
+  eq(matchRule('hello', STARTER_RULES), null); eq(matchRule('Thanks ji', STARTER_RULES).rule.name, 'Thanks / OK');
+  eq(matchRule('bill galat hai maine pehle hi kar diya', STARTER_RULES).rule.name, 'Dispute / complaint', 'dispute wins over paid');
+  ok(matchRule('kal', [{ ...STARTER_RULES[0], enabled: false }]) === null, 'disabled rules are skipped');
+});
+await t('templates fill name, balance, overdue and date', () => { eq(fillTemplate('{name}: {balance} / {overdue} on {date}', { name: 'A', balance: 12000, overdue: 5000, date: '5 Dec' }), 'A: ₹12,000 / ₹5,000 on 5 Dec'); });
+await t('settings from the app are clamped to hard limits', () => {
+  const s = sanitizeSettings({ limits: { maxNewPerDay: 999, hoursStart: 2, hoursEnd: 1, daysOn: [], gapSecondsMin: 5, rampStart: 80 }, rules: [{ name: 'x', action: 'bogus', keywords: 'a, b ,' }], instructions: 'y'.repeat(5000) });
+  eq(s.limits.maxNewPerDay, 40); eq(s.limits.hoursStart, 8); ok(s.limits.hoursEnd > s.limits.hoursStart); eq(s.limits.daysOn, [1, 2, 3, 4, 5, 6]); eq(s.limits.gapSecondsMin, 45);
+  ok(s.limits.rampStart <= s.limits.maxNewPerDay); eq(s.rules[0].action, 'escalate'); eq(s.rules[0].keywords, ['a', 'b']); eq(s.instructions.length, 3000);
+});
+await t('rules drive replies without any AI: promise, paid, dispute, thanks, order, custom rule', async () => {
+  const run = async text => { const b = await inboundSetup(null); const r = await b.agent.handleInbound({ phone: '919811111111', text }); return { r, b, mine: b.transport.sent.filter(m => m.phone === '919811111111'), owner: b.transport.sent.filter(m => m.phone === '919000000001') }; };
+  const dbg = (n, x) => { if (process.env.DBG) console.log(n, JSON.stringify(x.owner.map(o => o.text.slice(0, 60))), JSON.stringify(x.mine.map(o => o.text.slice(0, 40)))); };
+  let x = await run('parso tak dunga bhaiya'); dbg('promise', x); eq(x.r.intent, 'promise_to_pay'); ok(/Dhanyawad/.test(x.mine[0].text) && /\d/.test(x.mine[0].text)); eq(x.owner.length, 0, 'no alert for a plain promise');
+  x = await run('maine already paid kar diya'); ok(/confirm karte hain/.test(x.mine[0].text)); eq(x.owner.length, 1, 'owner told about a payment claim');
+  x = await run('bill galat hai'); ok(/check karke/.test(x.mine[0].text)); eq(x.owner.length, 1);
+  x = await run('ok thanks'); dbg('thanks', x); eq(x.mine.length, 0); eq(x.owner.length, 0);
+  x = await run('Orders bhej do'); ok(/kya chahiye/.test(x.mine[0].text)); eq(x.owner.length, 1);
+  x = await run('hello kaise ho'); eq(x.owner.length, 1, 'unknown text goes to the owner'); ok(/check karke/.test(x.mine[0].text), 'fixed polite line only');
+  const b = await inboundSetup(null); b.agent.applySettings({ rules: [{ id: 'c', name: 'Holiday', enabled: true, action: 'reply', notify: false, keywords: ['diwali', 'chutti'], reply: 'Hi {name}, {balance} baaki hai. Diwali ki shubhkamnayein 🙏' }] });
+  await b.agent.handleInbound({ phone: '919811111111', text: 'Diwali ki chutti hai' }); ok(/Hi Alpha Traders, ₹12,000 baaki hai/.test(b.transport.sent.at(-1).text), b.transport.sent.at(-1).text);
+});
+await t('saved settings change the limits at once and survive a restart; promise rule with no date goes to the owner', async () => {
+  const b = await build(); b.agent.applySettings({ limits: { maxNewPerDay: 2, rampStart: 2, hoursStart: 9, hoursEnd: 17 } });
+  eq(b.cfg.maxNewPerDay, 2); eq(b.cfg.hoursStart, 9);
+  const b2 = await inboundSetup(null); b2.agent.applySettings({ rules: [{ id: 'p', name: 'Pay soon', enabled: true, action: 'promise', notify: false, keywords: ['jaldi'], reply: '' }] });
+  const r = await b2.agent.handleInbound({ phone: '919811111111', text: 'jaldi dunga' }); eq(r.escalated, true);
+  const dir = tmp(); const s1 = openState(dir); const cfg2 = cfgBase({ mode: 'shadow' });
+  createAgent({ cfg: cfg2, loadRows: async () => rows(), loadErp, transport: null, brain: createBrain({ cfg: cfg2, erp: await loadErp(rows()) }), store: s1, now: () => TUE_11 }).applySettings({ limits: { maxNewPerDay: 7 } });
+  const cfg3 = cfgBase({ mode: 'shadow' }); createAgent({ cfg: cfg3, loadRows: async () => rows(), loadErp, transport: null, brain: createBrain({ cfg: cfg3, erp: await loadErp(rows()) }), store: openState(dir), now: () => TUE_11 });
+  eq(cfg3.maxNewPerDay, 7, 'applied again after restart');
+});
+await t('cloud: reads settings only when present', async () => {
+  const db = fakeDb(); const orig = db.fetch; let row = [{ settings: null, settings_at: null }];
+  const cloud = createCloud({ url: 'https://x.supabase.co', serviceKey: 'k', userId: 'u1', outboxFile: '/x', fetchImpl: async (u, o) => new URL(u).pathname.endsWith('/agent_control') && o.method === 'GET' && /settings/.test(u) ? { ok: true, status: 200, text: async () => JSON.stringify(row) } : orig(u, o) });
+  eq(await cloud.readSettings(), null); row = [{ settings: { limits: { maxNewPerDay: 5 } }, settings_at: '2026-12-04T05:00:00Z' }]; eq((await cloud.readSettings()).settings.limits.maxNewPerDay, 5);
+});
+// ── app screen support ──
 await t('uploads outbox lines to the cloud once, in order, and notes promises', async () => {
   const dir = tmp(), file = path.join(dir, 'outbox.jsonl'); const db = fakeDb();
   const mk = o => JSON.stringify({ at: '2026-12-08T05:30:00.000Z', ...o });

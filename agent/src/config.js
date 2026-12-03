@@ -23,6 +23,7 @@ export function loadConfig(env = process.env) {
     supabaseUrl: env.SUPABASE_URL || '', serviceKey: env.SUPABASE_SERVICE_ROLE_KEY || '', ownerUserId: env.OWNER_USER_ID || '',
     exportFile: env.ERP_EXPORT_FILE || '',                      // for testing: read a downloaded backup instead of the cloud
     refreshMinutes: n(env.REFRESH_MINUTES, 120),
+    instructionsFile: env.INSTRUCTIONS_FILE || new URL('../instructions.md', import.meta.url).pathname,   // your own notes for the AI, plain text
     stateDir: env.STATE_DIR || new URL('../state/', import.meta.url).pathname,
   };
 }

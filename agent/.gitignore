@@ -4,3 +4,5 @@ state/
 auth/
 .env
 *.log
+
+instructions.md

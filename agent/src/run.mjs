@@ -39,10 +39,13 @@ setInterval(loop, 30000);
 // Keep the app's "Agent" screen up to date: upload new activity, send a heartbeat, and obey pause/resume from the app.
 if (!cfg.exportFile && cfg.supabaseUrl && cfg.serviceKey) {
   const cloud = createCloud({ url: cfg.supabaseUrl, serviceKey: cfg.serviceKey, userId: cfg.ownerUserId, outboxFile: cfg.stateDir + 'outbox.jsonl', log });
-  let lastCloudErr = '';
+  let lastCloudErr = '', lastSettingsAt = '', settingsErrLogged = false;
   const sync = async () => {
     try {
       const cmd = await cloud.takeCommand(); if (cmd) { agent.applyCommand(cmd); log(`command from the app: ${cmd}`); }
+      let cs = null;
+      try { cs = await cloud.readSettings(); } catch (e) { if (!settingsErrLogged) { log('could not read settings from the app (the rest keeps working):', String(e.message || e).slice(0, 120)); settingsErrLogged = true; } }
+      if (cs && cs.settings_at !== lastSettingsAt) { settingsErrLogged = false; if (lastSettingsAt || JSON.stringify(cs.settings) !== JSON.stringify(store.st.settings || null)) { agent.applySettings(cs.settings); log('settings updated from the app'); } lastSettingsAt = cs.settings_at; }
       const next = await cloud.flush(store.st.cloudCursor || 0);
       if (next !== store.st.cloudCursor) { store.st.cloudCursor = next; store.save(); }
       await cloud.heartbeat(agent.snapshot());

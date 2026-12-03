@@ -3,6 +3,7 @@ import { buildCandidates, pickNext, inr } from './plan.js';
 import { canSendOutreach, canReply, nextGapMs, checkDraft, dailyLimit } from './policy.js';
 import { pushConvo } from './agentState.js';
 import { normPhone } from './phone.js';
+import { sanitizeSettings } from '../../src/agentRules.mjs';
 import { ist } from './time.js';
 
 export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, now = () => Date.now(), rnd = Math.random, log = () => {} }) {
@@ -14,6 +15,14 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
   // switching shadow → live must not inherit "contacted 2 days ago" from pretend sends
   if (st.modeSeen && st.modeSeen !== cfg.mode) { st.lastOut = {}; st.unanswered = {}; st.firstOutreachYmd = null; event({ ts: now(), type: 'mode-change', from: st.modeSeen, to: cfg.mode }); }
   st.modeSeen = cfg.mode;
+
+  // Limits / rules / instructions saved in the app (clamped to hard ceilings) override the .env defaults.
+  function applySettings(raw, announce = true) {
+    const s = sanitizeSettings(raw);
+    Object.assign(cfg, s.limits); brain.setRules?.(s.rules); brain.setInstructions?.(s.instructions);
+    st.settings = raw; if (announce) { event({ ts: now(), type: 'settings', note: 'settings updated from the app' }); save(); }
+  }
+  if (st.settings) applySettings(st.settings, false);
 
   async function refresh(force = false) {
     if (!force && erp && now() - refreshedAt < cfg.refreshMinutes * 60000) return;
@@ -96,7 +105,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     const cand = [...cands.payment, ...cands.sales].find(c => c.partyId === party.id) ||
       { kind: 'payment', partyId: party.id, name: party.name, phone, balance: Math.max(0, erp.getCustomerBal(party.id)), overdueAmount: 0, bills: [] };
     const d = await brain.decideReply({ cand, history: st.convos[phone] || [], inbound: text, now: now() });
-    event({ ts: now(), type: 'decision', name: party.name, intent: d.intent, promiseDate: d.promiseDate, escalate: d.escalate, note: d.note });
+    event({ ts: now(), type: 'decision', name: party.name, intent: d.intent, rule: d.rule, promiseDate: d.promiseDate, escalate: d.escalate, note: d.note });
     if (d.optout && !st.optouts.includes(phone)) st.optouts.push(phone);
     if (d.promiseDate) {
       st.promises[party.id] = d.promiseDate; st.notes.push({ ts, partyId: party.id, name: party.name, type: 'payment', response: text, followUpDate: d.promiseDate, status: 'open' });
@@ -144,5 +153,5 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     event({ ts: now(), type: 'control', note: `${cmd} from the app` }); save();
   }
 
-  return { refresh, tick, handleInbound, statusText, snapshot, applyCommand, get cands() { return cands; }, st };
+  return { refresh, tick, handleInbound, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
 }
