@@ -1,9 +1,9 @@
 // The agent's day-to-day loop, written so it can be tested without WhatsApp, the AI or the cloud.
 import { buildCandidates, pickNext, inr } from './plan.js';
-import { canSendOutreach, canReply, nextGapMs, checkDraft, dailyLimit } from './policy.js';
+import { canSendOutreach, canReply, nextGapMs, checkDraft, dailyLimit, canPostStatus } from './policy.js';
 import { pushConvo } from './agentState.js';
-import { normPhone } from './phone.js';
-import { sanitizeSettings } from '../../src/agentRules.mjs';
+import { normPhone, jidOf } from './phone.js';
+import { sanitizeSettings, audienceParties, DEFAULT_AUDIENCE } from '../../src/agentRules.mjs';
 import { ist } from './time.js';
 
 export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, now = () => Date.now(), rnd = Math.random, log = () => {} }) {
@@ -134,6 +134,43 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     await notifyOwner(`📋 Agent summary — ${t.ymd}\nPayment reminders: ${mine.filter(e => e.kind === 'payment' && e.dir === 'out').length}\nSales follow-ups: ${mine.filter(e => e.kind === 'sales' && e.dir === 'out').length}\nCustomer replies: ${mine.filter(e => e.dir === 'in').length}\nPromises noted: ${st.notes.filter(n => ist(n.ts).ymd === t.ymd).length}\nNeed you: ${waiting.length}${waiting.slice(-5).map(w => `\n• ${w.name}: ${w.note || w.text}`).join('')}`);
   }
 
+  // Status posts (photo + caption) that you approved in the app. One at a time, within hours, daily cap and gap.
+  async function tickStatus(cloud, fetchImpl = fetch) {
+    if (cfg.mode === 'off') return { action: 'off' };
+    await refresh();
+    const g = canPostStatus({ now: now(), cfg, st });
+    if (!g.ok) return { action: 'idle', reason: g.reason };
+    const post = ((await cloud.duePosts()) || [])[0];
+    if (!post) return { action: 'none' };
+    if (!(await cloud.claimPost(post.id))) return { action: 'claimed-elsewhere' };
+    const iso = () => new Date(now()).toISOString();
+    const fail = async error => { await cloud.finishPost(post.id, { status: 'failed', error }); event({ ts: now(), type: 'status', status: 'failed', text: post.caption, note: error, postId: post.id }); return { action: 'failed', error }; };
+    const caption = String(post.caption || '').trim();
+    if (!post.image_url || !/^https:\/\//.test(post.image_url)) return fail('This post has no photo');
+    if (caption.length > 1000) return fail('The caption is too long');
+    const audience = post.audience || DEFAULT_AUDIENCE;
+    let phones = audienceParties(erp.state.parties, audience, st.optouts).map(p => p.phone);
+    if (audience.mode === 'all' && cfg.mode === 'live' && transport && transport.knownContacts) phones = [...new Set([...phones, ...transport.knownContacts().filter(x => !st.optouts.includes(x))])];
+    if (!phones.length) return fail('Nobody in the chosen audience has a usable WhatsApp number');
+    st.statusLog ||= [];
+    if (cfg.mode !== 'live') {                                  // shadow: show what would have been posted, touch nothing
+      await cloud.finishPost(post.id, { status: 'would-post', viewers: phones.length, posted_at: iso() });
+      st.statusLog.push({ ts: now(), mode: cfg.mode }); event({ ts: now(), type: 'status', status: 'would-post', text: caption, postId: post.id, viewers: phones.length, mode: cfg.mode }); save();
+      return { action: 'would-post', viewers: phones.length };
+    }
+    let buf;
+    try {
+      const res = await fetchImpl(post.image_url); if (!res.ok) throw new Error('HTTP ' + res.status);
+      const type = (res.headers && res.headers.get && res.headers.get('content-type')) || ''; if (type && !/^image\//.test(type)) throw new Error('that link is not an image');
+      buf = Buffer.from(await res.arrayBuffer()); if (buf.length > 8000000) throw new Error('the image is over 8 MB');
+    } catch (e) { return fail('Could not download the photo: ' + (e.message || e)); }
+    try { await transport.sendStatus({ image: buf, caption, jids: phones.map(jidOf) }); }
+    catch (e) { return fail('WhatsApp did not accept the post: ' + (e.message || e)); }
+    await cloud.finishPost(post.id, { status: 'posted', viewers: phones.length, posted_at: iso() });
+    st.statusLog.push({ ts: now(), mode: cfg.mode }); event({ ts: now(), type: 'status', status: 'posted', text: caption, postId: post.id, viewers: phones.length, mode: cfg.mode }); save();
+    return { action: 'posted', viewers: phones.length };
+  }
+
   // what the app's Agent screen shows at the top
   function snapshot() {
     const today = ist(now()).ymd, mine = st.log.filter(e => e.mode === cfg.mode && ist(e.ts).ymd === today && e.status !== 'failed');
@@ -143,6 +180,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
       candidates: { payment: cands.payment.filter(c => c.phone).length, sales: cands.sales.filter(c => c.phone).length },
       today: { payment: mine.filter(e => e.dir === 'out' && e.kind === 'payment').length, sales: mine.filter(e => e.dir === 'out' && e.kind === 'sales').length,
         replies: mine.filter(e => e.dir === 'out' && e.kind === 'reply').length, inbound: mine.filter(e => e.dir === 'in').length },
+      postsToday: (st.statusLog || []).filter(e => e.mode === cfg.mode && ist(e.ts).ymd === today).length, postLimit: cfg.maxPostsPerDay,
       limitToday: dailyLimit(cfg, st, now()), waitingForYou: st.escalations.filter(e => !e.done).length,
     };
   }
@@ -153,5 +191,5 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     event({ ts: now(), type: 'control', note: `${cmd} from the app` }); save();
   }
 
-  return { refresh, tick, handleInbound, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
+  return { refresh, tick, tickStatus, handleInbound, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
 }

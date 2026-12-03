@@ -39,7 +39,8 @@ setInterval(loop, 30000);
 // Keep the app's "Agent" screen up to date: upload new activity, send a heartbeat, and obey pause/resume from the app.
 if (!cfg.exportFile && cfg.supabaseUrl && cfg.serviceKey) {
   const cloud = createCloud({ url: cfg.supabaseUrl, serviceKey: cfg.serviceKey, userId: cfg.ownerUserId, outboxFile: cfg.stateDir + 'outbox.jsonl', log });
-  let lastCloudErr = '', lastSettingsAt = '', settingsErrLogged = false;
+  let lastCloudErr = '', lastSettingsAt = '', settingsErrLogged = false, statusErrLogged = false;
+  cloud.resetStuckPosts().catch(() => {});
   const sync = async () => {
     try {
       const cmd = await cloud.takeCommand(); if (cmd) { agent.applyCommand(cmd); log(`command from the app: ${cmd}`); }
@@ -49,6 +50,8 @@ if (!cfg.exportFile && cfg.supabaseUrl && cfg.serviceKey) {
       const next = await cloud.flush(store.st.cloudCursor || 0);
       if (next !== store.st.cloudCursor) { store.st.cloudCursor = next; store.save(); }
       await cloud.heartbeat(agent.snapshot());
+      try { const r = await agent.tickStatus(cloud); if (['posted', 'would-post', 'failed'].includes(r.action)) log(`status post: ${r.action}${r.viewers ? ' (' + r.viewers + ' people)' : ''}${r.error ? ' — ' + r.error : ''}`); }
+      catch (e) { const m = String(e.message || e); if (!/agent_posts/.test(m) || !statusErrLogged) { log('status check problem (the rest keeps working):', m.slice(0, 140)); statusErrLogged = true; } }
       lastCloudErr = '';
     } catch (e) {
       const m = String(e.message || e);

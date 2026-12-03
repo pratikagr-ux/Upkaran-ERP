@@ -60,3 +60,26 @@ grant usage, select on all sequences in schema public to authenticated, service_
 -- Settings edited on the app's Agent screen (limits, hours, keyword reply rules, instructions). Safe to run again.
 alter table public.agent_control add column if not exists settings    jsonb;
 alter table public.agent_control add column if not exists settings_at timestamptz;
+
+-- Status posts (product photo + caption) that you write and approve in the app; the agent posts them from WhatsApp.
+create table if not exists public.agent_posts (
+  id          bigint generated always as identity primary key,
+  user_id     uuid        not null references auth.users (id) on delete cascade,
+  created_at  timestamptz not null default now(),
+  caption     text        not null default '',
+  image_url   text,
+  item_id     text,
+  audience    jsonb       not null default '{"mode":"erp","roles":["customer","both"]}',   -- mode: erp | all ; roles: customer | both | supplier | transporter
+  schedule_at timestamptz,                                                                  -- null = as soon as the agent is allowed
+  status      text        not null default 'draft',                                         -- draft | approved | posting | posted | would-post | failed | cancelled
+  viewers     int,
+  posted_at   timestamptz,
+  error       text
+);
+create index if not exists agent_posts_user_status on public.agent_posts (user_id, status, created_at desc);
+alter table public.agent_posts enable row level security;
+drop policy if exists "own agent posts" on public.agent_posts;
+create policy "own agent posts" on public.agent_posts for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+grant select, insert, update, delete on public.agent_posts to authenticated;
+grant all on public.agent_posts to service_role;
+grant usage, select on all sequences in schema public to authenticated, service_role;

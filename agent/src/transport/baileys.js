@@ -13,6 +13,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 export function createBaileysTransport({ authDir = path.join(here, '../../auth'), onStatus = () => {}, log = console.log } = {}) {
   let sock = null, onInbound = null, stopped = false, ready = false;
+  const contacts = new Set();                       // numbers WhatsApp has told us about (for the experimental "everyone" audience)
   const logger = pino({ level: 'silent' });
 
   async function connect() {
@@ -23,6 +24,9 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
     const { version } = await baileys.fetchLatestBaileysVersion();
     sock = makeWASocket({ version, auth: state, logger, markOnlineOnConnect: false, syncFullHistory: false });
     sock.ev.on('creds.update', saveCreds);
+    const learn = list => { for (const c of list || []) { const j = String(c.id || ''); if (j.endsWith('@s.whatsapp.net')) contacts.add(phoneOfJid(j)); } };
+    sock.ev.on('contacts.upsert', learn); sock.ev.on('contacts.update', learn);
+    sock.ev.on('messaging-history.set', ({ contacts: cs }) => learn(cs));
     sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
       if (qr) { log('Scan this QR code with WhatsApp → Linked devices → Link a device:'); qrcode.generate(qr, { small: true }); }
       if (connection === 'open') { ready = true; onStatus('open'); log('WhatsApp connected'); }
@@ -56,6 +60,15 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
       await sock.sendMessage(jid, { text });
       await sock.sendPresenceUpdate('paused', jid);
     },
+    // Post a Status (photo + caption) visible only to `jids` (plus yourself). Unofficial feature of the linked-device connection.
+    async sendStatus({ image, caption, jids }) {
+      if (!sock || !ready) throw new Error('WhatsApp is not connected');
+      const baileys = await import('@whiskeysockets/baileys');
+      const own = sock.user && sock.user.id ? baileys.jidNormalizedUser(sock.user.id) : null;
+      const list = [...new Set([...jids, own].filter(Boolean))];
+      await sock.sendMessage('status@broadcast', { image, caption }, { statusJidList: list });
+    },
+    knownContacts: () => [...contacts],
     async stop() { stopped = true; try { sock?.end?.(); } catch {} },
   };
 }

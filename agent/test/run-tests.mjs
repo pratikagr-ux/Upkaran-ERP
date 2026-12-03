@@ -5,12 +5,12 @@ import { openState } from '../src/agentState.js';
 import { createAgent } from '../src/agent.js';
 import { createBrain } from '../src/brain.js';
 import { createFakeTransport } from '../src/transport/fake.js';
-import { dailyLimit, canSendOutreach, canReply, checkDraft, isStopRequest, needsOwner, withinOutreachHours, amountsIn } from '../src/policy.js';
+import { canPostStatus, dailyLimit, canSendOutreach, canReply, checkDraft, isStopRequest, needsOwner, withinOutreachHours, amountsIn } from '../src/policy.js';
 import { buildCandidates } from '../src/plan.js';
 import { normPhone } from '../src/phone.js';
 import { parsePromise } from '../src/promise.js';
 import { createCloud } from '../src/cloud.js';
-import { STARTER_RULES, matchRule, keywordMatches, normText, fillTemplate, sanitizeSettings } from '../../src/agentRules.mjs';
+import { STARTER_RULES, matchRule, keywordMatches, normText, fillTemplate, sanitizeSettings, audienceParties, normPhone as sharedNormPhone, DEFAULT_AUDIENCE } from '../../src/agentRules.mjs';
 
 let pass = 0, fail = 0;
 const t = async (name, fn) => { try { await fn(); pass++; } catch (e) { fail++; console.log('FAIL', name, '\n   ', e.message); } };
@@ -332,6 +332,77 @@ await t('cloud: reads settings only when present', async () => {
   const cloud = createCloud({ url: 'https://x.supabase.co', serviceKey: 'k', userId: 'u1', outboxFile: '/x', fetchImpl: async (u, o) => new URL(u).pathname.endsWith('/agent_control') && o.method === 'GET' && /settings/.test(u) ? { ok: true, status: 200, text: async () => JSON.stringify(row) } : orig(u, o) });
   eq(await cloud.readSettings(), null); row = [{ settings: { limits: { maxNewPerDay: 5 } }, settings_at: '2026-12-04T05:00:00Z' }]; eq((await cloud.readSettings()).settings.limits.maxNewPerDay, 5);
 });
+// ── status posts (product photo + caption) ──
+await t('audience: only the chosen roles, valid numbers, no opt-outs, no duplicates', () => {
+  const parties = [{ id: 1, name: 'A', type: 'customer', phone: '98111 11111' }, { id: 2, name: 'B', type: 'both', phone: '+91 9822222222' }, { id: 3, name: 'S', type: 'supplier', phone: '9833333333' },
+    { id: 4, name: 'T', type: 'transporter', phone: '9844444444' }, { id: 5, name: 'N', type: 'customer', phone: '12345' }, { id: 6, name: 'D', type: 'customer', phone: '9811111111' }, { id: 7, name: 'O', type: 'customer', phone: '9855555555' }];
+  eq(audienceParties(parties, DEFAULT_AUDIENCE, ['919855555555']).map(p => p.name), ['A', 'B'], 'customers + both; invalid, duplicate and opted-out dropped');
+  eq(audienceParties(parties, { mode: 'erp', roles: ['supplier', 'transporter'] }).map(p => p.name), ['S', 'T']); eq(audienceParties(parties, { mode: 'erp', roles: [] }).length, 3, 'no roles chosen falls back to the default');
+  eq(sharedNormPhone('98111 11111'), '919811111111'); eq(audienceParties(parties, DEFAULT_AUDIENCE)[0].phone, '919811111111');
+});
+await t('status policy: hours, daily cap, gap, pause, off, and 0 turns posts off', () => {
+  const c = cfgBase({ maxPostsPerDay: 2, statusGapMinutes: 30 }), st = { paused: false, appPaused: false, statusLog: [] };
+  ok(canPostStatus({ now: TUE_11, cfg: c, st }).ok);
+  eq(canPostStatus({ now: Date.parse('2026-12-08T17:30:00Z'), cfg: c, st }).reason, 'outside business hours');
+  eq(canPostStatus({ now: TUE_11, cfg: c, st: { ...st, paused: true } }).reason, 'paused by owner'); eq(canPostStatus({ now: TUE_11, cfg: c, st: { ...st, appPaused: true } }).reason, 'paused from the app');
+  eq(canPostStatus({ now: TUE_11, cfg: { ...c, mode: 'off' }, st }).reason, 'agent is off'); eq(canPostStatus({ now: TUE_11, cfg: { ...c, maxPostsPerDay: 0 }, st }).reason, 'status posts are turned off');
+  eq(canPostStatus({ now: TUE_11, cfg: c, st: { ...st, statusLog: [{ ts: TUE_11 - 10 * 60000, mode: 'live' }] } }).reason, 'too soon after the last post');
+  ok(canPostStatus({ now: TUE_11, cfg: c, st: { ...st, statusLog: [{ ts: TUE_11 - 40 * 60000, mode: 'live' }] } }).ok);
+  eq(canPostStatus({ now: TUE_11, cfg: c, st: { ...st, statusLog: [{ ts: TUE_11 - 90 * 60000, mode: 'live' }, { ts: TUE_11 - 40 * 60000, mode: 'live' }] } }).reason, 'daily post limit reached');
+  ok(canPostStatus({ now: TUE_11, cfg: c, st: { ...st, statusLog: [{ ts: TUE_11 - 10 * 60000, mode: 'shadow' }] } }).ok, 'shadow posts do not count against live');
+});
+const fakePosts = (list = []) => { const db = { posts: list.map((p, i) => ({ id: i + 1, status: 'approved', caption: 'Naya stock aaya', image_url: 'https://img.example/p.jpg', audience: DEFAULT_AUDIENCE, ...p })), claimed: new Set(), finished: [] };
+  const cloud = { duePosts: async () => db.posts.filter(p => p.status === 'approved').slice(0, 1), claimPost: async id => { const p = db.posts.find(x => x.id === id); if (!p || p.status !== 'approved' || db.claimed.has(id)) return false; p.status = 'posting'; db.claimed.add(id); return true; },
+    finishPost: async (id, patch) => { Object.assign(db.posts.find(x => x.id === id), patch); db.finished.push({ id, ...patch }); } };
+  return { db, cloud }; };
+const okImg = () => ({ ok: true, status: 200, headers: { get: () => 'image/jpeg' }, arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer });
+await t('status shadow mode: marks "would post", counts the audience, touches nothing', async () => {
+  const { agent, transport } = await build({ cfg: cfgBase({ mode: 'shadow', maxPostsPerDay: 2 }) }); const { db, cloud } = fakePosts([{}]);
+  const r = await agent.tickStatus(cloud, async () => { throw new Error('must not download in shadow'); });
+  eq(r.action, 'would-post'); eq(r.viewers, 5); eq(db.posts[0].status, 'would-post'); eq(db.posts[0].viewers, 5); ok(db.posts[0].posted_at); eq(transport.statuses.length, 0);
+});
+await t('status live: downloads the photo, posts to exactly the audience, records it, respects the gap', async () => {
+  const { agent, transport, clock, store } = await build({ cfg: cfgBase({ mode: 'live', maxPostsPerDay: 3, statusGapMinutes: 30 }) }); const { db, cloud } = fakePosts([{}, { caption: 'second' }]);
+  const r = await agent.tickStatus(cloud, async u => { eq(u, 'https://img.example/p.jpg'); return okImg(); });
+  eq(r.action, 'posted'); eq(transport.statuses.length, 1); eq(transport.statuses[0].caption, 'Naya stock aaya'); eq(transport.statuses[0].image.length, 4);
+  eq(transport.statuses[0].jids.sort(), ['919811111111@s.whatsapp.net', '919822222222@s.whatsapp.net', '919844444444@s.whatsapp.net', '919855555555@s.whatsapp.net', '919866666666@s.whatsapp.net'], 'customers + both with numbers; supplier and no-phone excluded');
+  eq(db.posts[0].status, 'posted'); eq(db.posts[0].viewers, 5); eq(store.st.statusLog.length, 1);
+  eq((await agent.tickStatus(cloud, async () => okImg())).reason, 'too soon after the last post'); eq(db.posts[1].status, 'approved', 'second waits');
+  clock.t += 31 * 60000; eq((await agent.tickStatus(cloud, async () => okImg())).action, 'posted'); eq(db.posts[1].caption, 'second');
+});
+await t('status: opted-out customers are left out; a different audience is respected', async () => {
+  const { agent, transport, store } = await build({ cfg: cfgBase({ mode: 'live' }) }); store.st.optouts.push('919822222222'); const { cloud } = fakePosts([{ audience: { mode: 'erp', roles: ['customer'] } }]);
+  await agent.tickStatus(cloud, async () => okImg()); ok(!transport.statuses[0].jids.includes('919822222222@s.whatsapp.net') && !transport.statuses[0].jids.includes('919866666666@s.whatsapp.net'), 'optout and both-role excluded');
+});
+await t('status failures are recorded, never retried silently: no photo, bad link, download error, WhatsApp error, empty audience, long caption', async () => {
+  const run = async (post, fetchImpl, mut) => { const b = await build({ cfg: cfgBase({ mode: 'live' }) }); if (mut) mut(b); const f = fakePosts([post]); const r = await b.agent.tickStatus(f.cloud, fetchImpl || (async () => okImg())); return { r, p: f.db.posts[0], b }; };
+  let x = await run({ image_url: null }); eq(x.r.action, 'failed'); eq(x.p.status, 'failed'); ok(/no photo/.test(x.p.error));
+  x = await run({ image_url: 'http://insecure/x.jpg' }); eq(x.p.status, 'failed');
+  x = await run({}, async () => ({ ok: false, status: 404, headers: { get: () => '' }, arrayBuffer: async () => new ArrayBuffer(0) })); ok(/Could not download/.test(x.p.error) && /404/.test(x.p.error));
+  x = await run({}, async () => ({ ok: true, status: 200, headers: { get: () => 'text/html' }, arrayBuffer: async () => new ArrayBuffer(3) })); ok(/not an image/.test(x.p.error));
+  x = await run({}, null, b => { b.transport.sendStatus = async () => { throw new Error('rate-overlimit'); }; }); ok(/did not accept/.test(x.p.error) && /rate-overlimit/.test(x.p.error)); eq(x.b.store.st.statusLog.length, 0, 'a failed post does not use up the daily limit');
+  x = await run({ audience: { mode: 'erp', roles: ['transporter'] } }); ok(/Nobody in the chosen audience/.test(x.p.error));
+  x = await run({ caption: 'x'.repeat(1001) }); ok(/too long/.test(x.p.error));
+});
+await t('status: the same post cannot be claimed twice (two agents, or a restart)', async () => {
+  const { agent, transport } = await build({ cfg: cfgBase({ mode: 'live' }) }); const { db, cloud } = fakePosts([{}]); db.claimed.add(1);
+  eq((await agent.tickStatus(cloud, async () => okImg())).action, 'claimed-elsewhere'); eq(transport.statuses.length, 0);
+});
+await t('status: nothing is posted while paused, outside hours, or with posts turned off', async () => {
+  for (const [cfg, mut] of [[{}, b => b.agent.applyCommand('pause')], [{ maxPostsPerDay: 0 }, null], [{}, b => { b.clock.t = Date.parse('2026-12-08T17:30:00Z'); }]]) {
+    const b = await build({ cfg: cfgBase({ mode: 'live', ...cfg }) }); if (mut) mut(b); const f = fakePosts([{}]); const r = await b.agent.tickStatus(f.cloud, async () => okImg()); eq(r.action, 'idle'); eq(b.transport.statuses.length, 0); eq(f.db.posts[0].status, 'approved');
+  }
+});
+await t('status: "everyone" adds the contacts WhatsApp has told the agent about (live only)', async () => {
+  const b = await build({ cfg: cfgBase({ mode: 'live' }) }); b.transport.knownContacts = () => ['919700000001', '919822222222']; const f = fakePosts([{ audience: { mode: 'all', roles: ['customer', 'both'] } }]);
+  const r = await b.agent.tickStatus(f.cloud, async () => okImg()); eq(r.viewers, 6, '5 ERP people + 1 extra contact (one overlap)'); ok(b.transport.statuses[0].jids.includes('919700000001@s.whatsapp.net'));
+});
+await t('status: cloud helpers claim atomically and fetch due posts', async () => {
+  const calls = []; const cloud = createCloud({ url: 'https://x.supabase.co', serviceKey: 'k', userId: 'u1', outboxFile: '/x', fetchImpl: async (u, o) => { calls.push(o.method + ' ' + decodeURIComponent(u.replace('https://x.supabase.co/rest/v1', ''))); const txt = o.method === 'PATCH' && /status=eq.approved/.test(u) ? '[{"id":7}]' : '[]'; return { ok: true, status: 200, text: async () => txt }; } });
+  eq(await cloud.claimPost(7), true); await cloud.duePosts(); await cloud.finishPost(7, { status: 'posted' }); await cloud.resetStuckPosts();
+  ok(calls[0] === 'PATCH /agent_posts?id=eq.7&status=eq.approved', calls[0]); ok(/status=eq.approved&or=\(schedule_at.is.null,schedule_at.lte.\d{4}-/.test(calls[1]) && /limit=1/.test(calls[1]), calls[1]); ok(/status=eq.posting/.test(calls[3]));
+});
+
 // ── app screen support ──
 await t('uploads outbox lines to the cloud once, in order, and notes promises', async () => {
   const dir = tmp(), file = path.join(dir, 'outbox.jsonl'); const db = fakeDb();

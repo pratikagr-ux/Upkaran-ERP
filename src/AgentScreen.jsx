@@ -19,6 +19,7 @@ import { DB } from './db.js';
 import { supabase } from './supabaseClient.js';
 import { state, save } from './store.js';
 import { Btn, Badge, StatCard, Chip, SectionHead, useToast, useIsMobile } from './App.jsx';
+import AgentPosts from './AgentPosts.jsx';
 import { ACTIONS, STARTER_RULES, DEFAULT_LIMITS, LIMIT_RANGES, sanitizeSettings, matchRule, fillTemplate } from './agentRules.mjs';
 
 const pad = n => String(n).padStart(2, '0');
@@ -49,6 +50,7 @@ const LIMIT_FIELDS = [
   ['paymentGapDays', 'Payment reminder to the same customer every (days)', ''], ['salesGapDays', 'Sales check-in to the same customer every (days)', ''],
   ['salesEvery', 'Every Nth new conversation is a sales check-in', '0 = payment first, sales last'], ['minBalance', 'Skip balances below (₹)', ''],
   ['maxUnansweredPayment', 'Stop after this many unanswered reminders', 'then it asks you to call'],
+  ['maxPostsPerDay', 'Most Status posts a day', '0 turns Status posts off'], ['statusGapMinutes', 'Minutes between Status posts', ''],
 ];
 const newRule = () => ({ id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: 'New rule', enabled: true, action: 'reply', notify: false, keywords: [], reply: '' });
 
@@ -255,7 +257,7 @@ export default function AgentModule() {
     if (filter === 'out') return e.type === 'message' && e.dir === 'out' && e.kind !== 'owner';
     if (filter === 'in') return e.type === 'message' && e.dir === 'in';
     if (filter === 'problems') return problems.includes(e);
-    return ['message', 'send-failed', 'draft-rejected', 'auto-paused', 'mode-change', 'control'].includes(e.type);
+    return ['message', 'status', 'send-failed', 'draft-rejected', 'auto-paused', 'mode-change', 'control'].includes(e.type);
   });
 
   return <div>
@@ -281,7 +283,7 @@ export default function AgentModule() {
           color={!control?.heartbeat_at ? C.sub : !running ? C.red : hb?.paused ? C.amber : C.green}
           sub={control?.heartbeat_at ? `${hb?.mode ? hb.mode.toUpperCase() + ' · ' : ''}seen ${ago(control.heartbeat_at)}` : 'start it on the Mac'} />
         <StatCard label="Today" value={hb ? `${hb.today.payment + hb.today.sales} / ${hb.limitToday}` : '—'} color={C.blue}
-          sub={hb ? `${hb.today.payment} payment · ${hb.today.sales} sales · ${hb.today.replies} replies` : 'new conversations / daily limit'} />
+          sub={hb ? `${hb.today.payment} payment · ${hb.today.sales} sales · ${hb.today.replies} replies${hb.postLimit ? ` · ${hb.postsToday || 0}/${hb.postLimit} posts` : ''}` : 'new conversations / daily limit'} />
         <StatCard label="Needs you" value={esc.length} color={esc.length ? C.red : C.green} sub={esc.length ? 'customer replies to handle' : 'nothing waiting'} />
         <StatCard label="Lined up" value={hb ? hb.candidates.payment + hb.candidates.sales : '—'} color={C.purple}
           sub={hb ? `${hb.candidates.payment} overdue · ${hb.candidates.sales} sales check-ins` : ''} />
@@ -352,10 +354,12 @@ export default function AgentModule() {
               <div onClick={() => setOpen(o => ({ ...o, [e.id]: !o[e.id] }))} style={{ marginTop: 6, marginLeft: mobile ? 0 : 52, fontSize: 13, whiteSpace: 'pre-wrap', color: C.txt, cursor: 'pointer',
                   ...(open[e.id] ? {} : { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }) }}>{e.text}</div>
             </div>
-          : <div key={e.id} style={{ padding: '7px 0', borderTop: `1px solid ${C.bdr}`, fontSize: 12, color: e.type === 'auto-paused' || e.type === 'send-failed' ? C.red : C.sub }}>
-              {timeOf(e.at)} · {e.type === 'send-failed' ? 'A message failed to send' : e.type === 'draft-rejected' ? `A draft for ${e.name || 'a customer'} was blocked by a safety rule` : e.type === 'auto-paused' ? 'Agent paused itself after repeated failures' : e.type === 'mode-change' ? 'Mode changed' : 'Control'}{e.note ? ` — ${e.note}` : ''}
+          : <div key={e.id} style={{ padding: '7px 0', borderTop: `1px solid ${C.bdr}`, fontSize: 12, color: e.type === 'auto-paused' || e.type === 'send-failed' || (e.type === 'status' && e.status === 'failed') ? C.red : C.sub }}>
+              {timeOf(e.at)} · {e.type === 'status' ? `📸 Status post ${e.status === 'posted' ? 'posted' : e.status === 'would-post' ? 'would be posted (shadow mode)' : 'failed'}${e.data && e.data.viewers ? ` to ${e.data.viewers} people` : ''}${e.text ? ': ' + String(e.text).slice(0, 60) : ''}` : e.type === 'send-failed' ? 'A message failed to send' : e.type === 'draft-rejected' ? `A draft for ${e.name || 'a customer'} was blocked by a safety rule` : e.type === 'auto-paused' ? 'Agent paused itself after repeated failures' : e.type === 'mode-change' ? 'Mode changed' : 'Control'}{e.note ? ` — ${e.note}` : ''}
             </div>)}
       </div>
+      <AgentPosts shadow={shadow} />
+
       <div style={card}>
         <button onClick={() => setShowSettings(v => !v)} style={{ all: 'unset', boxSizing: 'border-box', width: '100%', fontWeight: 800, cursor: 'pointer', display: 'flex', justifyContent: 'space-between', fontFamily: 'inherit', fontSize: 14, color: C.txt }}>
           <span>⚙ Settings &amp; reply rules</span><span style={{ color: C.sub }}>{showSettings ? '▲' : '▼'}</span>

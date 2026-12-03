@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const fresh = () => ({ paused: false, appPaused: false, cloudCursor: 0, optouts: [], log: [], lastOut: {}, unanswered: {}, convos: {}, notes: [], escalations: [], lastSummaryYmd: '' });
+const fresh = () => ({ paused: false, appPaused: false, cloudCursor: 0, statusLog: [], optouts: [], log: [], lastOut: {}, unanswered: {}, convos: {}, notes: [], escalations: [], lastSummaryYmd: '' });
 
 export function openState(dir) {
   fs.mkdirSync(dir, { recursive: true });

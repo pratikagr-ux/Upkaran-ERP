@@ -71,5 +71,21 @@ export function createCloud({ url, serviceKey, userId = '', outboxFile, log = ()
     return rows && rows[0] && rows[0].settings ? rows[0] : null;
   }
 
-  return { flush, heartbeat, takeCommand, readSettings, get missingTables() { return missingTables; } };
+  // Status posts you approved in the app and that are due now. Claiming is atomic, so a post is never sent twice.
+  async function duePosts() {
+    const user_id = await userIdOf();
+    const nowIso = encodeURIComponent(new Date().toISOString());
+    return (await api('GET', `/agent_posts?select=*&user_id=eq.${user_id}&status=eq.approved&or=(schedule_at.is.null,schedule_at.lte.${nowIso})&order=created_at.asc&limit=1`)) || [];
+  }
+  async function claimPost(id) {
+    const rows = await api('PATCH', `/agent_posts?id=eq.${id}&status=eq.approved`, { status: 'posting' }, 'return=representation');
+    return !!(rows && rows.length);
+  }
+  const finishPost = (id, patch) => api('PATCH', `/agent_posts?id=eq.${id}`, patch, 'return=minimal');
+  async function resetStuckPosts() {
+    const user_id = await userIdOf();
+    await api('PATCH', `/agent_posts?user_id=eq.${user_id}&status=eq.posting`, { status: 'failed', error: 'The agent restarted while posting — check WhatsApp before posting this again' }, 'return=minimal');
+  }
+
+  return { flush, heartbeat, takeCommand, readSettings, duePosts, claimPost, finishPost, resetStuckPosts, get missingTables() { return missingTables; } };
 }

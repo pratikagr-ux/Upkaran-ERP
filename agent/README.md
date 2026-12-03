@@ -32,3 +32,6 @@ Follows up on **overdue payments** and **quiet customers** over WhatsApp, in Pra
 ## Not built yet
 - Writing the agent's follow-up notes back into the app's Follow-ups screen (they are kept in `state/state.json` and sent to you in the daily summary).
 - Reading images/voice notes/PDFs sent by customers (text only).
+
+## Status posts (product photo + caption)
+In the app: WhatsApp Agent → **📸 Status posts**. Add a photo, write a caption, choose who may see it (only people in your ERP, filtered by role; or "everyone I can reach" — experimental), then **Approve & post**. The agent posts approved items one at a time, in business hours, within the daily cap (default 2) and a gap (default 30 min). In `shadow` mode they are only recorded as "Shadow: would post". Needs the `agent_posts` table (run `supabase/agent_tables.sql` again) and an agent restart. Uses the same unofficial linked-device connection as messaging: WhatsApp may restrict the number.

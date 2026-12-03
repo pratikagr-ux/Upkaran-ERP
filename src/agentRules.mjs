@@ -33,12 +33,13 @@ export const DEFAULT_LIMITS = {
   hoursStart: 10, hoursEnd: 18, daysOn: [1, 2, 3, 4, 5, 6],
   maxNewPerDay: 10, rampStart: 3, rampStep: 1, maxPerHour: 4, gapSecondsMin: 90, gapSecondsMax: 240,
   paymentGapDays: 4, salesGapDays: 21, salesEvery: 4, minBalance: 500, maxUnansweredPayment: 3,
+  maxPostsPerDay: 2, statusGapMinutes: 30,
 };
 // Hard ceilings: whatever is typed in the app, the agent never goes outside these.
 export const LIMIT_RANGES = {
   hoursStart: [8, 20], hoursEnd: [9, 21], maxNewPerDay: [1, 40], rampStart: [1, 40], rampStep: [0, 10], maxPerHour: [1, 12],
   gapSecondsMin: [45, 600], gapSecondsMax: [60, 1200], paymentGapDays: [1, 30], salesGapDays: [3, 90], salesEvery: [0, 20],
-  minBalance: [0, 1000000], maxUnansweredPayment: [1, 10],
+  minBalance: [0, 1000000], maxUnansweredPayment: [1, 10], maxPostsPerDay: [0, 5], statusGapMinutes: [10, 240],
 };
 
 export const normText = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
@@ -82,4 +83,28 @@ export function sanitizeSettings(raw) {
     reply: String(x.reply || '').slice(0, 700),
   }));
   return { limits: out, rules, instructions: String(r.instructions || '').slice(0, 3000) };
+}
+
+// ── Status posts: who can see them ──────────────────────────────────────────────────────────────────────
+// Indian mobile numbers only: returns "91XXXXXXXXXX" or null.
+export function normPhone(raw) {
+  const d = String(raw || '').replace(/\D/g, '');
+  if (d.length === 10 && /^[6-9]/.test(d)) return '91' + d;
+  if (d.length === 12 && d.startsWith('91') && /^[6-9]/.test(d[2])) return d;
+  if (d.length === 11 && d.startsWith('0') && /^[6-9]/.test(d[1])) return '91' + d.slice(1);
+  return null;
+}
+export const ROLE_LABELS = { customer: 'Customers', both: 'Customers who are also suppliers', supplier: 'Suppliers', transporter: 'Transporters' };
+export const DEFAULT_AUDIENCE = { mode: 'erp', roles: ['customer', 'both'] };
+// The people in your Parties list who may see a post: right role, a valid mobile number, not opted out, each number once.
+export function audienceParties(parties, audience, optouts = []) {
+  const roles = audience && Array.isArray(audience.roles) && audience.roles.length ? audience.roles : DEFAULT_AUDIENCE.roles;
+  const seen = new Set(), out = [];
+  for (const p of parties || []) {
+    if (!roles.includes(p.type)) continue;
+    const phone = normPhone(p.phone);
+    if (!phone || seen.has(phone) || optouts.includes(phone)) continue;
+    seen.add(phone); out.push({ id: p.id, name: p.name, phone });
+  }
+  return out;
 }
