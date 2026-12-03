@@ -1,0 +1,7 @@
+// Entry point bundled by scripts/build-core.mjs: the app's own business logic (the same functions the
+// screens use), so the agent quotes exactly the balances and overdue days you see in Upkaran.
+export {
+  state, loadAll, getCustomerBal, getPartyBills, getSalesFollowupCandidates,
+  applyTemplate, DEFAULT_TEMPLATES, parseResponse,
+} from '../../src/store.js';
+export { today } from '../../src/constants.js';

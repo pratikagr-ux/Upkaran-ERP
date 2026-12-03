@@ -1,0 +1,111 @@
+// The AI part: writes the first message in Pratik's voice, and reads customers' replies.
+// The AI only PROPOSES. Every output is checked by policy.js (and falls back to your own templates) before it is used.
+import Anthropic from '@anthropic-ai/sdk';
+import { checkDraft, isStopRequest, needsOwner } from './policy.js';
+import { inr, fmtDate } from './plan.js';
+import { ist } from './time.js';
+import { parsePromise } from './promise.js';
+
+const VOICE = `You write WhatsApp messages for Pratik, who runs Upkaran, a small trading business in Raipur, India.
+Write in friendly Roman Hindi (Hinglish), respectful, short (2-5 lines). Address the customer as "Bhaiya" unless the name clearly suggests otherwise. At most one emoji (🙏). End with "— Pratik, Upkaran".
+HARD RULES: use ONLY the numbers and dates given to you. Never invent an amount, never mention discounts, interest, penalties, legal action, courts, police or threats. Never promise anything on Pratik's behalf. No links. Be polite even if the payment is very late.`;
+
+const composeTool = { name: 'write_message', description: 'The WhatsApp message to send.', input_schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } };
+const decideTool = {
+  name: 'decide_reply',
+  description: 'Understand the customer\'s WhatsApp reply and decide what to do.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      intent: { type: 'string', enum: ['promise_to_pay', 'paid_claim', 'thanks', 'question', 'dispute', 'order_interest', 'other'] },
+      promise_date: { type: ['string', 'null'], description: 'YYYY-MM-DD if the customer named a payment date or day, else null' },
+      reply_text: { type: 'string', description: 'Short Hinglish reply, or empty string if no reply is needed' },
+      note: { type: 'string', description: 'One line English summary for Pratik\'s records' },
+    },
+    required: ['intent', 'reply_text', 'note'],
+  },
+};
+
+const CANNED = {
+  stop: 'Theek hai bhaiya, aage se hum message nahi bhejenge. Dhanyawad 🙏\n— Pratik, Upkaran',
+  checking: 'Dhanyawad bhaiya 🙏 Hum check karke aapko batate hain.\n— Pratik, Upkaran',
+  promise: d => `Dhanyawad bhaiya 🙏 ${fmtDate(d)} ko payment ka intezaar rahega.\n— Pratik, Upkaran`,
+  order: 'Ji bhaiya 🙏 Bataiye kya chahiye, hum abhi check karke batate hain.\n— Pratik, Upkaran',
+};
+
+export function createBrain({ cfg, erp, client = null }) {
+  let E = erp;                                   // the app's logic; the agent hands it over after each data load
+  const ai = client || (cfg.apiKey ? new Anthropic({ apiKey: cfg.apiKey }) : null);
+  async function call(system, user, tool) {
+    const res = await ai.messages.create({
+      model: cfg.model, max_tokens: 700, system, tools: [tool], tool_choice: { type: 'tool', name: tool.name },
+      messages: [{ role: 'user', content: user }],
+    });
+    const b = (res.content || []).find(x => x.type === 'tool_use');
+    if (!b) throw new Error('no tool call in model reply');
+    return b.input;
+  }
+
+  function templateOutreach(cand) {
+    if (cand.kind === 'payment') {
+      // same as the message you send by hand from the app: total outstanding, then every open bill
+      const shown = cand.bills.slice(0, 8), more = cand.bills.length - shown.length;
+      const lines = shown.map(b => `• ${fmtDate(b.date)} — ${inr(b.remaining)} (${b.daysSince} din)`).join('\n') + (more > 0 ? `\n• aur ${more} bill` : '');
+      return E.applyTemplate('payment', { partyName: cand.name, amount: inr(cand.balance), invoiceDetails: lines });
+    }
+    return E.applyTemplate('followup', { partyName: cand.name, lastItem: cand.lastItem || 'maal', lastDate: cand.lastSaleDate ? fmtDate(cand.lastSaleDate) : '' });
+  }
+
+  async function composeOutreach(cand) {
+    const fallback = () => ({ text: templateOutreach(cand), source: 'template' });
+    if (!ai) return fallback();
+    try {
+      const facts = cand.kind === 'payment'
+        ? { purpose: 'polite payment reminder', customer: cand.name, total_overdue: inr(cand.overdueAmount), total_outstanding: inr(cand.balance),
+            overdue_bills: cand.bills.filter(b => b.overdue > 0).map(b => ({ invoice_date: fmtDate(b.date), pending: inr(b.remaining), days_since_invoice: b.daysSince })),
+            customer_previously_promised_for: cand.promiseDue || null, earlier_note: cand.lastNote }
+        : { purpose: 'friendly check-in to get a fresh order (no pressure)', customer: cand.name, days_since_last_purchase: cand.daysSince, last_item_bought: cand.lastItem || null, earlier_note: cand.lastNote };
+      const input = await call(VOICE + '\n\nStyle examples (templates Pratik already uses):\n' + E.DEFAULT_TEMPLATES.payment + '\n---\n' + E.DEFAULT_TEMPLATES.followup,
+        'Write the message for this customer:\n' + JSON.stringify(facts), composeTool);
+      const text = String(input.text || '').trim();
+      const ok = checkDraft(text, cand.kind === 'payment' ? cand : { ...cand, balance: 0, bills: [] });
+      return ok.ok ? { text, source: 'ai' } : { ...fallback(), aiRejected: ok.reason };
+    } catch (e) { return { ...fallback(), aiError: String(e.message || e) }; }
+  }
+
+  // inbound: the customer's text. Returns { intent, reply, optout, escalate, note, promiseDate }.
+  async function decideReply({ cand, history, inbound, now }) {
+    const todayYmd = ist(now).ymd;
+    if (isStopRequest(inbound)) return { intent: 'stop', reply: CANNED.stop, optout: true, escalate: false, note: 'Customer asked us to stop messaging.', promiseDate: null };
+
+    let raw = null;
+    if (ai) {
+      try {
+        raw = await call(VOICE + `\n\nTODAY (India) is ${todayYmd}. Understand the reply. Day names like "kal", "parso", "Friday", "somvar" must become a real date after today.`,
+          JSON.stringify({ customer: cand ? cand.name : 'unknown', outstanding: cand && cand.balance ? inr(cand.balance) : null,
+            conversation_so_far: history.map(h => `${h.who === 'us' ? 'Pratik' : 'Customer'}: ${h.text}`), customer_just_wrote: inbound }), decideTool);
+      } catch {}
+    }
+    if (!raw) {                                                           // no AI: understand just the simple cases by rules
+      const pd = parsePromise(inbound, todayYmd);                      // our own India-time reader (the app's has a one-day slip)
+      raw = { intent: pd ? 'promise_to_pay' : 'other', promise_date: pd, reply_text: '', note: inbound.slice(0, 140) };
+    }
+    const ownerMatters = needsOwner(inbound) || ['dispute', 'paid_claim', 'question', 'other'].includes(raw.intent);
+    const d = { intent: raw.intent, note: String(raw.note || '').slice(0, 300), promiseDate: null, reply: '', optout: false, escalate: false };
+
+    if (raw.intent === 'promise_to_pay' && /^\d{4}-\d{2}-\d{2}$/.test(raw.promise_date || '') && raw.promise_date >= todayYmd
+        && Date.parse(raw.promise_date) - Date.parse(todayYmd) <= 45 * 86400000 && !needsOwner(inbound)) {
+      d.promiseDate = raw.promise_date;
+      const t = String(raw.reply_text || '').trim();
+      d.reply = t && checkDraft(t, cand).ok ? t : CANNED.promise(raw.promise_date);
+      return d;
+    }
+    if (raw.intent === 'order_interest' && !needsOwner(inbound)) { d.reply = CANNED.order; d.escalate = true; d.note = 'Customer is interested in ordering: ' + d.note; return d; }
+    if (raw.intent === 'thanks' && !needsOwner(inbound)) return d;
+    // everything else is for Pratik: acknowledge politely with a fixed line, never argue or explain
+    d.escalate = true;
+    if (ownerMatters) d.reply = CANNED.checking;
+    return d;
+  }
+  return { composeOutreach, decideReply, templateOutreach, canned: CANNED, hasAI: !!ai, setErp: e => { E = e; } };
+}

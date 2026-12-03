@@ -1,0 +1,27 @@
+import 'dotenv/config';
+const n = (v, d) => (v === undefined || v === '' || isNaN(+v) ? d : +v);
+export function loadConfig(env = process.env) {
+  return {
+    // shadow = decide and log what WOULD be sent, never touch WhatsApp. live = send. off = do nothing.
+    mode: ['live', 'shadow', 'off'].includes(env.MODE) ? env.MODE : 'shadow',
+    ownerPhone: (env.OWNER_PHONE || '').replace(/\D/g, ''),          // gets escalations, daily summary, and can pause the agent
+    // when it may start a conversation (India time). 0 = Sunday
+    hoursStart: n(env.HOURS_START, 10), hoursEnd: n(env.HOURS_END, 18), daysOn: (env.DAYS_ON || '1,2,3,4,5,6').split(',').map(Number),
+    // replies to a customer who wrote to us are allowed a little wider
+    replyHoursStart: n(env.REPLY_HOURS_START, 9), replyHoursEnd: n(env.REPLY_HOURS_END, 21),
+    maxNewPerDay: n(env.MAX_NEW_PER_DAY, 10), maxPerHour: n(env.MAX_PER_HOUR, 4),
+    // a brand-new automated sender looks suspicious: start small and grow by `rampStep` each day up to maxNewPerDay
+    rampStart: n(env.RAMP_START, 3), rampStep: n(env.RAMP_STEP, 1),
+    gapSecondsMin: n(env.GAP_SECONDS_MIN, 90), gapSecondsMax: n(env.GAP_SECONDS_MAX, 240),
+    paymentGapDays: n(env.PAYMENT_GAP_DAYS, 4), salesGapDays: n(env.SALES_GAP_DAYS, 21),
+    maxUnansweredPayment: n(env.MAX_UNANSWERED_PAYMENT, 3),    // after this many unanswered reminders, hand over to the owner
+    minBalance: n(env.MIN_BALANCE, 500),
+    maxRepliesPerCustomerPerDay: n(env.MAX_REPLIES_PER_CUSTOMER_PER_DAY, 6),
+    model: env.CLAUDE_MODEL || 'claude-sonnet-5-5',
+    apiKey: env.ANTHROPIC_API_KEY || '',
+    supabaseUrl: env.SUPABASE_URL || '', serviceKey: env.SUPABASE_SERVICE_ROLE_KEY || '', ownerUserId: env.OWNER_USER_ID || '',
+    exportFile: env.ERP_EXPORT_FILE || '',                      // for testing: read a downloaded backup instead of the cloud
+    refreshMinutes: n(env.REFRESH_MINUTES, 120),
+    stateDir: env.STATE_DIR || new URL('../state/', import.meta.url).pathname,
+  };
+}

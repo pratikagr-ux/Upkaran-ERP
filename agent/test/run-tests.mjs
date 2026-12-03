@@ -1,0 +1,253 @@
+import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+import { loadErp } from '../src/erpData.js';
+import { loadConfig } from '../src/config.js';
+import { openState } from '../src/agentState.js';
+import { createAgent } from '../src/agent.js';
+import { createBrain } from '../src/brain.js';
+import { createFakeTransport } from '../src/transport/fake.js';
+import { dailyLimit, canSendOutreach, canReply, checkDraft, isStopRequest, needsOwner, withinOutreachHours, amountsIn } from '../src/policy.js';
+import { buildCandidates } from '../src/plan.js';
+import { normPhone } from '../src/phone.js';
+import { parsePromise } from '../src/promise.js';
+
+let pass = 0, fail = 0;
+const t = async (name, fn) => { try { await fn(); pass++; } catch (e) { fail++; console.log('FAIL', name, '\n   ', e.message); } };
+const eq = (a, b, m = '') => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m} expected ${JSON.stringify(b)} got ${JSON.stringify(a)}`); };
+const ok = (c, m = 'condition') => { if (!c) throw new Error(m); };
+
+// Tuesday 11:00 India time, relative to real "today" for the ERP's own day counting
+const realDay = off => new Date(Date.now() - off * 86400000).toISOString().slice(0, 10);
+const TUE_11 = Date.parse('2026-12-08T05:30:00Z');
+const cfgBase = (over = {}) => ({ ...loadConfig({}), mode: 'live', ownerPhone: '919000000001', model: 'x', apiKey: '', ...over });
+
+const rows = () => ({
+  'data:parties': [
+    { id: 'A', name: 'Alpha Traders', type: 'customer', phone: '9811111111', ob: 0, credit: 30 },   // owes, overdue
+    { id: 'B', name: 'Beta Stores', type: 'customer', phone: '9822222222', ob: 0, credit: 30 },    // owes but not yet due
+    { id: 'C', name: 'Gamma NoPhone', type: 'customer', phone: '', ob: 0, credit: 30 },            // overdue, no phone
+    { id: 'D', name: 'Delta Supplier', type: 'supplier', phone: '9833333333', ob: 0, credit: 30 },
+    { id: 'E', name: 'Epsilon Promised', type: 'customer', phone: '9844444444', ob: 0, credit: 30 },// overdue but promised a later date
+    { id: 'F', name: 'Zeta Quiet', type: 'customer', phone: '9855555555', ob: 0, credit: 30 },     // paid up, hasn't bought for 50 days
+    { id: 'G', name: 'Eta Both', type: 'both', phone: '9866666666', ob: 0, credit: 30 },           // overdue → must NOT get a sales pitch
+  ],
+  'data:sales': [
+    { id: 's1', partyId: 'A', date: realDay(70), total: 12000, items: [{ itemName: 'Widget', qty: 5 }] },
+    { id: 's2', partyId: 'B', date: realDay(5), total: 3000, items: [{ itemName: 'Gadget', qty: 1 }] },
+    { id: 's3', partyId: 'C', date: realDay(80), total: 8000, items: [{ itemName: 'Widget', qty: 2 }] },
+    { id: 's4', partyId: 'E', date: realDay(65), total: 5000, items: [{ itemName: 'Widget', qty: 1 }] },
+    { id: 's5', partyId: 'F', date: realDay(50), total: 4000, items: [{ itemName: 'Gadget', qty: 4 }] },
+    { id: 's6', partyId: 'G', date: realDay(60), total: 9000, items: [{ itemName: 'Widget', qty: 3 }] },
+  ],
+  'data:payments': [{ id: 'p1', partyId: 'F', date: realDay(48), amount: 4000 }],
+  'data:followups': [{ id: 'fu1', partyId: 'E', partyName: 'Epsilon Promised', date: realDay(3), response: 'kal dega', followUpDate: '2026-12-20', type: 'payment', status: 'open' }],
+});
+
+const fakeAI = () => { const c = { next: null, calls: [] }; c.messages = { create: async req => { c.calls.push(req); const v = typeof c.next === 'function' ? c.next(req) : c.next; if (v instanceof Error) throw v; return { content: [{ type: 'tool_use', input: v }] }; } }; return c; };
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'agent-test-'));
+async function build({ cfg = cfgBase(), ai = null, clock = { t: TUE_11 } } = {}) {
+  const store = openState(tmp()), transport = createFakeTransport();
+  const erpLoader = loadErp, brain = createBrain({ cfg, erp: await loadErp(rows()), client: ai });
+  const agent = createAgent({ cfg, loadRows: async () => rows(), loadErp: erpLoader, transport, brain, store, now: () => clock.t, rnd: () => 0.5 });
+  return { agent, store, transport, brain, clock, cfg };
+}
+
+// ── phone ──
+await t('phone numbers', () => { eq(normPhone('98111 11111'), '919811111111'); eq(normPhone('+91 98111-11111'), '919811111111'); eq(normPhone('12345'), null); eq(normPhone('0 9811111111'.replace(' ', '')), '919811111111'); });
+
+await t('promise reader (India time, Hinglish)', () => {
+  const fri = '2026-12-04';                                           // a Friday
+  eq(parsePromise('bhaiya kal tak kar dunga', fri), '2026-12-05'); eq(parsePromise('aaj shaam tak', fri), '2026-12-04');
+  eq(parsePromise('parso dunga', fri), '2026-12-06'); eq(parsePromise('friday ko dunga', fri), '2026-12-11'); eq(parsePromise('somvar ko', fri), '2026-12-07');
+  eq(parsePromise('3 din mein', fri), '2026-12-07'); eq(parsePromise('agle hafte dunga', fri), '2026-12-11');
+  eq(parsePromise('10 tarikh ko', fri), '2026-12-10'); eq(parsePromise('2 tarikh ko', fri), '2027-01-02');
+  eq(parsePromise('abhi nahi de sakta', fri), null); eq(parsePromise('hello', fri), null);
+});
+// ── policy ──
+const baseSt = () => ({ paused: false, optouts: [], log: [], lastOut: {}, unanswered: {} });
+const cand = { kind: 'payment', phone: '919811111111', balance: 12000, overdueAmount: 12000, bills: [{ remaining: 12000 }] };
+await t('business hours in India time', () => {
+  const c = cfgBase();
+  ok(withinOutreachHours(TUE_11, c)); ok(!withinOutreachHours(Date.parse('2026-12-08T03:00:00Z'), c), '8:30am is too early');
+  ok(!withinOutreachHours(Date.parse('2026-12-08T13:00:00Z'), c), '6:30pm is too late'); ok(!withinOutreachHours(Date.parse('2026-12-06T05:30:00Z'), c), 'Sunday');
+});
+await t('policy blocks paused, opt-out, no phone, owner, off', () => {
+  const c = cfgBase();
+  eq(canSendOutreach({ cand, now: TUE_11, cfg: c, st: { ...baseSt(), paused: true } }).reason, 'paused by owner');
+  eq(canSendOutreach({ cand, now: TUE_11, cfg: c, st: { ...baseSt(), optouts: [cand.phone] } }).reason, 'customer opted out');
+  eq(canSendOutreach({ cand: { ...cand, phone: null }, now: TUE_11, cfg: c, st: baseSt() }).reason, 'no valid phone number');
+  eq(canSendOutreach({ cand: { ...cand, phone: '919000000001' }, now: TUE_11, cfg: c, st: baseSt() }).reason, 'owner number');
+  eq(canSendOutreach({ cand, now: TUE_11, cfg: { ...c, mode: 'off' }, st: baseSt() }).reason, 'agent is off');
+});
+await t('policy: per-customer gap, daily and hourly caps', () => {
+  const c = cfgBase({ maxNewPerDay: 2, maxPerHour: 5 });
+  const recent = { ...baseSt(), lastOut: { [cand.phone]: { payment: TUE_11 - 2 * 86400000 } } };
+  ok(!canSendOutreach({ cand, now: TUE_11, cfg: c, st: recent }).ok, 'contacted 2 days ago');
+  const old = { ...baseSt(), lastOut: { [cand.phone]: { payment: TUE_11 - 5 * 86400000 } } };
+  ok(canSendOutreach({ cand, now: TUE_11, cfg: c, st: old }).ok, '5 days ago is fine');
+  const full = { ...baseSt(), log: [1, 2].map(i => ({ ts: TUE_11 - i * 7200000, dir: 'out', mode: 'live', kind: 'payment', status: 'sent' })) };
+  eq(canSendOutreach({ cand, now: TUE_11, cfg: c, st: full }).reason, 'daily limit reached');
+  const hourly = { ...baseSt(), log: [1, 2, 3, 4, 5].map(i => ({ ts: TUE_11 - i * 60000, dir: 'out', mode: 'live', kind: 'payment', status: 'sent' })) };
+  eq(canSendOutreach({ cand, now: TUE_11, cfg: cfgBase({ rampStart: 10, maxPerHour: 5 }), st: hourly }).reason, 'hourly limit reached');
+  const failedOnly = { ...baseSt(), log: [1, 2, 3, 4, 5].map(i => ({ ts: TUE_11 - i * 60000, dir: 'out', mode: 'live', kind: 'payment', status: 'failed' })) };
+  ok(canSendOutreach({ cand, now: TUE_11, cfg: cfgBase({ rampStart: 10, maxPerHour: 5 }), st: failedOnly }).ok, 'failed sends do not count');
+});
+await t('daily limit ramps up gradually', () => {
+  const c = cfgBase({ maxNewPerDay: 10, rampStart: 3, rampStep: 1 });
+  eq(dailyLimit(c, { firstOutreachYmd: null }, TUE_11), 3);
+  eq(dailyLimit(c, { firstOutreachYmd: '2026-12-08' }, TUE_11), 3);
+  eq(dailyLimit(c, { firstOutreachYmd: '2026-12-05' }, TUE_11), 6);
+  eq(dailyLimit(c, { firstOutreachYmd: '2026-11-01' }, TUE_11), 10, 'never above the maximum');
+});
+await t('policy: no sales pitch while chasing money; stop chasing after several unanswered', () => {
+  const sales = { ...cand, kind: 'sales' };
+  const chasing = { ...baseSt(), lastOut: { [cand.phone]: { payment: TUE_11 - 3 * 86400000 } } };
+  eq(canSendOutreach({ cand: sales, now: TUE_11, cfg: cfgBase(), st: chasing }).reason, 'payment follow-up in progress');
+  const silent = { ...baseSt(), unanswered: { [cand.phone]: 3 } };
+  ok(/owner should call/.test(canSendOutreach({ cand, now: TUE_11, cfg: cfgBase(), st: silent }).reason));
+});
+await t('policy: replies', () => {
+  const c = cfgBase();
+  ok(canReply({ phone: cand.phone, now: TUE_11, cfg: c, st: baseSt() }).ok);
+  ok(!canReply({ phone: cand.phone, now: Date.parse('2026-12-08T17:30:00Z'), cfg: c, st: baseSt() }).ok, '11pm');
+  const lots = { ...baseSt(), log: Array.from({ length: 6 }, (_, i) => ({ ts: TUE_11 - i * 1000, dir: 'out', phone: cand.phone, kind: 'reply', mode: 'live' })) };
+  eq(canReply({ phone: cand.phone, now: TUE_11, cfg: c, st: lots }).reason, 'reply limit for this customer today');
+});
+await t('draft checks', () => {
+  ok(checkDraft('Namaste bhaiya 🙏 aapka ₹12,000 baaki hai.', cand).ok);
+  ok(!checkDraft('Aapka ₹15,000 baaki hai', cand).ok, 'wrong amount');
+  ok(!checkDraft('Hum discount denge', cand).ok); ok(!checkDraft('court mein jayenge', cand).ok); ok(!checkDraft('dekho https://x.com', cand).ok);
+  ok(!checkDraft('x'.repeat(800), cand).ok); ok(!checkDraft('   ', cand).ok);
+  ok(!checkDraft('Aapka ₹12,000 baaki hai', null).ok, 'no amounts in a general message');
+  eq(amountsIn('₹1,23,456 aur Rs 500 aur 12 din'), [123456, 500]);
+});
+await t('stop and escalation words', () => {
+  for (const s of ['stop', 'Mat bhejo message', 'please do not message me', 'band karo']) ok(isStopRequest(s), s);
+  ok(!isStopRequest('kal payment kar dunga'));
+  for (const s of ['bill galat hai', 'maine already paid kar diya', 'maal damage tha', 'rate kam karo', 'I will go to court']) ok(needsOwner(s), s);
+  ok(!needsOwner('kal tak bhej dunga'));
+});
+
+// ── planner ──
+await t('planner picks the right customers', async () => {
+  const erp = await loadErp(rows());
+  const c = buildCandidates(erp, cfgBase(), TUE_11);
+  const pay = c.payment.map(x => x.partyId).sort(), sal = c.sales.map(x => x.partyId).sort();
+  eq(pay, ['A', 'C', 'G'], 'payment');                  // B not due, D supplier, E promised later, F paid
+  ok(!sal.includes('A') && !sal.includes('G') && !sal.includes('C') && !sal.includes('E'), 'no sales pitch to anyone overdue');
+  ok(sal.includes('F'), 'quiet paid-up customer gets a sales check-in');
+  const a = c.payment.find(x => x.partyId === 'A'); eq(Math.round(a.balance), 12000); ok(a.maxOverdueDays >= 30);
+  eq(c.payment.find(x => x.partyId === 'C').phone, null);
+});
+
+// ── shadow mode never touches WhatsApp ──
+await t('shadow mode: logs would-send, never sends', async () => {
+  const { agent, transport, store } = await build({ cfg: cfgBase({ mode: 'shadow' }) });
+  const r = await agent.tick();
+  eq(r.action, 'sent'); eq(transport.sent.length, 0, 'nothing sent'); eq(store.st.log.at(-1).status, 'would-send');
+});
+await t('live mode: one message per gap, payment first, to the right number', async () => {
+  const { agent, transport, clock } = await build();
+  const r1 = await agent.tick(); eq(r1.action, 'sent'); eq(r1.kind, 'payment');
+  eq(transport.sent.length, 1); eq(transport.sent[0].phone, '919811111111'); ok(/12,000/.test(transport.sent[0].text) || /12000/.test(transport.sent[0].text), transport.sent[0].text);
+  eq((await agent.tick()).action, 'waiting', 'must wait between messages');
+  clock.t += 6 * 60000; const r2 = await agent.tick();                  // next: G (overdue, 9000) — C has no phone
+  eq(r2.action, 'sent'); eq(transport.sent[1].phone, '919866666666');
+  clock.t += 6 * 60000; const r3 = await agent.tick();                  // then the sales check-in for F
+  eq(r3.kind, 'sales'); eq(transport.sent[2].phone, '919855555555');
+  clock.t += 6 * 60000; eq((await agent.tick()).action, 'idle', 'nobody left');
+});
+await t('3 failed sends in a row pauses the agent', async () => {
+  const { agent, transport, clock, store } = await build();
+  transport.send = async () => { throw new Error('not connected'); };
+  for (let i = 0; i < 4; i++) { await agent.tick(); clock.t += 6 * 60000; }
+  ok(store.st.paused, 'paused'); eq(store.st.log.filter(e => e.status === 'failed').length >= 3, true);
+});
+await t('outside hours nothing is sent', async () => {
+  const { agent, transport } = await build({ clock: { t: Date.parse('2026-12-08T17:30:00Z') } });
+  eq((await agent.tick()).action, 'idle'); eq(transport.sent.length, 0);
+});
+await t('switching shadow → live forgets pretend sends', async () => {
+  const dir = tmp(); const s1 = openState(dir);
+  s1.st.modeSeen = 'shadow'; s1.st.lastOut = { '919811111111': { payment: TUE_11 } }; s1.save();
+  const s2 = openState(dir);
+  createAgent({ cfg: cfgBase({ mode: 'live' }), loadRows: async () => rows(), loadErp: loadErp, transport: createFakeTransport(), brain: createBrain({ cfg: cfgBase(), erp: await loadErp(rows()) }), store: s2, now: () => TUE_11 });
+  eq(s2.st.lastOut, {});
+});
+
+// ── AI drafts are checked ──
+await t('AI draft with a wrong amount falls back to your template', async () => {
+  const ai = fakeAI(); ai.next = { text: 'Namaste bhaiya 🙏 aapka ₹99,999 baaki hai.\n— Pratik, Upkaran' };
+  const { agent, transport } = await build({ ai });
+  await agent.tick(); ok(!/99,999/.test(transport.sent[0].text)); ok(/12,000/.test(transport.sent[0].text));
+});
+await t('AI draft that mentions a discount never goes out', async () => {
+  const ai = fakeAI(); ai.next = { text: 'Bhaiya discount mil jayega agar aaj ₹12,000 de do 🙏' };
+  const { agent, transport } = await build({ ai });
+  await agent.tick(); ok(!/discount/i.test(transport.sent[0].text));
+});
+await t('AI draft that is fine is used; AI error falls back', async () => {
+  const ai = fakeAI(); ai.next = { text: 'Namaste Bhaiya 🙏 aapke ₹12,000 pending hain, kripya dekh lijiye.\n— Pratik, Upkaran' };
+  let b = await build({ ai }); await b.agent.tick(); ok(/pending hain/.test(b.transport.sent[0].text), 'AI text used');
+  const ai2 = fakeAI(); ai2.next = new Error('API down');
+  b = await build({ ai: ai2 }); await b.agent.tick(); ok(/Namaste Bhaiya/.test(b.transport.sent[0].text), 'template');
+});
+
+// ── replies ──
+const inboundSetup = async (ai = null) => { const b = await build({ ai }); await b.agent.tick(); b.transport.sent.length = 0; b.clock.t += 600000; return b; };
+await t('customer promises a date: noted, thanked, left alone until then', async () => {
+  const ai = fakeAI(); ai.next = { intent: 'promise_to_pay', promise_date: '2026-12-12', reply_text: '', note: 'Will pay Saturday' };
+  const b = await inboundSetup(ai);
+  const r = await b.agent.handleInbound({ phone: '919811111111', text: 'bhaiya shanivar ko dunga' });
+  eq(r.intent, 'promise_to_pay'); eq(b.store.st.promises.A, '2026-12-12'); eq(b.store.st.notes.length, 1);
+  ok(b.transport.sent.some(m => m.phone === '919811111111' && /12 Dec/.test(m.text)), 'thanked with the date');
+  eq(b.store.st.unanswered['919811111111'], 0);
+  await b.agent.refresh(true); ok(!b.agent.cands.payment.some(c => c.partyId === 'A'), 'no more reminders to A until the promise date');
+});
+await t('promise date in the past or too far is not trusted', async () => {
+  const ai = fakeAI(); ai.next = { intent: 'promise_to_pay', promise_date: '2026-12-01', reply_text: '', note: 'x' };
+  const b = await inboundSetup(ai);
+  const r = await b.agent.handleInbound({ phone: '919811111111', text: 'kal dunga' });
+  eq(r.escalated, true); eq(b.store.st.promises.A, undefined);
+});
+await t('dispute / already paid: fixed polite line + owner is told, no argument', async () => {
+  const ai = fakeAI(); ai.next = { intent: 'dispute', promise_date: null, reply_text: 'Aapka bill galat nahi hai, ₹5 kam karte hain discount', note: 'Says bill is wrong' };
+  const b = await inboundSetup(ai);
+  await b.agent.handleInbound({ phone: '919811111111', text: 'bill galat hai, maine already paid kar diya' });
+  const toCust = b.transport.sent.find(m => m.phone === '919811111111'), toOwner = b.transport.sent.find(m => m.phone === '919000000001');
+  ok(/check karke/.test(toCust.text) && !/discount/i.test(toCust.text), 'fixed line only'); ok(/galat hai/.test(toOwner.text), 'owner told');
+  eq(b.store.st.escalations.length, 1);
+});
+await t('"stop" is honoured permanently, even without AI', async () => {
+  const b = await inboundSetup(null);
+  await b.agent.handleInbound({ phone: '919811111111', text: 'Please stop messaging me' });
+  ok(b.store.st.optouts.includes('919811111111')); ok(/nahi bhejenge/.test(b.transport.sent[0].text));
+  await b.agent.refresh(true); b.clock.t += 10 * 86400000 + 3600000;
+  b.transport.sent.length = 0; for (let i = 0; i < 6; i++) { await b.agent.tick(); b.clock.t += 6 * 60000; }
+  ok(!b.transport.sent.some(m => m.phone === '919811111111'), 'never messaged again');
+});
+await t('no AI: "kal dunga" is still understood by the app\'s own rules', async () => {
+  const b = await inboundSetup(null);
+  const r = await b.agent.handleInbound({ phone: '919811111111', text: 'kal dega' });
+  ok(['promise_to_pay', 'other'].includes(r.intent));
+});
+await t('unknown numbers get no reply', async () => {
+  const b = await inboundSetup(null);
+  const r = await b.agent.handleInbound({ phone: '919899999999', text: 'hello' });
+  eq(r.action, 'unknown-number'); eq(b.transport.sent.length, 0);
+});
+await t('owner commands: pause, status, resume', async () => {
+  const b = await inboundSetup(null);
+  await b.agent.handleInbound({ phone: '919000000001', text: 'pause' }); ok(b.store.st.paused);
+  b.clock.t += 6 * 60000; eq((await b.agent.tick()).action, 'idle');
+  await b.agent.handleInbound({ phone: '919000000001', text: 'status' }); ok(b.transport.sent.some(m => /PAUSED/.test(m.text)));
+  await b.agent.handleInbound({ phone: '919000000001', text: 'resume' }); ok(!b.store.st.paused);
+});
+await t('daily summary goes to the owner once, after 7pm', async () => {
+  const b = await inboundSetup(null);
+  b.clock.t = Date.parse('2026-12-08T13:45:00Z');                       // 7:15pm IST
+  await b.agent.tick(); await b.agent.tick();
+  eq(b.transport.sent.filter(m => /Agent summary/.test(m.text)).length, 1);
+});
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
