@@ -13,6 +13,7 @@ export function loadConfig(env = process.env) {
     // a brand-new automated sender looks suspicious: start small and grow by `rampStep` each day up to maxNewPerDay
     rampStart: n(env.RAMP_START, 3), rampStep: n(env.RAMP_STEP, 1),
     gapSecondsMin: n(env.GAP_SECONDS_MIN, 90), gapSecondsMax: n(env.GAP_SECONDS_MAX, 240),
+    salesEvery: n(env.SALES_EVERY, 4),                      // every 4th new conversation is a sales check-in (when one is eligible); 0 = payment first, sales last
     paymentGapDays: n(env.PAYMENT_GAP_DAYS, 4), salesGapDays: n(env.SALES_GAP_DAYS, 21),
     maxUnansweredPayment: n(env.MAX_UNANSWERED_PAYMENT, 3),    // after this many unanswered reminders, hand over to the owner
     minBalance: n(env.MIN_BALANCE, 500),

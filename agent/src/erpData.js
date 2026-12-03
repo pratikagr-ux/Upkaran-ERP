@@ -25,6 +25,7 @@ export async function loadErp(rows) {
   const c = await getCore();
   for (const k of [...mem.keys()]) if (k.startsWith('data:')) mem.delete(k);
   for (const [k, v] of Object.entries(rows)) if (k.startsWith('data:')) mem.set(k, JSON.stringify(v));
+  c.state.loaded = false;                              // the app's loadAll() skips if it already ran once — force a real reload every time
   await c.loadAll();
   return c;
 }

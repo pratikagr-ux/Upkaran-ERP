@@ -1,5 +1,6 @@
 #!/bin/bash
 # Runs the agent in the background on this Mac: starts when you log in, restarts itself if it crashes.
+# It runs under `caffeinate -i`, so the Mac does not fall asleep from inactivity while the agent is running.
 #   ./scripts/mac-service.sh print       show what would be installed (changes nothing)
 #   ./scripts/mac-service.sh install     install and start
 #   ./scripts/mac-service.sh status | logs | stop | start | uninstall
@@ -15,7 +16,7 @@ make_plist() { cat <<PL
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>$LABEL</string>
-  <key>ProgramArguments</key><array><string>$NODE</string><string>$DIR/src/run.mjs</string></array>
+  <key>ProgramArguments</key><array><string>/usr/bin/caffeinate</string><string>-i</string><string>$NODE</string><string>$DIR/src/run.mjs</string></array>
   <key>WorkingDirectory</key><string>$DIR</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

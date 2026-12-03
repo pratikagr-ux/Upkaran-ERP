@@ -53,14 +53,17 @@ export function buildCandidates(erp, cfg, now, extra = {}) {
   return { payment, sales, owingCount: owing.size };
 }
 
-// Next customer to contact: payment before sales, skipping anyone the rules do not allow right now.
-export function pickNext(cands, can) {
-  const skipped = {};
-  for (const c of [...cands.payment, ...cands.sales]) {
+// Next customer to contact. Payment reminders come first, but every `salesEvery`-th new conversation is a sales
+// check-in (if one is eligible) so sales don't wait weeks behind the payment list.
+export function pickNext(cands, can, { seq = 0, salesEvery = 0 } = {}) {
+  const skipped = {}, hard = ['agent is off', 'paused by owner', 'outside business hours', 'daily limit reached', 'hourly limit reached'];
+  const preferSales = salesEvery > 0 && seq % salesEvery === salesEvery - 1;
+  const order = preferSales ? [...cands.sales, ...cands.payment] : [...cands.payment, ...cands.sales];
+  for (const c of order) {
     const r = can(c);
     if (r.ok) return { cand: c, skipped };
     skipped[r.reason] = (skipped[r.reason] || 0) + 1;
-    if (['agent is off', 'paused by owner', 'outside business hours', 'daily limit reached', 'hourly limit reached'].includes(r.reason)) return { cand: null, stop: r.reason, skipped };
+    if (hard.includes(r.reason)) return { cand: null, stop: r.reason, skipped };
   }
   return { cand: null, skipped };
 }

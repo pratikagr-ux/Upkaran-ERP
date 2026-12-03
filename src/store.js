@@ -69,19 +69,23 @@ export function parseQty(raw, peti) {
   return NaN;
 }
 
+// Local calendar date as YYYY-MM-DD. (Not toISOString(): that converts local midnight to UTC, which in India
+// is the PREVIOUS day — it made "kal" mean today and "Friday" mean Thursday.)
+const ymdLocal = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+
 export function parseResponse(text) {
   const t = text.toLowerCase();
   const tags = []; let followUpDate = null; let label = '';
   const today0 = new Date(); today0.setHours(0,0,0,0);
   const dayMap = {sunday:0,monday:1,tuesday:2,wednesday:3,thursday:4,friday:5,saturday:6};
   if (t.match(/paid|kar diya|transfer|done/))   { tags.push('paid'); label='Paid ✓'; }
-  else if (t.match(/today|aaj/))                 { tags.push('promise'); followUpDate=today(); label='Pays today'; }
-  else if (t.match(/tomorrow|kal/))              { const d=new Date(today0); d.setDate(d.getDate()+1); followUpDate=d.toISOString().slice(0,10); tags.push('promise'); label='Pays tomorrow'; }
+  else if (t.match(/today|aaj/))                 { tags.push('promise'); followUpDate=ymdLocal(today0); label='Pays today'; }
+  else if (t.match(/tomorrow|kal/))              { const d=new Date(today0); d.setDate(d.getDate()+1); followUpDate=ymdLocal(d); tags.push('promise'); label='Pays tomorrow'; }
   else {
     const dm = t.match(/sunday|monday|tuesday|wednesday|thursday|friday|saturday/);
-    if (dm) { const target=dayMap[dm[0]],curr=today0.getDay(),diff=((target-curr)+7)%7||7,d=new Date(today0); d.setDate(d.getDate()+diff); followUpDate=d.toISOString().slice(0,10); tags.push('promise'); label='Pays '+dm[0]; }
+    if (dm) { const target=dayMap[dm[0]],curr=today0.getDay(),diff=((target-curr)+7)%7||7,d=new Date(today0); d.setDate(d.getDate()+diff); followUpDate=ymdLocal(d); tags.push('promise'); label='Pays '+dm[0]; }
     const nd = t.match(/(\d+)\s*(?:days?|din)/);
-    if (nd) { const n=parseInt(nd[1]),d=new Date(today0); d.setDate(d.getDate()+n); followUpDate=d.toISOString().slice(0,10); tags.push('promise'); label='Pays in '+n+'d'; }
+    if (nd) { const n=parseInt(nd[1]),d=new Date(today0); d.setDate(d.getDate()+n); followUpDate=ymdLocal(d); tags.push('promise'); label='Pays in '+n+'d'; }
   }
   if (t.match(/busy|bahar/))      { tags.push('unavailable'); label=label||'Busy'; }
   if (t.match(/no pick|nahi/))    { tags.push('no-answer');   label=label||'No answer'; }

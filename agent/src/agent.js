@@ -39,6 +39,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     if (status !== 'failed') {
       if (kind === 'payment' || kind === 'sales') {
         st.firstOutreachYmd ||= ist(ts).ymd;
+        st.outreachSeq = (st.outreachSeq || 0) + 1;
         (st.lastOut[phone] ||= {})[kind] = ts;
         if (kind === 'payment') st.unanswered[phone] = (st.unanswered[phone] || 0) + 1;
       }
@@ -59,7 +60,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     await refresh();
     await maybeSummary();
     if (now() < nextSendAt) return { action: 'waiting' };
-    const { cand, stop, skipped } = pickNext(cands, c => canSendOutreach({ cand: c, now: now(), cfg, st }));
+    const { cand, stop, skipped } = pickNext(cands, c => canSendOutreach({ cand: c, now: now(), cfg, st }), { seq: st.outreachSeq || 0, salesEvery: cfg.salesEvery });
     if (!cand) return { action: 'idle', reason: stop || 'nobody eligible', skipped };
     const msg = await brain.composeOutreach(cand);
     const ok = checkDraft(msg.text, cand.kind === 'payment' ? cand : { ...cand, balance: 0, bills: [] });

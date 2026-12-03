@@ -127,6 +127,13 @@ await t('stop and escalation words', () => {
   ok(!needsOwner('kal tak bhej dunga'));
 });
 
+await t('a second data load really replaces the first (customers who paid drop out)', async () => {
+  const r1 = rows(); let e = await loadErp(r1);
+  ok(buildCandidates(e, cfgBase(), TUE_11).payment.some(c => c.partyId === 'A'), 'A owes at first');
+  const r2 = rows(); r2['data:payments'].push({ id: 'pay-A', partyId: 'A', date: realDay(0), amount: 12000 });
+  e = await loadErp(r2);
+  ok(!buildCandidates(e, cfgBase(), TUE_11).payment.some(c => c.partyId === 'A'), 'A paid, so no more reminders');
+});
 // ── planner ──
 await t('planner picks the right customers', async () => {
   const erp = await loadErp(rows());
@@ -155,6 +162,15 @@ await t('live mode: one message per gap, payment first, to the right number', as
   clock.t += 6 * 60000; const r3 = await agent.tick();                  // then the sales check-in for F
   eq(r3.kind, 'sales'); eq(transport.sent[2].phone, '919855555555');
   clock.t += 6 * 60000; eq((await agent.tick()).action, 'idle', 'nobody left');
+});
+await t('every 4th new conversation is a sales check-in when one is eligible', async () => {
+  const rows2 = () => { const r = rows(); r['data:parties'].push(...[1, 2, 3, 4, 5].map(i => ({ id: 'P' + i, name: 'Pay ' + i, type: 'customer', phone: '98100000' + String(10 + i), ob: 0, credit: 30 })));
+    r['data:sales'].push(...[1, 2, 3, 4, 5].map(i => ({ id: 'ps' + i, partyId: 'P' + i, date: realDay(70), total: 1000 * (i + 5), items: [{ itemName: 'W', qty: 1 }] }))); return r; };
+  const cfg = cfgBase({ rampStart: 20, maxNewPerDay: 20, maxPerHour: 20, salesEvery: 4 }), clock = { t: TUE_11 };
+  const store = openState(tmp()), transport = createFakeTransport();
+  const agent = createAgent({ cfg, loadRows: async () => rows2(), loadErp, transport, brain: createBrain({ cfg, erp: await loadErp(rows2()) }), store, now: () => clock.t, rnd: () => 0 });
+  const kinds = []; for (let i = 0; i < 8; i++) { const r = await agent.tick();  if (r.action === 'sent') kinds.push(r.kind); clock.t += 6 * 60000; }
+  eq(kinds.slice(0, 4), ['payment', 'payment', 'payment', 'sales']); eq(kinds[4], 'payment');
 });
 await t('3 failed sends in a row pauses the agent', async () => {
   const { agent, transport, clock, store } = await build();
