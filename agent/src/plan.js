@@ -56,7 +56,7 @@ export function buildCandidates(erp, cfg, now, extra = {}) {
 // Next customer to contact. Payment reminders come first, but every `salesEvery`-th new conversation is a sales
 // check-in (if one is eligible) so sales don't wait weeks behind the payment list.
 export function pickNext(cands, can, { seq = 0, salesEvery = 0 } = {}) {
-  const skipped = {}, hard = ['agent is off', 'paused by owner', 'outside business hours', 'daily limit reached', 'hourly limit reached'];
+  const skipped = {}, hard = ['agent is off', 'paused by owner', 'paused from the app', 'outside business hours', 'daily limit reached', 'hourly limit reached'];
   const preferSales = salesEvery > 0 && seq % salesEvery === salesEvery - 1;
   const order = preferSales ? [...cands.sales, ...cands.payment] : [...cands.payment, ...cands.sales];
   for (const c of order) {

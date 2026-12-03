@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const fresh = () => ({ paused: false, optouts: [], log: [], lastOut: {}, unanswered: {}, convos: {}, notes: [], escalations: [], lastSummaryYmd: '' });
+const fresh = () => ({ paused: false, appPaused: false, cloudCursor: 0, optouts: [], log: [], lastOut: {}, unanswered: {}, convos: {}, notes: [], escalations: [], lastSummaryYmd: '' });
 
 export function openState(dir) {
   fs.mkdirSync(dir, { recursive: true });
@@ -18,7 +18,7 @@ export function openState(dir) {
   const event = ev => {                                  // append-only audit trail you can read any time
     fs.appendFileSync(outbox, JSON.stringify({ at: new Date(ev.ts).toISOString(), ...ev }) + '\n');
   };
-  return { st, save, event };
+  return { st, save, event, dir };
 }
 
 export function pushConvo(st, phone, who, text, ts) {

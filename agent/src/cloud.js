@@ -1,0 +1,68 @@
+// Sends the agent's activity to the Upkaran cloud database so the "Agent" screen in the app can show it,
+// and reads the pause/resume command from that screen. All calls are small; failures are logged and retried
+// on the next round — the local outbox.jsonl is the permanent record and nothing is lost if the cloud is down.
+import fs from 'node:fs';
+
+export function createCloud({ url, serviceKey, userId = '', outboxFile, log = () => {}, fetchImpl = fetch }) {
+  const base = url.replace(/\/$/, '') + '/rest/v1';
+  const H = (extra = {}) => ({ apikey: serviceKey, Authorization: `Bearer ${serviceKey}`, 'Content-Type': 'application/json', ...extra });
+  let uid = userId, missingTables = false;
+
+  async function api(method, pathAndQuery, body, prefer) {
+    const res = await fetchImpl(base + pathAndQuery, { method, headers: H(prefer ? { Prefer: prefer } : {}), body: body === undefined ? undefined : JSON.stringify(body) });
+    if (!res.ok) {
+      const t = await res.text().catch(() => '');
+      if (/42P01|does not exist|PGRST205/.test(t)) missingTables = true;
+      throw new Error(`cloud ${method} ${pathAndQuery.split('?')[0]} → HTTP ${res.status} ${t.slice(0, 160)}`);
+    }
+    missingTables = false;
+    const txt = await res.text();
+    return txt ? JSON.parse(txt) : null;
+  }
+
+  async function userIdOf() {
+    if (uid) return uid;
+    const rows = await api('GET', '/kv_store?select=user_id&key=eq.data:parties&limit=1');
+    if (!rows || !rows.length) throw new Error('could not find the owner user in kv_store');
+    return (uid = rows[0].user_id);
+  }
+
+  const eventRow = (e, line, user_id) => ({
+    user_id, line, at: e.at, type: e.type, kind: e.kind ?? null, mode: e.mode ?? null, status: e.status ?? null, dir: e.dir ?? null,
+    party_id: e.partyId ?? null, name: e.name ?? null, phone: e.phone ?? null, text: e.text ?? null, intent: e.intent ?? null,
+    note: e.note ?? e.reason ?? e.error ?? null,
+    data: (() => { const { at, ts, type, kind, mode, status, dir, partyId, name, phone, text, intent, note, ...rest } = e; return Object.keys(rest).length ? rest : null; })(),
+  });
+
+  // Upload the outbox lines after `cursor`. Returns the new cursor.
+  async function flush(cursor) {
+    if (!fs.existsSync(outboxFile)) return cursor;
+    const lines = fs.readFileSync(outboxFile, 'utf8').split('\n').filter(Boolean);
+    if (lines.length <= cursor) return cursor;
+    const user_id = await userIdOf();
+    const batch = lines.slice(cursor, cursor + 100).map((l, i) => { try { return { e: JSON.parse(l), line: cursor + i + 1 }; } catch { return null; } }).filter(Boolean);
+    if (batch.length) {
+      await api('POST', '/agent_events?on_conflict=user_id,line', batch.map(b => eventRow(b.e, b.line, user_id)), 'resolution=ignore-duplicates,return=minimal');
+      const notes = batch.filter(b => b.e.type === 'promise').map(b => ({ user_id, line: b.line, at: b.e.at, party_id: b.e.partyId ?? null, name: b.e.name ?? null, response: b.e.response ?? null, follow_up_date: b.e.followUpDate ?? null }));
+      if (notes.length) await api('POST', '/agent_notes?on_conflict=user_id,line', notes, 'resolution=ignore-duplicates,return=minimal');
+    }
+    return Math.min(lines.length, cursor + 100);
+  }
+
+  async function heartbeat(snapshot) {
+    const user_id = await userIdOf();
+    await api('POST', '/agent_control?on_conflict=user_id', [{ user_id, heartbeat: snapshot, heartbeat_at: new Date().toISOString() }], 'resolution=merge-duplicates,return=minimal');
+  }
+
+  // Returns 'pause' | 'resume' | null, and clears it so it is applied once.
+  async function takeCommand() {
+    const user_id = await userIdOf();
+    const rows = await api('GET', `/agent_control?select=command,command_at&user_id=eq.${user_id}`);
+    const cmd = rows && rows[0] && rows[0].command;
+    if (!cmd) return null;
+    await api('PATCH', `/agent_control?user_id=eq.${user_id}`, { command: null }, 'return=minimal');
+    return ['pause', 'resume'].includes(cmd) ? cmd : null;
+  }
+
+  return { flush, heartbeat, takeCommand, get missingTables() { return missingTables; } };
+}

@@ -23,6 +23,7 @@ export function dailyLimit(cfg, st, now) {
 export function canSendOutreach({ cand, now, cfg, st }) {
   if (cfg.mode === 'off') return { ok: false, reason: 'agent is off' };
   if (st.paused) return { ok: false, reason: 'paused by owner' };
+  if (st.appPaused) return { ok: false, reason: 'paused from the app' };
   if (!cand.phone) return { ok: false, reason: 'no valid phone number' };
   if (cfg.ownerPhone && cand.phone === cfg.ownerPhone) return { ok: false, reason: 'owner number' };
   if (st.optouts.includes(cand.phone)) return { ok: false, reason: 'customer opted out' };
@@ -46,6 +47,7 @@ export function canSendOutreach({ cand, now, cfg, st }) {
 export function canReply({ phone, now, cfg, st }) {
   if (cfg.mode === 'off') return { ok: false, reason: 'agent is off' };
   if (st.paused) return { ok: false, reason: 'paused by owner' };
+  if (st.appPaused) return { ok: false, reason: 'paused from the app' };
   if (st.optouts.includes(phone)) return { ok: false, reason: 'customer opted out' };
   if (!withinReplyHours(now, cfg)) return { ok: false, reason: 'outside reply hours' };
   const today = ist(now).ymd;

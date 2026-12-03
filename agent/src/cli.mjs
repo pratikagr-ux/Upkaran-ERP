@@ -23,3 +23,20 @@ if (cmd === 'plan') {
     console.log(`── ${x.kind.toUpperCase()} → ${x.name} [written by: ${m.source}${m.aiError ? ', AI error: ' + m.aiError : ''}${m.aiRejected ? ', AI draft rejected: ' + m.aiRejected : ''}] ──\n${m.text}\n`);
   }
 }
+
+// node src/cli.mjs report [YYYY-MM-DD]  — readable view of what the agent did (or would have done) that day
+if (cmd === 'report') {
+  const { readFileSync, existsSync } = await import('node:fs');
+  const { loadConfig: lc } = await import('./config.js');
+  const f = lc().stateDir + 'outbox.jsonl';
+  if (!existsSync(f)) { console.log('Nothing yet — the agent writes its first line when it sends (or would send) a message, from 10:00 IST on a working day.'); process.exit(0); }
+  const day = file || new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
+  const rows = readFileSync(f, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(r => new Date(Date.parse(r.at) + 5.5 * 3600000).toISOString().slice(0, 10) === day);
+  const tm = r => new Date(Date.parse(r.at) + 5.5 * 3600000).toISOString().slice(11, 16);
+  console.log(`\n=== Agent activity for ${day} (${rows.length} entries) ===`);
+  for (const r of rows) {
+    if (r.type === 'message') console.log(`\n[${tm(r)}] ${r.dir === 'in' ? '⬅ FROM' : '➡ ' + (r.status === 'would-send' ? 'WOULD SEND to' : r.status === 'sent' ? 'SENT to' : r.status.toUpperCase() + ' to')} ${r.name || r.phone}  (${r.kind || 'incoming'})\n${String(r.text).split('\n').map(x => '     ' + x).join('\n')}`);
+    else console.log(`\n[${tm(r)}] · ${r.type}${r.name ? ' — ' + r.name : ''}${r.reason ? ': ' + r.reason : ''}${r.intent ? ' (' + r.intent + ')' : ''}`);
+  }
+  console.log('');
+}

@@ -5,6 +5,7 @@ import { loadErp, fetchCloudRows } from './erpData.js';
 import { createBrain } from './brain.js';
 import { openState } from './agentState.js';
 import { createAgent } from './agent.js';
+import { createCloud } from './cloud.js';
 
 const cfg = loadConfig();
 const log = (...a) => console.log(new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }), '|', ...a);
@@ -34,4 +35,23 @@ const loop = async () => {
 };
 await loop();
 setInterval(loop, 30000);
+
+// Keep the app's "Agent" screen up to date: upload new activity, send a heartbeat, and obey pause/resume from the app.
+if (!cfg.exportFile && cfg.supabaseUrl && cfg.serviceKey) {
+  const cloud = createCloud({ url: cfg.supabaseUrl, serviceKey: cfg.serviceKey, userId: cfg.ownerUserId, outboxFile: cfg.stateDir + 'outbox.jsonl', log });
+  let lastCloudErr = '';
+  const sync = async () => {
+    try {
+      const cmd = await cloud.takeCommand(); if (cmd) { agent.applyCommand(cmd); log(`command from the app: ${cmd}`); }
+      const next = await cloud.flush(store.st.cloudCursor || 0);
+      if (next !== store.st.cloudCursor) { store.st.cloudCursor = next; store.save(); }
+      await cloud.heartbeat(agent.snapshot());
+      lastCloudErr = '';
+    } catch (e) {
+      const m = String(e.message || e);
+      if (m !== lastCloudErr) { log('app sync problem (will retry):', cloud.missingTables ? 'the agent tables are missing — run supabase/agent_tables.sql in Supabase' : m); lastCloudErr = m; }
+    }
+  };
+  setInterval(sync, 20000); sync();
+}
 process.on('SIGINT', async () => { log('stopping'); await transport?.stop(); process.exit(0); });

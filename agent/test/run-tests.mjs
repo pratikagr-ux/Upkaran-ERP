@@ -9,6 +9,7 @@ import { dailyLimit, canSendOutreach, canReply, checkDraft, isStopRequest, needs
 import { buildCandidates } from '../src/plan.js';
 import { normPhone } from '../src/phone.js';
 import { parsePromise } from '../src/promise.js';
+import { createCloud } from '../src/cloud.js';
 
 let pass = 0, fail = 0;
 const t = async (name, fn) => { try { await fn(); pass++; } catch (e) { fail++; console.log('FAIL', name, '\n   ', e.message); } };
@@ -263,6 +264,68 @@ await t('daily summary goes to the owner once, after 7pm', async () => {
   b.clock.t = Date.parse('2026-12-08T13:45:00Z');                       // 7:15pm IST
   await b.agent.tick(); await b.agent.tick();
   eq(b.transport.sent.filter(m => /Agent summary/.test(m.text)).length, 1);
+});
+
+// ── app screen support ──
+const fakeDb = () => {
+  const db = { events: [], notes: [], control: { u1: { command: null, heartbeat: null } }, calls: [] };
+  db.fetch = async (url, opt = {}) => {
+    const u = new URL(url), p = u.pathname.replace('/rest/v1', ''), body = opt.body ? JSON.parse(opt.body) : null; db.calls.push(opt.method + ' ' + p);
+    const ok = (data, status = 200) => ({ ok: true, status, text: async () => (data === null ? '' : JSON.stringify(data)) });
+    if (p === '/kv_store') return ok([{ user_id: 'u1' }]);
+    if (p === '/agent_events') { for (const r of body) if (!db.events.some(e => e.line === r.line)) db.events.push(r); return ok(null, 201); }
+    if (p === '/agent_notes') { for (const r of body) if (!db.notes.some(e => e.line === r.line)) db.notes.push(r); return ok(null, 201); }
+    if (p === '/agent_control' && opt.method === 'POST') { Object.assign(db.control.u1, { heartbeat: body[0].heartbeat }); return ok(null, 201); }
+    if (p === '/agent_control' && opt.method === 'GET') return ok([{ command: db.control.u1.command }]);
+    if (p === '/agent_control' && opt.method === 'PATCH') { Object.assign(db.control.u1, body); return ok(null, 204); }
+    return { ok: false, status: 404, text: async () => 'unknown ' + p };
+  };
+  return db;
+};
+await t('uploads outbox lines to the cloud once, in order, and notes promises', async () => {
+  const dir = tmp(), file = path.join(dir, 'outbox.jsonl'); const db = fakeDb();
+  const mk = o => JSON.stringify({ at: '2026-12-08T05:30:00.000Z', ...o });
+  fs.writeFileSync(file, [mk({ type: 'message', dir: 'out', kind: 'payment', mode: 'shadow', status: 'would-send', phone: '919811111111', name: 'Alpha', text: 'hi' }),
+    mk({ type: 'promise', partyId: 'A', name: 'Alpha', response: 'kal dunga', followUpDate: '2026-12-09' }), mk({ type: 'escalation', name: 'Beta', text: 'galat', note: 'dispute' })].join('\n') + '\n');
+  const cloud = createCloud({ url: 'https://x.supabase.co', serviceKey: 'k', outboxFile: file, fetchImpl: db.fetch });
+  let cur = await cloud.flush(0); eq(cur, 3); eq(db.events.length, 3); eq(db.events[0].line, 1); eq(db.events[0].user_id, 'u1'); eq(db.events[0].status, 'would-send');
+  eq(db.notes.length, 1); eq(db.notes[0].follow_up_date, '2026-12-09');
+  cur = await cloud.flush(cur); eq(db.events.length, 3, 'nothing re-sent');
+  fs.appendFileSync(file, mk({ type: 'message', dir: 'in', phone: '919811111111', text: 'ok' }) + '\n');
+  cur = await cloud.flush(0); eq(db.events.length, 4, 're-upload from 0 is harmless (duplicates ignored)');
+});
+await t('a failing cloud keeps the cursor so nothing is lost', async () => {
+  const dir = tmp(), file = path.join(dir, 'outbox.jsonl'); fs.writeFileSync(file, JSON.stringify({ at: '2026-12-08T05:30:00Z', type: 'message' }) + '\n');
+  const cloud = createCloud({ url: 'https://x.supabase.co', serviceKey: 'k', userId: 'u1', outboxFile: file, fetchImpl: async () => ({ ok: false, status: 500, text: async () => 'boom' }) });
+  let threw = false; try { await cloud.flush(0); } catch { threw = true; } ok(threw);
+});
+await t('missing tables are recognised', async () => {
+  const cloud = createCloud({ url: 'https://x.supabase.co', serviceKey: 'k', userId: 'u1', outboxFile: '/nonexistent', fetchImpl: async () => ({ ok: false, status: 404, text: async () => '{"code":"42P01","message":"relation does not exist"}' }) });
+  try { await cloud.takeCommand(); } catch {} ok(cloud.missingTables);
+});
+await t('pause / resume commands from the app are applied once', async () => {
+  const db = fakeDb(); db.control.u1.command = 'pause';
+  const cloud = createCloud({ url: 'https://x.supabase.co', serviceKey: 'k', userId: 'u1', outboxFile: '/x', fetchImpl: db.fetch });
+  eq(await cloud.takeCommand(), 'pause'); eq(await cloud.takeCommand(), null, 'cleared after being read');
+  db.control.u1.command = 'selfdestruct'; eq(await cloud.takeCommand(), null, 'unknown commands ignored');
+});
+await t('app pause stops sending; resume clears every pause; snapshot reports it', async () => {
+  const { agent, transport, clock, store } = await build();
+  agent.applyCommand('pause'); eq((await agent.tick()).reason, 'paused from the app'); eq(transport.sent.length, 0);
+  eq(agent.snapshot().pausedBy, 'app'); eq(agent.snapshot().paused, true);
+  store.st.paused = true; agent.applyCommand('resume'); eq(store.st.paused, false); eq(store.st.appPaused, false);
+  clock.t += 6 * 60000; eq((await agent.tick()).action, 'sent');
+  const s = agent.snapshot(); eq(s.today.payment, 1); eq(s.mode, 'live'); ok(s.candidates.payment >= 2); eq(s.limitToday, 3);
+});
+await t('promises and escalations are written to the outbox for the app', async () => {
+  const ai = fakeAI(); ai.next = { intent: 'promise_to_pay', promise_date: '2026-12-12', reply_text: '', note: 'x' };
+  const b = await inboundSetup(ai);
+  await b.agent.handleInbound({ phone: '919811111111', text: 'shanivar ko dunga' });
+  const ob = fs.readFileSync(path.join(b.store.dir, 'outbox.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
+  ok(ob.some(e => e.type === 'promise' && e.followUpDate === '2026-12-12' && e.name === 'Alpha Traders'));
+  const b2 = await inboundSetup(null); await b2.agent.handleInbound({ phone: '919811111111', text: 'bill galat hai' });
+  const ob2 = fs.readFileSync(path.join(b2.store.dir, 'outbox.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
+  ok(ob2.some(e => e.type === 'escalation' && e.text === 'bill galat hai'));
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

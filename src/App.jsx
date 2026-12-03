@@ -14,6 +14,7 @@ import { DB } from './db.js';
 import { startBackups, runBackup, listBackups, loadBackup, compareWithCurrent, restoreMissing, restoreReplace, downloadBackupFile, downloadLocalCopy, labelFor } from './backup.js';
 import { supabase } from './supabaseClient.js';
 import SourcingModule from './Sourcing.jsx';
+import AgentModule from './AgentScreen.jsx';
 import BankImportModal from './BankImport.jsx';
 import { state, save, loadAll, updatePartyPhone, getBestRate, gPS, getPrevItems, parseQty, parseResponse, getAccBal, getSupplierBal, getCustomerBal, getPartyNetBal, getPartyBills, getSupplierBills, getBestPurchRate, getAllCustomerMetrics, getAllVendorMetrics, getExpenseReport, setCategoryBiz, getCategorySubLedger, getAllItemRows, getItemMetrics, getAllItemMetrics, getExpectedStockMap, getReservedStockMap, getFifoStockMap, getItemLandingCost, getFifoSaleMarginMap, getFifoSaleCosts, getFifoProfitInRange, getExpensesInRange, hideFromDashboardOOS, unhideFromDashboardOOS, getReorderItems, setReorderLevel, getSaleProfitAnalysis, getItemMarginByParty, getProfitBreakdownInRange, getCustomerProfitSummary, getRecentModeSaleRate, getMonthlyBI, getMonthlyBIByCategory, getSalesProfitByCategory, getPnL, getBalanceSheet, getRepairExpenseTotal, splitPosNegItems, recordCityTransport, getTopTransportersForCity, getAllTransporterNames, subscribeLive, isExternalNotify, getItemCustomerName, setItemCustomerName, PARTY_INVOICES, PARTY_HISTORY, SUPPLIER_HISTORY, ACCOUNT_OB, ACCOUNT_HISTORY, applyTemplate, DEFAULT_TEMPLATES, describeOrder, getSalesFollowupCandidates, hideSalesFollowup, unhideSalesFollowup, getLastSupplierForItem, hideCategoryFromAnalytics, unhideCategoryFromAnalytics } from './store.js';
 
@@ -665,6 +666,7 @@ const NAV = [
   {id:'orders',     label:'Sales Order', icon:<SvgIcon d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2" d2="M9 5a2 2 0 012-2h2a2 2 0 012 2v0a2 2 0 01-2 2h-2a2 2 0 01-2-2v0z"/>},
   {id:'outstanding',label:'Outstanding', icon:<SvgIcon d="M12 2a10 10 0 110 20A10 10 0 0112 2z" d2="M12 6v6l4 2"/>},
   {id:'sales-followup',label:'Sales Follow-up', icon:<SvgIcon d="M23 4v6h-6" d2="M1 20v-6h6M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/>},
+  {id:'agent',      label:'WhatsApp Agent', icon:<SvgIcon d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/>},
   {id:'parties',    label:'Parties',     icon:<SvgIcon d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2" d2="M9 11a4 4 0 100-8 4 4 0 000 8zm8 2c1.66 0 3 1.34 3 3v2"/>},
   {id:'items',      label:'Inventory',   icon:<SvgIcon d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16zM3.27 6.96L12 12.01l8.73-5.05M12 22.08V12"/>},
   {id:'accounts',   label:'Accounts',    icon:<SvgIcon d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"/>},
@@ -682,7 +684,7 @@ const NAV = [
 // Modules that expose cost/margin/profit figures or team management — hidden
 // from the nav and blocked (restricted-access message instead of content)
 // for the 'staff' role. See useRole()/computeRole() above.
-const OWNER_ONLY_NAV = new Set(['accounts','reports','insights','team','profit','sourcing']);
+const OWNER_ONLY_NAV = new Set(['accounts','reports','insights','team','profit','sourcing','agent']);
 
 // Curated 4-tab set for the mobile bottom tab bar — a deliberate subset of
 // NAV (not NAV.slice(0,5)), in a fixed order chosen for what's reached most
@@ -12343,6 +12345,7 @@ function App(){
       case'profit':     return role==='owner'?<ProfitAnalysisModule/>:<RestrictedAccess/>;
       case'team':       return role==='owner'?<TeamModule/>:<RestrictedAccess/>;
       case'sourcing':   return role==='owner'?<SourcingModule/>:<RestrictedAccess/>;
+      case'agent':      return role==='owner'?<AgentModule/>:<RestrictedAccess/>;
       case'sales-log':  return <SalesLog/>;
       case'deliveries': return <DeliveriesModule/>;
       case'purch-log':  return <PurchLog/>;
