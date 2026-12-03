@@ -38,7 +38,8 @@ await t('matcher: the exact taps in order unlock', async () => { const x = mk();
 await t('matcher: wrong cell, wrong order, too slow, too short do nothing', async () => {
   let x = mk(); for (const [i, c] of [...SECRET.slice(0, 6), 9].entries()) { x.at(i * 500); await x.m.tap(c); } eq(x.hits(), 0, 'wrong last cell');
   x = mk(); for (const [i, c] of [...SECRET].reverse().entries()) { x.at(i * 500); await x.m.tap(c); } eq(x.hits(), 0, 'reversed');
-  x = mk(); for (const [i, c] of SECRET.entries()) { x.at(i * 5000); await x.m.tap(c); } eq(x.hits(), 0, 'taps more than 3.5 s apart');
+  x = mk(); for (const [i, c] of SECRET.entries()) { x.at(i * 12000); await x.m.tap(c); } eq(x.hits(), 0, 'taps more than 10 s apart');
+  x = mk(); for (const [i, c] of SECRET.entries()) { x.at(i * 6000); await x.m.tap(c); } eq(x.hits(), 1, 'a slow 6 s between taps is fine');
   x = mk(); for (const [i, c] of SECRET.slice(0, 6).entries()) { x.at(i * 500); await x.m.tap(c); } eq(x.hits(), 0, 'one tap short');
 });
 await t('matcher: playing normally first, then the secret, still unlocks; slides along', async () => {
@@ -46,8 +47,14 @@ await t('matcher: playing normally first, then the secret, still unlocks; slides
   eq(x.hits(), 0); for (const c of SECRET) { x.at(t += 400); await x.m.tap(c); } eq(x.hits(), 1, 'unlocked after random taps');
 });
 await t('matcher: a pause in the middle restarts the window; reset clears it', async () => {
-  const x = mk(); let t = 0; for (const c of SECRET.slice(0, 3)) { x.at(t += 400); await x.m.tap(c); } t += 10000; for (const c of SECRET.slice(3)) { x.at(t += 400); await x.m.tap(c); } eq(x.hits(), 0);
+  const x = mk(); let t = 0; for (const c of SECRET.slice(0, 3)) { x.at(t += 400); await x.m.tap(c); } t += 20000; for (const c of SECRET.slice(3)) { x.at(t += 400); await x.m.tap(c); } eq(x.hits(), 0);
   const y = mk(); t = 0; for (const c of SECRET.slice(0, 6)) { y.at(t += 300); await y.m.tap(c); } y.m.reset(); y.at(t += 300); await y.m.tap(SECRET[6]); eq(y.hits(), 0);
+});
+await t('matcher reports progress for debugging, and a failing check does not crash', async () => {
+  const log = []; const x = mk({ debug: d => log.push(d) }); for (const [i, c] of SECRET.entries()) { x.at(i * 500); await x.m.tap(c); }
+  ok(log.length === 7 && log[0].taps === 1 && log.at(-1).matched === true, JSON.stringify(log.at(-1)));
+  const y = mk({ debug: d => log.push(d), check: async () => { throw new Error('subtle missing'); } }); for (const [i, c] of SECRET.entries()) { y.at(i * 500); await y.m.tap(c); }
+  ok(log.some(d => d.error === 'subtle missing') && y.hits() === 0);
 });
 await t('matcher with the real hash', async () => {
   const v = await makeVerifier(SECRET, { iters: 1000 }); let hits = 0, clock = 0; const m = createMatcher({ verifier: v, onMatch: () => hits++, now: () => clock });

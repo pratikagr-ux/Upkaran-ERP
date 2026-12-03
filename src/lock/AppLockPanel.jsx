@@ -35,7 +35,7 @@ function Recorder({ title, hint, showOrder, onDone, onCancel, doneLabel = 'Next'
 export default function AppLockPanel() {
   const { toast, TC } = useToast();
   const enabled = useLockEnabled();
-  const [flow, setFlow] = useState(null);          // null | 'new1' | 'new2' | 'check-change' | 'check-off'
+  const [flow, setFlow] = useState(null);          // null | 'new1' | 'new2' | 'check-change' | 'check-off' | 'test'
   const [first, setFirst] = useState([]);
   const [msg, setMsg] = useState('');
   const [relock, setRelock] = useState(getPrefs().relockMin);
@@ -59,6 +59,7 @@ export default function AppLockPanel() {
       <div style={{ fontSize: 12, color: C.sub, marginBottom: 10 }}>Your sequence has <b style={{ color: C.txt }}>{v?.n}</b> taps ({strengthLabel(v?.n)}). Set {v ? new Date(v.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : ''}. The same sequence works on every device you sign in on.</div>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
         <Btn size="sm" onClick={lockNow}>🔒 Lock now</Btn>
+        <Btn size="sm" variant="secondary" onClick={() => { setMsg(''); setFlow('test'); }}>Test my sequence</Btn>
         <Btn size="sm" variant="secondary" onClick={() => { setMsg(''); setFlow('check-change'); }}>Change sequence</Btn>
         <Btn size="sm" variant="danger" onClick={() => { setMsg(''); setFlow('check-off'); }}>Turn off</Btn>
       </div>
@@ -83,6 +84,9 @@ export default function AppLockPanel() {
       }} />}
     {flow === 'check-change' && <Recorder title="Enter your current sequence" showOrder={false} doneLabel="Continue" onCancel={stop} hint="Tap your current secret cells in order."
       onDone={c => verifyThen(c, () => setFlow('new1'))} />}
+    {flow === 'test' && <Recorder title="Test your sequence" showOrder={false} doneLabel="Check" onCancel={stop}
+      hint="Tap your secret cells in order, then press Check. This only tells you whether it matches; nothing is locked or changed."
+      onDone={async c => { const good = await checkSecret(c, readVerifier()); setMsg(good ? '' : 'That does not match your sequence.'); if (good) { toast('✓ That is your sequence'); stop(); } }} />}
     {flow === 'check-off' && <Recorder title="Enter your current sequence to turn the lock off" showOrder={false} doneLabel="Turn off" onCancel={stop} hint="Tap your current secret cells in order."
       onDone={c => verifyThen(c, async () => { await disableLock(); stop(); toast('App lock is off'); })} />}
   </div>;

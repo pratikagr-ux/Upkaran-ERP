@@ -2,7 +2,7 @@
 //   • only a slow salted hash is ever stored (PBKDF2), never the cells
 //   • the matcher watches a sliding window of the last N taps, so playing the game can't "fail" and gives no feedback
 //   • taps more than GAP_MS apart start a new window; typing digits is not a tap
-export const GAP_MS = 3500;
+export const GAP_MS = 10000;     // generous: there is no feedback while tapping, so hunting for the next cell must not break the sequence
 export const MIN_TAPS = 6, MAX_TAPS = 14;
 const enc = new TextEncoder();
 const toB64 = bytes => btoa(String.fromCharCode(...bytes));
@@ -28,16 +28,19 @@ export async function checkSecret(cells, verifier) {
 export const strengthBits = n => Math.round(Math.log2(81) * n);
 export const strengthLabel = n => n < 6 ? 'too short' : n < 7 ? 'fair' : n < 9 ? 'good' : 'strong';
 
-export function createMatcher({ verifier, onMatch = () => {}, gapMs = GAP_MS, now = () => Date.now(), check = checkSecret }) {
+export function createMatcher({ verifier, onMatch = () => {}, gapMs = GAP_MS, now = () => Date.now(), check = checkSecret, debug = null }) {
   let win = [];
   return {
     async tap(cell) {
       if (!verifier) return false;
       const t = now();
-      if (win.length && t - win[win.length - 1].t > gapMs) win = [];
+      let restarted = false;
+      if (win.length && t - win[win.length - 1].t > gapMs) { win = []; restarted = true; }
       win.push({ cell, t }); if (win.length > verifier.n) win.shift();
-      if (win.length < verifier.n) return false;
-      const ok = await check(win.map(w => w.cell), verifier);
+      if (win.length < verifier.n) { debug && debug({ taps: win.length, need: verifier.n, restarted }); return false; }
+      let ok = false;
+      try { ok = await check(win.map(w => w.cell), verifier); } catch (e) { debug && debug({ error: String(e && e.message || e) }); return false; }
+      debug && debug({ taps: win.length, need: verifier.n, restarted, matched: ok });
       if (ok) { win = []; onMatch(); }
       return ok;
     },

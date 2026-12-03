@@ -61,7 +61,8 @@ export default function LockGate({ children }) {
     return () => { document.title = title.current || document.title; document.documentElement.style.overflow = prev; };
   }, [locked]);
 
-  const matcher = useMemo(() => createMatcher({ verifier, onMatch: () => setLocked(false) }), [verifier && verifier.hash]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const matcher = useMemo(() => createMatcher({ verifier, onMatch: () => setLocked(false),
+    debug: (() => { try { return localStorage.getItem('__lockDebug') === '1' ? d => console.info('[lock]', JSON.stringify(d)) : null; } catch { return null; } })() }), [verifier && verifier.hash]);   // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!locked) matcher.reset(); }, [locked, matcher]);
 
   const wrap = useRef(null);
