@@ -15,6 +15,8 @@ import { startBackups, runBackup, listBackups, loadBackup, compareWithCurrent, r
 import { supabase } from './supabaseClient.js';
 import SourcingModule from './Sourcing.jsx';
 import AgentModule from './AgentScreen.jsx';
+import AppLockPanel from './lock/AppLockPanel.jsx';
+import { useLockEnabled, lockNow } from './lock/lockStore.js';
 import BankImportModal from './BankImport.jsx';
 import { state, save, loadAll, updatePartyPhone, getBestRate, gPS, getPrevItems, parseQty, parseResponse, getAccBal, getSupplierBal, getCustomerBal, getPartyNetBal, getPartyBills, getSupplierBills, getBestPurchRate, getAllCustomerMetrics, getAllVendorMetrics, getExpenseReport, setCategoryBiz, getCategorySubLedger, getAllItemRows, getItemMetrics, getAllItemMetrics, getExpectedStockMap, getReservedStockMap, getFifoStockMap, getItemLandingCost, getFifoSaleMarginMap, getFifoSaleCosts, getFifoProfitInRange, getExpensesInRange, hideFromDashboardOOS, unhideFromDashboardOOS, getReorderItems, setReorderLevel, getSaleProfitAnalysis, getItemMarginByParty, getProfitBreakdownInRange, getCustomerProfitSummary, getRecentModeSaleRate, getMonthlyBI, getMonthlyBIByCategory, getSalesProfitByCategory, getPnL, getBalanceSheet, getRepairExpenseTotal, splitPosNegItems, recordCityTransport, getTopTransportersForCity, getAllTransporterNames, subscribeLive, isExternalNotify, getItemCustomerName, setItemCustomerName, PARTY_INVOICES, PARTY_HISTORY, SUPPLIER_HISTORY, ACCOUNT_OB, ACCOUNT_HISTORY, applyTemplate, DEFAULT_TEMPLATES, describeOrder, getSalesFollowupCandidates, hideSalesFollowup, unhideSalesFollowup, getLastSupplierForItem, hideCategoryFromAnalytics, unhideCategoryFromAnalytics } from './store.js';
 
@@ -11575,6 +11577,7 @@ function Settings(){
     <CloudSyncPanel/>
     <BackupPanel/>
     <NotificationsPanel/>
+    <AppLockPanel/>
     <BackupRestore/>
   </div>;
 }
@@ -12201,6 +12204,7 @@ function App(){
   // still runs fully local with no login gate at all.
   const[authed,setAuthed]=useState(!supabase);
   const mobile=useIsMobile();
+  const lockOn=useLockEnabled();   // shows the 🔒 button in the sidebar only when App lock is set up
   // Desktop: true = sidebar expanded (220px) vs collapsed to icon rail (56px).
   // Mobile: true = drawer open vs closed — starts closed so it doesn't cover
   // the screen on load.
@@ -12413,6 +12417,8 @@ function App(){
             <div style={{fontSize:11,fontWeight:600,color:'rgba(255,255,255,.6)',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>Pratik Agrawal</div>
             <div style={{fontSize:10,color:'rgba(255,255,255,.25)'}}>Raipur · CG</div>
           </div>}
+          {lockOn&&<button onClick={lockNow} title="Lock now" aria-label="Lock now"
+            style={{background:'rgba(255,255,255,.07)',border:'none',borderRadius:6,cursor:'pointer',padding:'4px 7px',color:'rgba(255,255,255,.55)',flexShrink:0,fontSize:13}}>🔒</button>}
           <button onClick={()=>setSideOpen(o=>!o)} title={sideOpen?'Collapse':'Expand'}
             style={{background:'rgba(255,255,255,.07)',border:'none',borderRadius:6,
               cursor:'pointer',padding:'5px 7px',display:'flex',alignItems:'center',

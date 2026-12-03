@@ -7,7 +7,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "test:sync": "node scripts/test-sync.mjs",
-    "test:bank": "node scripts/test-bank.mjs"
+    "test:bank": "node scripts/test-bank.mjs",
+    "test:lock": "node scripts/test-lock.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.118.0",

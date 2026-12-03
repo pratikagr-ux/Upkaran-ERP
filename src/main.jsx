@@ -1,6 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
+import LockGate from './lock/LockGate.jsx';
 
 // Show any crash directly on screen
 class ErrorBoundary extends React.Component {
@@ -23,7 +24,7 @@ class ErrorBoundary extends React.Component {
 }
 
 createRoot(document.getElementById('root')).render(
-  <ErrorBoundary><App /></ErrorBoundary>
+  <ErrorBoundary><LockGate><App /></LockGate></ErrorBoundary>
 );
 
 // Registers public/sw.js so sound notifications (new sale order / new
