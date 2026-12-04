@@ -10,7 +10,10 @@ import { audienceParties, DEFAULT_AUDIENCE, ROLE_LABELS } from './agentRules.mjs
 
 const inp = { padding: '7px 10px', border: `1px solid ${C.bdr}`, borderRadius: 7, fontFamily: 'inherit', fontSize: 13, boxSizing: 'border-box' };
 const card = { background: C.surf, border: `1px solid ${C.bdr}`, borderRadius: 10, padding: 16, marginBottom: 14 };
-const empty = () => ({ id: null, caption: '', image_url: '', item_id: '', audience: { ...DEFAULT_AUDIENCE, roles: [...DEFAULT_AUDIENCE.roles] }, when: 'asap', at: '', withRate: false });
+const ALL_DAYS = [1, 2, 3, 4, 5, 6, 0], DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const empty = () => ({ id: null, caption: '', image_url: '', item_id: '', audience: { ...DEFAULT_AUDIENCE, roles: [...DEFAULT_AUDIENCE.roles] }, when: 'asap', at: '', withRate: false, days: [...ALL_DAYS], time: '' });
+const istYmd = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+const daysLabel = d => !d || d.length === 7 ? 'every day' : ALL_DAYS.filter(x => d.includes(x)).map(x => DAY_SHORT[x]).join(', ');
 const STATUS = {
   draft: ['Draft', 'gray'], approved: ['Waiting to post', 'amber'], posting: ['Posting…', 'blue'], posted: ['Posted', 'green'],
   'would-post': ['Shadow: would post', 'amber'], failed: ['Failed', 'red'], cancelled: ['Cancelled', 'gray'],
@@ -43,7 +46,7 @@ export default function AgentPosts({ shadow }) {
 
   const load = useCallback(async () => {
     if (!supabase) return;
-    const { data, error } = await supabase.from('agent_posts').select('*').order('created_at', { ascending: false }).limit(15);
+    const { data, error } = await supabase.from('agent_posts').select('*').order('created_at', { ascending: false }).limit(60);
     if (error) { const m = /42P01|PGRST205|does not exist|schema cache/i.test((error.code || '') + ' ' + error.message); setMissing(m); setErr(m ? '' : error.message); return; }
     setMissing(false); setErr(''); setPosts(data || []);
   }, []);
@@ -83,24 +86,27 @@ export default function AgentPosts({ shadow }) {
   const save = async approve => {
     if (!f.image_url) { toast('Add a photo first', 'error'); return; }
     if (approve && f.when === 'at' && (!f.at || isNaN(Date.parse(f.at)))) { toast('Choose the date and time', 'error'); return; }
-    if (approve && !window.confirm(`Post this to about ${viewers} people${f.audience.mode === 'all' ? ' (plus other contacts WhatsApp has told the agent about)' : ''}${shadow ? '?\n\nThe agent is in shadow mode, so it will only record "would post".' : '?'}`)) return;
+    if (f.when === 'daily' && !f.days.length) { toast('Pick at least one day', 'error'); return; }
+    if (approve && !window.confirm(`${f.when === 'daily' ? `Add to the daily set: posted ${daysLabel(f.days)}${f.time ? ' from ' + f.time : ''}, to` : 'Post this to'} about ${viewers} people${f.audience.mode === 'all' ? ' (plus other contacts WhatsApp has told the agent about)' : ''}${shadow ? '?\n\nThe agent is in shadow mode, so it will only record "would post".' : '?'}`)) return;
     const s = await DB.getSession(); if (!s) { toast('Sign in again first', 'error'); return; }
     setBusy(true);
     const row = { caption: f.caption.trim(), image_url: f.image_url, item_id: f.item_id || null, audience: f.audience,
-      schedule_at: approve && f.when === 'at' ? new Date(f.at).toISOString() : null, status: approve ? 'approved' : 'draft' };
+      schedule_at: approve && f.when === 'at' ? new Date(f.at).toISOString() : null, status: approve ? 'approved' : 'draft',
+      ...(f.when === 'daily' ? { repeat: { days: f.days, time: f.time || null }, active: true } : f.wasDaily ? { repeat: null } : {}) };   // new columns only when used (works before the SQL is re-run)
     const { error } = f.id ? await supabase.from('agent_posts').update(row).eq('id', f.id) : await supabase.from('agent_posts').insert({ user_id: s.user.id, ...row });
     setBusy(false);
     if (error) { toast(error.message, 'error'); return; }
-    toast(approve ? 'Approved — the agent will post it when it next can' : 'Draft saved'); setF(empty()); load();
+    toast(approve ? (f.when === 'daily' ? 'Added to the daily set' : 'Approved — the agent will post it when it next can') : 'Draft saved'); setF(empty()); load();
   };
   const patch = async (p, values, msg, onlyIf) => {
     let q = supabase.from('agent_posts').update(values).eq('id', p.id); if (onlyIf) q = q.eq('status', onlyIf);
     const { error } = await q; if (error) toast(error.message, 'error'); else { toast(msg); load(); }
   };
   const remove = async p => { if (!window.confirm('Delete this post from the list?')) return; const { error } = await supabase.from('agent_posts').delete().eq('id', p.id); if (error) toast(error.message, 'error'); else load(); };
-  const edit = p => { setF({ id: p.id, caption: p.caption || '', image_url: p.image_url || '', item_id: p.item_id || '', audience: p.audience || { ...DEFAULT_AUDIENCE }, when: p.schedule_at ? 'at' : 'asap', at: p.schedule_at ? new Date(p.schedule_at).toISOString().slice(0, 16) : '', withRate: false }); window.scrollTo?.(0, 0); };
+  const edit = p => { setF({ id: p.id, caption: p.caption || '', image_url: p.image_url || '', item_id: p.item_id || '', audience: p.audience || { ...DEFAULT_AUDIENCE }, when: p.repeat ? 'daily' : p.schedule_at ? 'at' : 'asap', wasDaily: !!p.repeat, days: p.repeat?.days || [...ALL_DAYS], time: p.repeat?.time || '', at: p.schedule_at ? new Date(p.schedule_at).toISOString().slice(0, 16) : '', withRate: false }); window.scrollTo?.(0, 0); };
   const again = p => { setF({ ...edit0(p), id: null }); toast('Copied into the form — edit it and approve'); };
-  const edit0 = p => ({ id: null, caption: p.caption || '', image_url: p.image_url || '', item_id: p.item_id || '', audience: p.audience || { ...DEFAULT_AUDIENCE }, when: 'asap', at: '', withRate: false });
+  const edit0 = p => ({ id: null, caption: p.caption || '', image_url: p.image_url || '', item_id: p.item_id || '', audience: p.audience || { ...DEFAULT_AUDIENCE }, when: 'asap', at: '', withRate: false, days: [...ALL_DAYS], time: '' });
+  const daily = posts.filter(p => p.repeat && ['approved', 'draft'].includes(p.status)), oneTime = posts.filter(p => !daily.includes(p)).slice(0, 15), todayIst = istYmd();
 
   const audLabel = a => (a && a.mode === 'all' ? 'Everyone I can reach' : 'Only people in my ERP') + ' · ' + ((a && a.roles) || DEFAULT_AUDIENCE.roles).map(r => ({ customer: 'customers', both: 'both-role', supplier: 'suppliers', transporter: 'transporters' }[r])).join(', ');
 
@@ -116,7 +122,7 @@ export default function AgentPosts({ shadow }) {
       {err && <div style={{ color: C.red, fontSize: 12, marginBottom: 8 }}>{err}</div>}
       {!missing && <>
         <div style={{ fontSize: 12, color: C.sub, marginBottom: 10 }}>
-          Nothing is posted until you approve it. The agent posts approved items one at a time during business hours, and no more than its daily limit.
+          Nothing is posted until you approve it. Posts in the <b>daily set</b> go out every day (on the days you pick) once approved; one-time posts go out once. The agent posts one at a time, with a gap between posts and no more than its daily limit (Settings).
           {shadow && <b style={{ color: C.blue }}> The agent is in shadow mode: approved posts are only recorded as “Shadow: would post”, nothing reaches WhatsApp.</b>}
         </div>
 
@@ -162,17 +168,44 @@ export default function AgentPosts({ shadow }) {
             <label style={{ fontSize: 13, display: 'flex', gap: 6, alignItems: 'center' }}><input type="radio" name="when" checked={f.when === 'asap'} onChange={() => setF(x => ({ ...x, when: 'asap' }))} /> As soon as the agent can</label>
             <label style={{ fontSize: 13, display: 'flex', gap: 6, alignItems: 'center' }}><input type="radio" name="when" checked={f.when === 'at'} onChange={() => setF(x => ({ ...x, when: 'at' }))} /> At
               <input type="datetime-local" value={f.at} disabled={f.when !== 'at'} onChange={e => setF(x => ({ ...x, at: e.target.value }))} style={{ ...inp, padding: '4px 8px' }} /></label>
+            <label style={{ fontSize: 13, display: 'flex', gap: 6, alignItems: 'center' }}><input type="radio" name="when" checked={f.when === 'daily'} onChange={() => setF(x => ({ ...x, when: 'daily' }))} /> Daily set — repeat it</label>
           </div>
+          {f.when === 'daily' && <div style={{ marginTop: 8, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 12 }}>
+            {ALL_DAYS.map(d => <button key={d} type="button" onClick={() => setF(x => ({ ...x, days: x.days.includes(d) ? x.days.filter(y => y !== d) : [...x.days, d] }))}
+              style={{ padding: '4px 9px', borderRadius: 14, border: `1.5px solid ${f.days.includes(d) ? C.blue : C.bdr}`, background: f.days.includes(d) ? C.blue + '15' : 'transparent', color: f.days.includes(d) ? C.blue : C.sub, cursor: 'pointer', fontFamily: 'inherit', fontSize: 12, fontWeight: 600 }}>{DAY_SHORT[d]}</button>)}
+            <span style={{ marginLeft: 8 }}>from</span><input type="time" value={f.time} onChange={e => setF(x => ({ ...x, time: e.target.value }))} style={{ ...inp, padding: '4px 8px' }} />
+            <span style={{ color: C.sub }}>(empty = as early as possible)</span>
+          </div>}
           <div style={{ marginTop: 12, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <Btn variant="secondary" onClick={() => save(false)} disabled={busy || uploading}>Save as draft</Btn>
-            <Btn onClick={() => save(true)} disabled={busy || uploading}>✓ Approve &amp; post</Btn>
+            <Btn onClick={() => save(true)} disabled={busy || uploading}>{f.when === 'daily' ? '✓ Add to daily set' : '✓ Approve & post'}</Btn>
             {f.id && <Btn variant="ghost" onClick={() => setF(empty())}>Cancel edit</Btn>}
           </div>
         </div>
 
-        <div style={{ fontWeight: 700, marginBottom: 6 }}>Your posts</div>
-        {!posts.length && <div style={{ fontSize: 13, color: C.sub }}>No posts yet.</div>}
-        {posts.map((p, idx) => { const [label, color] = STATUS[p.status] || [p.status, 'gray']; return <div key={p.id} style={{ display: 'flex', gap: 10, padding: '10px 0', borderTop: `1px solid ${C.bdr}` }}>
+        {daily.length > 0 && <div style={{ marginBottom: 14 }}>
+          <div style={{ fontWeight: 700, marginBottom: 6 }}>Daily set <span style={{ fontWeight: 500, fontSize: 12, color: C.sub }}>— {daily.filter(p => p.status === 'approved' && p.active !== false).length} active</span></div>
+          {daily.map(p => <div key={p.id} style={{ display: 'flex', gap: 10, padding: '8px 0', borderTop: `1px solid ${C.bdr}`, opacity: p.active === false ? 0.6 : 1 }}>
+            {p.image_url ? <img src={p.image_url} alt="" loading="lazy" style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 8, flexShrink: 0 }} /> : <div style={{ width: 48, height: 48, background: C.bg, borderRadius: 8, flexShrink: 0 }} />}
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 11, color: C.sub }}>
+                {p.status === 'draft' ? <Badge v="Draft" color="gray" /> : p.active === false ? <Badge v="Paused" color="gray" /> : p.last_day === todayIst ? <Badge v="Posted today" color="green" /> : <Badge v="Waiting for today" color="amber" />}
+                <span>{daysLabel(p.repeat.days)}{p.repeat.time ? ' · from ' + p.repeat.time : ''} · {audLabel(p.audience)}{p.times ? ` · posted ${p.times}×` : ''}</span>
+              </div>
+              <div style={{ fontSize: 13, margin: '3px 0', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>{p.caption || <i style={{ color: C.sub }}>(no caption)</i>}</div>
+              {p.error && <div style={{ fontSize: 12, color: C.red }}>{p.error}</div>}
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <Btn size="sm" variant="secondary" onClick={() => edit(p)}>Edit</Btn>
+                {p.status === 'draft' && <Btn size="sm" onClick={() => patch(p, { status: 'approved', active: true }, 'Added to the daily set', 'draft')}>Approve</Btn>}
+                {p.status === 'approved' && (p.active === false ? <Btn size="sm" variant="success" onClick={() => patch(p, { active: true }, 'Resumed')}>Resume</Btn> : <Btn size="sm" variant="amber" onClick={() => patch(p, { active: false }, 'Paused')}>Pause</Btn>)}
+                <Btn size="sm" variant="ghost" onClick={() => { if (window.confirm('Remove this post from the daily set?')) patch(p, { status: 'cancelled' }, 'Removed from the daily set'); }}>Remove</Btn>
+              </div>
+            </div>
+          </div>)}
+        </div>}
+        <div style={{ fontWeight: 700, marginBottom: 6 }}>One-time posts</div>
+        {!oneTime.length && <div style={{ fontSize: 13, color: C.sub }}>No posts yet.</div>}
+        {oneTime.map((p, idx) => { const [label, color] = STATUS[p.status] || [p.status, 'gray']; return <div key={p.id} style={{ display: 'flex', gap: 10, padding: '10px 0', borderTop: `1px solid ${C.bdr}` }}>
           {p.image_url && idx < 8 ? <img src={p.image_url} alt="" loading="lazy" style={{ width: 56, height: 56, objectFit: 'cover', borderRadius: 8, flexShrink: 0 }} /> : <div style={{ width: 56, height: 56, background: C.bg, borderRadius: 8, flexShrink: 0 }} />}
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>

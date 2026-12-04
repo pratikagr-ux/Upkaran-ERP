@@ -1,55 +1,101 @@
-// The day's list: the customers the agent will message, with the exact messages. You review it, skip anyone, edit any
-// message, and approve — only then do messages start going (within the hours and limits in Settings).
-// The agent keeps the list in step with the ERP: someone who pays in full or gets a later follow-up date is taken off and
-// the next customer is brought up; someone who pays part gets a message with the new balance.
-// The agent writes the list (agent_plan); this screen sends it your actions (agent_plan_actions), which it applies within ~20 s.
+// The follow-up calendar: the next 2 weeks of WhatsApp messages (payment reminders and sales check-ins, mixed), day by day.
+// The agent places customers on days by your rules and keeps the calendar in step with the ERP: a payment or a sale, a new
+// follow-up date or a scheduled WhatsApp moves people between days automatically, and the figures in each message are worked
+// out for the day it will go out. Nothing is sent on a day until you approve that day here.
+// The agent writes the calendar (agent_plan); this screen sends it your actions (agent_plan_actions), applied within ~20 s.
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { C, fmtD } from './constants.js';
 import { DB } from './db.js';
 import { supabase } from './supabaseClient.js';
 import { Btn, Badge, useToast } from './App.jsx';
+import { state } from './store.js';
 
 const card = { background: C.surf, border: `1px solid ${C.bdr}`, borderRadius: 10, padding: 16, marginBottom: 14 };
 const inr = v => '₹' + Math.round(v || 0).toLocaleString('en-IN');
-const pad = n => String(n).padStart(2, '0');
-const localYmd = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const timeOf = iso => { try { return new Date(iso).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }); } catch { return ''; } };
-const dayLabel = ymd => { const t = localYmd(), tm = localYmd(new Date(Date.now() + 86400000)); return (ymd === t ? "Today's list" : ymd === tm ? "Tomorrow's list" : 'List') + ' · ' + new Date(ymd + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }); };
+const addDays = (ymd, n) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+const dowOf = ymd => new Date(ymd + 'T00:00:00Z').getUTCDay();
+const dateShort = ymd => new Date(ymd + 'T00:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const dayName = (ymd, today) => ymd === today ? 'Today' : ymd === addDays(today, 1) ? 'Tomorrow' : new Date(ymd + 'T00:00:00Z').toLocaleDateString('en-IN', { weekday: 'short', timeZone: 'UTC' });
 const isMissing = e => !!e && /42P01|PGRST205|does not exist|schema cache/i.test((e.code || '') + ' ' + (e.message || ''));
+const LIVE = ['queued', 'sending', 'review'];
 
 // What the screen will show straight after you tap, before the agent has confirmed (mirrors the agent's own rules).
 export function applyOptimistic(plan, a) {
-  if (!plan) return plan;
-  const p = { ...plan, items: plan.items.map(i => ({ ...i })) };
-  const it = p.items.find(i => i.key === a.key);
-  if (a.op === 'approve') { p.approvedAt = p.approvedAt || new Date().toISOString(); p.items.forEach(i => { if (i.status === 'queued') i.ok = true; }); }
+  if (!plan || !plan.days) return plan;
+  if (a.op === 'resume') return { ...plan, held: (plan.held || []).filter(h => h.key !== a.key) };
+  const i = plan.days.findIndex(d => d.day === a.day); if (i < 0) return plan;
+  const d = { ...plan.days[i], items: plan.days[i].items.map(x => ({ ...x })), skipped: (plan.days[i].skipped || []).map(x => ({ ...x })) };
+  const it = d.items.find(x => x.key === a.key), sk = d.skipped.find(x => x.key === a.key);
+  if (a.op === 'approve') { d.approvedAt = d.approvedAt || new Date().toISOString(); d.items.forEach(x => { if (x.status === 'queued') x.ok = true; }); }
+  else if (a.op === 'unapprove') { d.approvedAt = null; d.items.forEach(x => { if (x.status !== 'sent') x.ok = false; }); }
   else if (a.op === 'approveItem' && it && it.status === 'queued') it.ok = true;
-  else if (a.op === 'skip' && it && ['queued', 'review'].includes(it.status)) { it.status = 'skipped'; it.reason = 'Skipped by you'; }
-  else if (a.op === 'unskip' && it && it.status === 'skipped') { it.status = 'queued'; it.ok = !!p.approvedAt; it.reason = null; }
-  else if (a.op === 'edit' && it && ['queued', 'review'].includes(it.status) && a.text) { it.text = a.text; it.edited = true; it.tag = 'edited'; it.status = 'queued'; it.note = null; }
+  else if (a.op === 'skip' && it && ['queued', 'review'].includes(it.status)) {
+    const o = a.text || '', to = /^\d+$/.test(o) ? addDays(a.day, +o) : o.startsWith('date:') ? o.slice(5) : null;
+    d.items = d.items.filter(x => x !== it);
+    d.skipped.push({ ...it, status: o ? 'dropped' : 'skipped', reason: o === 'stop' ? 'Stopped by you' : to ? 'Moved by you to ' + dateShort(to) : 'Skipped by you' });
+  }
+
+  else if (a.op === 'unskip' && sk && sk.status === 'skipped') { d.skipped = d.skipped.filter(x => x !== sk); d.items.push({ ...sk, status: 'queued', ok: !!d.approvedAt, reason: null }); }
+  else if (a.op === 'edit' && it && ['queued', 'review'].includes(it.status) && a.text) { it.text = a.text; it.edited = true; it.status = 'queued'; it.note = null; }
   else if (a.op === 'keep' && it && it.status === 'review') { it.status = 'queued'; it.note = null; }
-  return p;
+  const days = [...plan.days]; days[i] = d; return { ...plan, days };
+}
+
+// Status posts that will go out on a day: the active daily set for that weekday, plus one-time posts timed for that day.
+// Customers better phoned than messaged (no reply to several reminders, or a broken payment promise), grouped by city.
+export function CallList({ list }) {
+  const [open, setOpen] = useState(false);
+  if (!list || !list.length) return null;
+  const byCity = {};
+  for (const c of list) (byCity[c.city || 'No city'] ||= []).push(c);
+  const cities = Object.keys(byCity).sort((a, b) => byCity[b].reduce((s, c) => s + c.balance, 0) - byCity[a].reduce((s, c) => s + c.balance, 0));
+  const shown = open ? cities : cities.slice(0, 3);
+  return <div style={card}>
+    <div style={{ fontWeight: 800, marginBottom: 2 }}>📞 Call list <Badge v={list.length} color="red" /></div>
+    <div style={{ fontSize: 12, color: C.sub, marginBottom: 6 }}>Better to phone these customers: WhatsApp reminders are not working with them. Total {inr(list.reduce((s, c) => s + c.balance, 0))}.</div>
+    {shown.map(city => <div key={city} style={{ marginTop: 8 }}>
+      <div style={{ fontSize: 12, fontWeight: 700, color: C.sub, textTransform: 'uppercase', letterSpacing: .3 }}>{city} · {byCity[city].length}</div>
+      {byCity[city].map(c => { const ph = String((state.parties.find(p => p.id === c.partyId) || {}).phone || '').replace(/[^\d+]/g, '');
+        return <div key={c.partyId} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', padding: '7px 0', borderTop: `1px solid ${C.bdr}` }}>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <b style={{ fontSize: 13 }}>{c.name}</b> <span style={{ fontSize: 12, fontWeight: 700 }}>{inr(c.balance)}</span>{c.oldestDays != null && <span style={{ fontSize: 11, color: C.sub }}> · oldest bill {c.oldestDays} days</span>}
+            <div style={{ fontSize: 12, color: C.red }}>{c.reasons.join(' · ')}</div>
+          </div>
+          {ph ? <a href={'tel:' + ph} style={{ textDecoration: 'none', background: C.green || '#16a34a', color: '#fff', borderRadius: 7, padding: '6px 12px', fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap' }}>📞 Call</a> : <span style={{ fontSize: 11, color: C.sub }}>no number</span>}
+        </div>; })}
+    </div>)}
+    {cities.length > 3 && <button onClick={() => setOpen(v => !v)} style={{ all: 'unset', cursor: 'pointer', fontSize: 12, color: C.blue, fontWeight: 600, marginTop: 8 }}>{open ? '▲ Fewer cities' : `▼ All ${cities.length} cities`}</button>}
+  </div>;
+}
+
+export function postsOn(posts, ymd, today) {
+  return (posts || []).filter(p => p.status === 'approved' && (p.repeat
+    ? p.active !== false && (!p.repeat.days?.length || p.repeat.days.includes(dowOf(ymd))) && !(ymd === today && p.last_day === today)
+    : p.schedule_at ? new Date(Date.parse(p.schedule_at) + 5.5 * 3600e3).toISOString().slice(0, 10) === ymd : ymd === today));
 }
 
 const kindBadge = k => <Badge v={k === 'payment' ? 'Payment' : 'Sales'} color={k === 'payment' ? 'amber' : 'purple'} />;
-function statusBadge(i, plan) {
-  if (i.status === 'sent') return i.sentMode === 'live' ? <Badge v={`Sent ${timeOf(i.sentAt)}`} color="green" /> : <Badge v={`Would send ${timeOf(i.sentAt)}`} color="amber" />;
-  if (i.status === 'sending') return <Badge v="Sending…" color="blue" />;
+function statusBadge(i, day, mode) {
+  if (i.status === 'sent') return mode === 'live' ? <Badge v={`Sent ${timeOf(i.sentAt)}`} color="green" /> : <Badge v={`Would send ${timeOf(i.sentAt)}`} color="amber" />;
   if (i.status === 'skipped') return <Badge v="Skipped" color="gray" />;
-  if (i.status === 'dropped') return <Badge v="Removed" color="gray" />;
+  if (i.status === 'dropped') return <Badge v="Taken off" color="gray" />;
   if (i.status === 'review') return <Badge v="Needs your look" color="red" />;
-  return i.ok ? <Badge v="Approved" color="green" /> : <Badge v={plan.approvedAt ? 'Not approved' : 'To review'} color="amber" />;
+  return i.ok ? <Badge v="Approved" color="green" /> : <Badge v={day.approvedAt ? 'Not approved' : 'To review'} color="amber" />;
 }
-const infoLine = i => i.kind === 'payment'
-  ? `${inr(i.info?.overdueAmount)} overdue${i.info?.maxOverdueDays ? ` · ${i.info.maxOverdueDays} days` : ''} · total pending ${inr(i.info?.balance)}${i.info?.promiseDue ? ` · promised ${fmtD(i.info.promiseDue)}` : ''}`
-  : `Last bought ${i.info?.lastItem || 'an item'}${i.info?.daysSince ? ` · ${i.info.daysSince} days ago` : ''}`;
+const infoLine = i => !i.info ? '' : i.kind === 'payment'
+  ? `${inr(i.info.overdueAmount)} overdue${i.info.maxOverdueDays ? ` · ${i.info.maxOverdueDays} days` : ''} · total pending ${inr(i.info.balance)}${i.info.promiseDue ? ` · follow-up ${fmtD(i.info.promiseDue)}` : ''}`
+  : `Last bought ${i.info.lastItem || 'an item'}${i.info.daysSince ? ` · ${i.info.daysSince} days ago` : ''}`;
 
 export default function AgentQueue({ shadow }) {
   const { toast, TC } = useToast();
   const [row, setRow] = useState(null);                 // { plan, updated_at } | null
+  const [posts, setPosts] = useState([]);
   const [missing, setMissing] = useState(false);
   const [err, setErr] = useState('');
+  const [sel, setSel] = useState(null);
   const [edit, setEdit] = useState(null);               // { key, text }
+  const [skipFor, setSkipFor] = useState(null);         // { key, date } — the skip choices are open for this customer
   const [showDone, setShowDone] = useState(false);
   const [, bump] = useState(0);
   const pending = useRef([]);                           // my actions not yet confirmed by the agent: { op, key, text, day, at }
@@ -57,6 +103,8 @@ export default function AgentQueue({ shadow }) {
 
   const load = useCallback(async (onlyIfChanged = false) => {
     if (!supabase) return;
+    const pr = await supabase.from('agent_posts').select('id, status, repeat, active, last_day, schedule_at').eq('status', 'approved').limit(100);
+    if (!pr.error) setPosts(pr.data || []);
     if (onlyIfChanged && stamp.current) {
       const h = await supabase.from('agent_plan').select('updated_at').maybeSingle();
       if (!h.error && h.data && h.data.updated_at === stamp.current) return;
@@ -73,55 +121,89 @@ export default function AgentQueue({ shadow }) {
   useEffect(() => { load(); }, [load]);
   useEffect(() => { const t = setInterval(() => { if (document.visibilityState !== 'hidden') { load(true); bump(n => n + 1); } }, 30000); return () => clearInterval(t); }, [load]);
 
-  const send = async (op, key, text) => {
-    const plan = row && row.plan; if (!plan) return;
+  const send = async (op, key, text, day) => {
     const s = await DB.getSession(); if (!s) { toast('Sign in again first', 'error'); return false; }
-    const a = { op, key: key || null, text: text || null, day: plan.day };
+    const a = { op, key: key || null, text: text || null, day: day || null };
     const { error } = await supabase.from('agent_plan_actions').insert({ user_id: s.user.id, ...a });
     if (error) { toast(error.message, 'error'); return false; }
     pending.current.push({ ...a, at: Date.now() }); bump(n => n + 1); return true;
   };
 
-  if (missing) return <div style={{ ...card, borderColor: C.amber, background: C.amberSoft }}><b>One-time setup needed for the daily list.</b> Run the updated <code>supabase/agent_tables.sql</code> in the Supabase SQL editor (it is safe to run again), restart the agent, then reload this page.</div>;
+  if (missing) return <div style={{ ...card, borderColor: C.amber, background: C.amberSoft }}><b>One-time setup needed for the follow-up calendar.</b> Run the updated <code>supabase/agent_tables.sql</code> in the Supabase SQL editor (it is safe to run again), restart the agent, then reload this page.</div>;
   if (err) return <div style={{ ...card, borderColor: C.red, background: C.redSoft, color: C.red }}>{err}</div>;
 
   pending.current = pending.current.filter(a => Date.now() - a.at < 90000);      // if the agent never confirms (not running), show the real state again
   let plan = row && row.plan;
-  if (plan) for (const a of pending.current) if (a.day === plan.day) plan = applyOptimistic(plan, a);
-  if (!plan) return <div style={card}>
-    <TC /><div style={{ fontWeight: 800, marginBottom: 4 }}>📋 List for the next sending day</div>
-    <div style={{ fontSize: 13, color: C.sub }}>No list yet. The agent builds it in the evening (after 6 pm) for the next working day, and you approve it here before any message goes out. It appears once the agent is running with the updated code.</div>
+  if (plan && plan.v !== 2) plan = null;                                          // an older agent's single-day list: wait for the new one
+  if (plan) for (const a of pending.current) plan = applyOptimistic(plan, a);
+
+  const tests = (plan && plan.tests) || [];
+  const testCard = tests.length > 0 && <div style={{ ...card, borderColor: C.purple + '66' }}>
+    <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 2 }}>🧪 Test customers</div>
+    <div style={{ fontSize: 12, color: C.sub, marginBottom: 6 }}>No hours, days, gaps or limits apply to them, and they never appear in the calendar. Build a case in the ERP (sale, payment, follow-up), wait ~20 s, then <b>Send now</b>. Their replies are handled at any hour.</div>
+    {tests.map(r => <div key={r.partyId} style={{ padding: '10px 0', borderTop: `1px solid ${C.bdr}` }}>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <b style={{ fontSize: 14 }}>{r.name}</b>{r.phoneEnd && <span style={{ fontSize: 12, color: C.sub }}>…{r.phoneEnd}</span>}{r.kind && kindBadge(r.kind)}
+        {r.lastSentAt && <span style={{ fontSize: 11, color: C.sub }}>last sent {timeOf(r.lastSentAt)}</span>}
+      </div>
+      {r.kind && r.info && <div style={{ fontSize: 12, color: C.sub, marginTop: 3 }}>{infoLine(r)}</div>}
+      {r.reason ? <div style={{ fontSize: 12, color: C.amber, fontWeight: 600, marginTop: 4 }}>Nothing to send right now: {r.reason}</div>
+        : <div style={{ marginTop: 6, padding: '8px 10px', background: C.bg, borderRadius: 7, fontSize: 13, whiteSpace: 'pre-wrap' }}>{r.text}</div>}
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
+        <Btn size="sm" variant="success" disabled={!!r.reason} onClick={async () => { if (await send('testSend', r.partyId)) toast(shadow ? 'Sent to the agent — in shadow mode it only records "would send"' : 'Sending — it reaches WhatsApp within about 20 seconds'); }}>Send now</Btn>
+        <Btn size="sm" variant="secondary" onClick={async () => { if (await send('refresh')) toast('Re-reading the ERP…'); }}>Re-check</Btn>
+        <Btn size="sm" variant="ghost" onClick={async () => { if (await send('testReset', r.partyId)) toast('Clearing opt-out, promises and conversation for ' + r.name); }}>Reset test customer</Btn>
+      </div>
+    </div>)}
   </div>;
 
-  const items = plan.items;
-  const live = items.filter(i => ['queued', 'sending', 'review', 'sent'].includes(i.status));
-  const gone = items.filter(i => ['skipped', 'dropped'].includes(i.status));
-  const n = s => items.filter(i => i.status === s).length;
-  const toApprove = items.filter(i => i.status === 'queued' && !i.ok).length;
+  if (!plan || !plan.days || !plan.days.length) return <div><TC />{testCard}<div style={card}>
+    <div style={{ fontWeight: 800, marginBottom: 4 }}>📅 Follow-up calendar</div>
+    <div style={{ fontSize: 13, color: C.sub }}>No calendar yet. It appears here once the agent is running with the updated code (it builds the next 2 weeks within a minute of starting).</div>
+  </div></div>;
+
+  const today = plan.today || plan.days[0].day;
+  const mode = plan.mode || (shadow ? 'shadow' : 'live');
+  // today while it is still open; otherwise (evening, Sunday) the next day that has people lined up
+  const firstUseful = plan.days.find(d => d.day === today && !d.off && !d.closed) || plan.days.find(d => d.day > today && !d.off && d.items.some(i => LIVE.includes(i.status))) || plan.days.find(d => !d.off) || plan.days[0];
+  const day = plan.days.find(d => d.day === sel) || firstUseful;
+  const n = (d, s) => d.items.filter(i => i.status === s).length;
+  const waiting = d => d.items.filter(i => LIVE.includes(i.status)).length;
+  const toApprove = day.items.filter(i => i.status === 'queued' && !i.ok).length;
+  const past = day.day < today;
+  const dayPosts = postsOn(posts, day.day, today);
+
   const approve = async () => {
-    if (!window.confirm(`Approve ${n('queued')} message${n('queued') === 1 ? '' : 's'} for ${dayLabel(plan.day).replace(/^.*· /, '')}?${shadow ? '\n\nThe agent is in shadow mode: it will only record "would send".' : '\n\nThey go out one by one through the day, within your hours and limits.'}`)) return;
-    if (await send('approve')) toast('Approved — messages start when the agent next can send');
+    const q = n(day, 'queued');
+    if (!window.confirm(`Approve ${q} message${q === 1 ? '' : 's'} for ${dayName(day.day, today)}, ${dateShort(day.day)}?${shadow ? '\n\nThe agent is in shadow mode: it will only record "would send".' : '\n\nThey go out one by one on that day, within your hours and limits. If a payment or sale comes in first, the list and messages update by themselves.'}`)) return;
+    if (await send('approve', null, null, day.day)) toast('Approved — messages go out on ' + dateShort(day.day));
   };
   const saveEdit = async () => {
     const text = (edit.text || '').trim();
     if (!text) { toast('The message cannot be empty', 'error'); return; }
     if (text.length > 1000) { toast('Please keep it under 1000 characters', 'error'); return; }
-    if (await send('edit', edit.key, text)) { setEdit(null); toast('Message saved'); }
+    if (await send('edit', edit.key, text, day.day)) { setEdit(null); toast('Message saved'); }
   };
 
+  const skipTo = async (i, opt) => { const okk = await send('skip', i.key, opt, day.day); if (okk) setSkipFor(null); return okk; };
+
   const renderItem = (i, idx) => {
-    const dim = ['skipped', 'dropped'].includes(i.status);
+    const dim = ['skipped', 'dropped'].includes(i.status), canAct = !past && !dim && i.status !== 'sent';
     const editing = edit && edit.key === i.key;
+    const ind = dim ? 0 : 26;
     return <div key={i.key} style={{ padding: '12px 0', borderTop: `1px solid ${C.bdr}`, opacity: dim ? 0.65 : 1 }}>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         {!dim && <span style={{ fontSize: 12, color: C.sub, minWidth: 18 }}>{idx + 1}.</span>}
-        <b style={{ fontSize: 14 }}>{i.name}</b>{kindBadge(i.kind)}{statusBadge(i, plan)}
-        {i.tag === 'new' && <Badge v="Brought up" color="blue" />}{i.tag === 'updated' && <Badge v="Updated" color="blue" />}{i.edited && <Badge v="Your edit" color="gray" />}
+        <b style={{ fontSize: 14 }}>{i.name}</b>{kindBadge(i.kind)}{statusBadge(i, day, mode)}
+        {i.tag === 'new' && <Badge v="Joined after approval" color="blue" />}{i.tag === 'updated' && <Badge v="Updated" color="blue" />}{i.edited && <Badge v="Your message" color="gray" />}
       </div>
-      <div style={{ fontSize: 12, color: C.sub, margin: '3px 0 0 ' + (dim ? 0 : 26) + 'px' }}>{infoLine(i)}</div>
-      {i.status === 'skipped' && <div style={{ fontSize: 12, color: C.sub, marginLeft: 0 }}>Skipped by you</div>}
-      {i.status === 'dropped' && <div style={{ fontSize: 12, color: C.amber, fontWeight: 600 }}>Taken off the list: {i.reason}</div>}
-      {i.note && !dim && <div style={{ fontSize: 12, color: i.status === 'review' ? C.red : C.amber, fontWeight: 600, margin: '3px 0 0 26px' }}>{i.note}</div>}
+      {(i.originLabel || i.movedFrom) && <div style={{ fontSize: 12, color: C.sub, margin: `3px 0 0 ${ind}px` }}>{i.originLabel}{i.movedFrom ? `${i.originLabel ? ' · ' : ''}moved from ${dateShort(i.movedFrom)} (that day was full or closed)` : ''}</div>}
+      {infoLine(i) && <div style={{ fontSize: 12, color: C.sub, margin: `2px 0 0 ${ind}px` }}>{infoLine(i)}</div>}
+      {!dim && i.chat && <details style={{ margin: `4px 0 0 ${ind}px`, fontSize: 12 }}><summary style={{ cursor: 'pointer', color: C.blue }}>Last conversation ({i.chat.length})</summary>
+        {i.chat.map((c, k) => <div key={k} style={{ margin: '3px 0', color: C.sub }}><b style={{ color: C.txt }}>{c.who === 'them' ? i.name.split(/[ ,]/)[0] : c.who === 'you' ? 'You' : 'Agent'}</b>{c.at ? ` · ${new Date(c.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}: {c.text}</div>)}
+      </details>}
+      {dim && <div style={{ fontSize: 12, color: i.status === 'dropped' ? C.amber : C.sub, fontWeight: i.status === 'dropped' ? 600 : 400 }}>{i.status === 'dropped' ? 'Taken off: ' : ''}{i.reason}</div>}
+      {i.note && !dim && <div style={{ fontSize: 12, color: i.status === 'review' ? C.red : C.amber, fontWeight: 600, margin: `3px 0 0 ${ind}px` }}>{i.note}</div>}
       {!dim && (editing
         ? <div style={{ margin: '8px 0 0 26px' }}>
             <textarea value={edit.text} onChange={e => setEdit({ key: i.key, text: e.target.value })} rows={7} maxLength={1000}
@@ -129,43 +211,96 @@ export default function AgentQueue({ shadow }) {
             <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
               <Btn size="sm" onClick={saveEdit}>Save message</Btn>
               <Btn size="sm" variant="secondary" onClick={() => setEdit(null)}>Cancel</Btn>
-              {i.edited && <Btn size="sm" variant="ghost" onClick={async () => { if (await send('reset', i.key)) { setEdit(null); toast('Going back to the automatic message'); } }}>Back to automatic message</Btn>}
+              {i.edited && <Btn size="sm" variant="ghost" onClick={async () => { if (await send('reset', i.key, null, day.day)) { setEdit(null); toast('Going back to the automatic message'); } }}>Back to automatic message</Btn>}
               <span style={{ fontSize: 11, color: C.sub, alignSelf: 'center' }}>Your own words are sent as written.</span>
             </div>
           </div>
-        : <div style={{ margin: '6px 0 0 26px', padding: '8px 10px', background: C.bg, borderRadius: 7, fontSize: 13, whiteSpace: 'pre-wrap' }}>{i.text}</div>)}
-      {!editing && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', margin: '8px 0 0 ' + (dim ? 0 : 26) + 'px' }}>
-        {['queued', 'review'].includes(i.status) && <Btn size="sm" variant="secondary" onClick={() => setEdit({ key: i.key, text: i.text })}>Edit message</Btn>}
-        {['queued', 'review'].includes(i.status) && <Btn size="sm" variant="secondary" onClick={() => send('skip', i.key)}>Skip</Btn>}
-        {i.status === 'review' && <Btn size="sm" onClick={() => send('keep', i.key)}>Keep my message</Btn>}
-        {i.status === 'review' && <Btn size="sm" variant="secondary" onClick={() => send('reset', i.key)}>Use updated message</Btn>}
-        {i.status === 'queued' && !i.ok && plan.approvedAt && <Btn size="sm" variant="success" onClick={() => send('approveItem', i.key)}>Approve this one</Btn>}
-        {i.status === 'skipped' && <Btn size="sm" variant="secondary" onClick={() => send('unskip', i.key)}>Undo skip</Btn>}
+        : i.text ? <div style={{ margin: '6px 0 0 26px', padding: '8px 10px', background: C.bg, borderRadius: 7, fontSize: 13, whiteSpace: 'pre-wrap' }}>{i.text}</div> : null)}
+      {!editing && !past && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', margin: `8px 0 0 ${ind}px` }}>
+        {canAct && <Btn size="sm" variant="secondary" onClick={() => setEdit({ key: i.key, text: i.text })}>Edit message</Btn>}
+        {canAct && <Btn size="sm" variant="secondary" onClick={() => setSkipFor(skipFor && skipFor.key === i.key ? null : { key: i.key, date: '' })}>Skip…</Btn>}
+        {i.status === 'review' && <Btn size="sm" onClick={() => send('keep', i.key, null, day.day)}>Keep my message</Btn>}
+        {i.status === 'review' && <Btn size="sm" variant="secondary" onClick={() => send('reset', i.key, null, day.day)}>Use updated message</Btn>}
+        {i.status === 'queued' && !i.ok && day.approvedAt && <Btn size="sm" variant="success" onClick={() => send('approveItem', i.key, null, day.day)}>Approve this one</Btn>}
+        {i.status === 'skipped' && <Btn size="sm" variant="secondary" onClick={() => send('unskip', i.key, null, day.day)}>Undo skip</Btn>}
+      </div>}
+      {canAct && skipFor && skipFor.key === i.key && <div style={{ margin: `8px 0 0 ${ind}px`, padding: 10, border: `1px solid ${C.bdr}`, borderRadius: 8, background: C.bg }}>
+        <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>Skip {i.name} — and then?</div>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          {[[7, '1 week'], [14, '2 weeks'], [21, '3 weeks'], [28, '4 weeks']].map(([n, l]) => <Btn key={n} size="sm" variant="secondary" onClick={async () => { if (await skipTo(i, String(n))) toast(`Moved to ${dateShort(addDays(day.day, n))}`); }}>Move {l}</Btn>)}
+          <input type="date" value={skipFor.date} min={addDays(day.day, 1)} onChange={e => setSkipFor({ ...skipFor, date: e.target.value })} style={{ padding: '4px 8px', border: `1px solid ${C.bdr}`, borderRadius: 7, fontFamily: 'inherit', fontSize: 12 }} />
+          <Btn size="sm" variant="secondary" disabled={!skipFor.date || skipFor.date <= day.day} onClick={async () => { if (await skipTo(i, 'date:' + skipFor.date)) toast('Next follow-up on ' + dateShort(skipFor.date)); }}>Set this date</Btn>
+        </div>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+          <Btn size="sm" variant="ghost" onClick={async () => { if (await skipTo(i, '')) toast('Skipped for this day only'); }}>Just this day</Btn>
+          <Btn size="sm" variant="ghost" onClick={async () => { if (window.confirm(`Stop ${i.kind === 'payment' ? 'payment reminders' : i.kind === 'sales' ? 'sales check-ins' : 'this scheduled WhatsApp'} for ${i.name}? You can resume them from "On hold" below.`) && await skipTo(i, 'stop')) toast('Stopped — see On hold to resume'); }}>Stop {i.kind === 'payment' ? 'payment reminders' : i.kind === 'sales' ? 'sales check-ins' : 'it'}</Btn>
+          <Btn size="sm" variant="ghost" onClick={() => setSkipFor(null)}>Cancel</Btn>
+        </div>
       </div>}
     </div>;
   };
 
-  return <div style={{ ...card, borderColor: plan.approvedAt ? C.green + '66' : C.amber }}>
-    <TC />
-    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 6 }}>
-      <div style={{ fontWeight: 800, fontSize: 15 }}>📋 {dayLabel(plan.day)}</div>
-      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-        <Btn size="sm" variant="secondary" onClick={async () => { if (await send('refresh')) toast('Checking the latest payments and follow-ups…'); }}>Re-check with latest data</Btn>
-        {n('queued') > 0 && (!plan.approvedAt || toApprove > 0) && <Btn size="sm" variant="success" onClick={approve}>{plan.approvedAt ? `Approve ${toApprove} more` : '✓ Approve list & start sending'}</Btn>}
-      </div>
+  const chip = d => {
+    const w = waiting(d), sent = n(d, 'sent'), on = d.day === day.day, pc = postsOn(posts, d.day, today).length;
+    const pay = d.items.filter(i => i.kind === 'payment' && LIVE.includes(i.status)).length, sal = w - pay;
+    const tone = d.off ? C.sub : d.approvedAt ? C.green : w ? C.amber : C.sub;
+    return <button key={d.day} onClick={() => { setSel(d.day); setEdit(null); }} title={d.off ? 'Not a sending day' : `${pay} payment · ${sal} sales${d.approvedAt ? ' · approved' : ''}`}
+      style={{ flex: '0 0 auto', minWidth: 74, padding: '7px 8px', borderRadius: 9, cursor: 'pointer', fontFamily: 'inherit', textAlign: 'left',
+        border: `${on ? 2 : 1}px solid ${on ? C.blue : d.approvedAt ? C.green + '88' : C.bdr}`, background: on ? C.blue + '12' : d.off ? C.bg : C.surf, opacity: d.off ? 0.6 : 1 }}>
+      <div style={{ fontSize: 11, fontWeight: 700, color: on ? C.blue : C.txt }}>{dayName(d.day, today)}</div>
+      <div style={{ fontSize: 11, color: C.sub }}>{dateShort(d.day)}</div>
+      <div style={{ fontSize: 12, fontWeight: 700, color: tone, marginTop: 3 }}>{d.off ? 'Off' : d.approvedAt ? `✓ ${w + sent}` : `${w}`}{!d.off && <span style={{ fontWeight: 500, color: C.sub }}> msg</span>}</div>
+      {!d.off && (pay > 0 || sal > 0) && <div style={{ fontSize: 10, color: C.sub }}>💰{pay} · 🛒{sal}</div>}
+      {pc > 0 && <div style={{ fontSize: 10, color: C.sub }}>📸 {pc}</div>}
+    </button>;
+  };
+
+  const live = day.items.filter(i => i.status !== 'sent'), sentItems = day.items.filter(i => i.status === 'sent'), gone = day.skipped || [];
+  const approvedDays = plan.days.filter(d => d.approvedAt && waiting(d)).length;
+
+  return <><TC />{testCard}<div style={{ ...card, borderColor: day.approvedAt ? C.green + '66' : C.amber }}>
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+      <div style={{ fontWeight: 800, fontSize: 15 }}>📅 Follow-up calendar <span style={{ fontWeight: 500, fontSize: 12, color: C.sub }}>— next 2 weeks · {approvedDays} day{approvedDays === 1 ? '' : 's'} approved</span></div>
+      <Btn size="sm" variant="secondary" onClick={async () => { if (await send('refresh', null, null, today)) toast('Checking the latest payments, sales and follow-ups…'); }}>Re-check with latest data</Btn>
     </div>
-    <div style={{ fontSize: 13, marginBottom: 8, color: plan.approvedAt ? C.green : C.amber, fontWeight: 600 }}>
-      {plan.approvedAt ? `Approved ${timeOf(plan.approvedAt)} — the agent sends these one by one during business hours.` : 'Waiting for your approval — nothing is sent until you approve.'}
+    <div style={{ fontSize: 12, color: C.sub, marginBottom: 8 }}>Payment reminders and sales check-ins, mixed, placed by your rules. A payment, a sale or a follow-up date moves people between days by itself, and each message is worked out for the day it goes out. Approve one day at a time; nothing goes out on a day you haven't approved.</div>
+    <div style={{ display: 'flex', gap: 6, overflowX: 'auto', paddingBottom: 6, marginBottom: 8 }}>{plan.days.map(chip)}</div>
+
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderTop: `1px solid ${C.bdr}`, paddingTop: 10 }}>
+      <div style={{ fontWeight: 800, fontSize: 14 }}>{dayName(day.day, today)}, {new Date(day.day + 'T00:00:00Z').toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' })}</div>
+      {!past && !day.off && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        {n(day, 'queued') > 0 && (!day.approvedAt || toApprove > 0) && <Btn size="sm" variant="success" onClick={approve}>{day.approvedAt ? `Approve ${toApprove} more` : '✓ Approve this day'}</Btn>}
+        {day.approvedAt && <Btn size="sm" variant="ghost" onClick={async () => { if (window.confirm('Withdraw approval for this day? Nothing more will be sent on it until you approve again.') && await send('unapprove', null, null, day.day)) toast('Approval withdrawn'); }}>Withdraw approval</Btn>}
+      </div>}
     </div>
-    <div style={{ fontSize: 12, color: C.sub, marginBottom: 4 }}>
-      {n('queued') + n('sending')} waiting · {n('sent')} {shadow ? 'would-send' : 'sent'} · {n('skipped')} skipped · {n('dropped')} taken off{n('review') ? ` · ${n('review')} need your look` : ''} · daily limit {plan.limit}.
-      {' '}Before each message the agent re-reads your payments and follow-ups: a customer who has paid is removed, one who paid part gets the new balance, and the next customer is brought up.
+    <div style={{ fontSize: 13, margin: '4px 0 6px', color: day.off ? C.sub : day.approvedAt ? C.green : C.amber, fontWeight: 600 }}>
+      {day.off ? 'Not a sending day (see Settings → days).'
+        : day.approvedAt ? `Approved ${new Date(day.approvedAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} — sent one by one on this day within your hours and limits.`
+        : 'Not approved yet — nothing goes out on this day until you approve it.'}
     </div>
-    {!live.length && <div style={{ padding: '14px 0', color: C.sub, fontSize: 13 }}>Nobody is lined up for this day{gone.length ? ' (everyone was skipped or taken off)' : ''}.</div>}
+    {!day.off && <div style={{ fontSize: 12, color: C.sub, marginBottom: 4 }}>
+      {waiting(day)} waiting · {sentItems.length} {mode === 'live' ? 'sent' : 'would-send'} · {gone.filter(i => i.status === 'skipped').length} skipped · {gone.filter(i => i.status === 'dropped').length} taken off{n(day, 'review') ? ` · ${n(day, 'review')} need your look` : ''} · limit {day.limit}{day.closed && day.day === today ? ' · sending hours are over for today' : ''}
+      {dayPosts.length > 0 && ` · 📸 ${dayPosts.length} Status post${dayPosts.length === 1 ? '' : 's'}`}
+    </div>}
+    {!day.off && !live.length && !sentItems.length && <div style={{ padding: '14px 0', color: C.sub, fontSize: 13 }}>Nobody is lined up for this day{gone.length ? ' (everyone was skipped or taken off)' : ''}.</div>}
     {live.map((i, idx) => renderItem(i, idx))}
+    {sentItems.length > 0 && <div style={{ marginTop: 6 }}>{sentItems.map((i, idx) => renderItem(i, live.length + idx))}</div>}
     {gone.length > 0 && <div style={{ marginTop: 6 }}>
       <button onClick={() => setShowDone(v => !v)} style={{ all: 'unset', cursor: 'pointer', fontSize: 12, color: C.blue, fontWeight: 600 }}>{showDone ? '▲ Hide' : '▼ Show'} skipped / taken off ({gone.length})</button>
       {showDone && gone.map((i, idx) => renderItem(i, idx))}
     </div>}
-  </div>;
+  </div>
+  <CallList list={plan.callList} />
+  {(plan.held || []).length > 0 && <div style={card}>
+    <div style={{ fontWeight: 800, marginBottom: 2 }}>⏸ On hold <Badge v={plan.held.length} color="gray" /></div>
+    <div style={{ fontSize: 12, color: C.sub, marginBottom: 6 }}>Customers the agent is not messaging right now, and why. Recent chats clear by themselves; the others wait for you.</div>
+    {plan.held.map(h => <div key={h.key + h.reason} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', padding: '8px 0', borderTop: `1px solid ${C.bdr}`, flexWrap: 'wrap' }}>
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <b style={{ fontSize: 13 }}>{h.name}</b> {h.kind && kindBadge(h.kind)}
+        <div style={{ fontSize: 12, color: C.sub }}>{h.reason}{h.until ? ` · next on ${dateShort(h.until)}` : ''}</div>
+      </div>
+      {h.resume && <Btn size="sm" variant="secondary" onClick={async () => { if (await send('resume', h.key)) toast('Resumed — ' + h.name + ' is back in the calendar'); }}>Resume</Btn>}
+    </div>)}
+  </div>}
+  </>;
 }

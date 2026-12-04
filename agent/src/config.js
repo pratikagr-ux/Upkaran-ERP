@@ -14,11 +14,16 @@ export function loadConfig(env = process.env) {
     rampStart: n(env.RAMP_START, 3), rampStep: n(env.RAMP_STEP, 1),
     gapSecondsMin: n(env.GAP_SECONDS_MIN, 90), gapSecondsMax: n(env.GAP_SECONDS_MAX, 240),
     salesEvery: n(env.SALES_EVERY, 4),                      // every 4th new conversation is a sales check-in (when one is eligible); 0 = payment first, sales last
-    statusAnyTime: n(env.STATUS_ANY_TIME, 1), maxPostsPerDay: n(env.MAX_POSTS_PER_DAY, 2), statusGapMinutes: n(env.STATUS_GAP_MINUTES, 30),     // Status posts: 0 per day turns them off
+    statusAnyTime: n(env.STATUS_ANY_TIME, 1), maxPostsPerDay: n(env.MAX_POSTS_PER_DAY, 10), statusGapMinutes: n(env.STATUS_GAP_MINUTES, 30),     // Status posts: 0 per day turns them off
     dayPlan: env.DAY_PLAN !== '0',                           // 1 = build a daily list you approve; 0 = old behaviour (send straight from the ranked list)
     listReadyHour: n(env.LIST_READY_HOUR, 18), autoApproveNext: n(env.AUTO_APPROVE_NEXT, 1), sendRefreshMinutes: n(env.SEND_REFRESH_MINUTES, 15),
-    paymentGapDays: n(env.PAYMENT_GAP_DAYS, 4), salesGapDays: n(env.SALES_GAP_DAYS, 21),
-    maxUnansweredPayment: n(env.MAX_UNANSWERED_PAYMENT, 3),    // after this many unanswered reminders, hand over to the owner
+    paymentGapDays: n(env.PAYMENT_GAP_DAYS, 15), salesGapDays: n(env.SALES_GAP_DAYS, 21), salesCycleDays: n(env.SALES_CYCLE_DAYS, 30),
+    maxUnansweredPayment: n(env.MAX_UNANSWERED_PAYMENT, 6),    // after this many unanswered reminders, hand over to the owner
+    // payment reminders speed up as the oldest unpaid bill gets older (days since invoice); never within N days of a payment
+    payWeeklyFromDays: n(env.PAY_WEEKLY_FROM_DAYS, 60), payWeeklyGapDays: n(env.PAY_WEEKLY_GAP_DAYS, 7),
+    payFrequentFromDays: n(env.PAY_FREQUENT_FROM_DAYS, 90), payFrequentGapDays: n(env.PAY_FREQUENT_GAP_DAYS, 2),
+    afterPaymentDays: n(env.AFTER_PAYMENT_DAYS, 15), chatQuietDays: n(env.CHAT_QUIET_DAYS, 3),
+    thankYou: n(env.THANK_YOU, 1), goodPayerSlow: n(env.GOOD_PAYER_SLOW, 1), monthlyStatement: n(env.MONTHLY_STATEMENT, 1),
     minBalance: n(env.MIN_BALANCE, 500),
     maxRepliesPerCustomerPerDay: n(env.MAX_REPLIES_PER_CUSTOMER_PER_DAY, 6),
     model: env.CLAUDE_MODEL || 'claude-sonnet-5-5',

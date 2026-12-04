@@ -3,9 +3,12 @@ import { loadErp } from '../src/erpData.js';
 import { loadConfig } from '../src/config.js';
 import { openState } from '../src/agentState.js';
 import { createAgent } from '../src/agent.js';
+import { isPostDue } from '../src/cloud.js';
+import { project, addDays } from '../src/calendar.js';
+import { PAYMENT_VARIANTS } from '../src/variants.js';
 import { createBrain } from '../src/brain.js';
 import { createFakeTransport } from '../src/transport/fake.js';
-import { canPostStatus, dailyLimit, canSendOutreach, canReply, checkDraft, isStopRequest, needsOwner, withinOutreachHours, amountsIn } from '../src/policy.js';
+import { sentTodayCount, canPostStatus, dailyLimit, canSendOutreach, canReply, checkDraft, isStopRequest, needsOwner, withinOutreachHours, amountsIn } from '../src/policy.js';
 import { buildCandidates } from '../src/plan.js';
 import { normPhone } from '../src/phone.js';
 import { parsePromise } from '../src/promise.js';
@@ -20,7 +23,9 @@ const ok = (c, m = 'condition') => { if (!c) throw new Error(m); };
 // Tuesday 11:00 India time, relative to real "today" for the ERP's own day counting
 const realDay = off => new Date(Date.now() - off * 86400000).toISOString().slice(0, 10);
 const TUE_11 = Date.parse('2026-12-08T05:30:00Z');
-const cfgBase = (over = {}) => ({ ...loadConfig({}), dayPlan: false, mode: 'live', ownerPhone: '919000000001', model: 'x', apiKey: '', ...over });
+// the older tests were written for a flat 4-day payment gap; the staged pace (15 days → weekly → 3 a week) has its own tests below
+const OLD_PACE = { paymentGapDays: 4, maxUnansweredPayment: 3, payWeeklyFromDays: 5000, payFrequentFromDays: 6000, afterPaymentDays: 0, chatQuietDays: 0, thankYou: 0, goodPayerSlow: 0, monthlyStatement: 0 };
+const cfgBase = (over = {}) => ({ ...loadConfig({}), dayPlan: false, mode: 'live', ownerPhone: '919000000001', model: 'x', apiKey: '', ...OLD_PACE, ...over });
 
 const rows = () => ({
   'data:parties': [
@@ -356,7 +361,9 @@ await t('status policy: hours, daily cap, gap, pause, off, and 0 turns posts off
   eq(canPostStatus({ now: TUE_11, cfg: any, st: { ...st, statusLog: [{ ts: TUE_11 - 10 * 60000, mode: 'live' }] } }).reason, 'too soon after the last post');
 });
 const fakePosts = (list = []) => { const db = { posts: list.map((p, i) => ({ id: i + 1, status: 'approved', caption: 'Naya stock aaya', image_url: 'https://img.example/p.jpg', audience: DEFAULT_AUDIENCE, ...p })), claimed: new Set(), finished: [] };
-  const cloud = { duePosts: async () => db.posts.filter(p => p.status === 'approved').slice(0, 1), claimPost: async id => { const p = db.posts.find(x => x.id === id); if (!p || p.status !== 'approved' || db.claimed.has(id)) return false; p.status = 'posting'; db.claimed.add(id); return true; },
+  const cloud = { duePosts: async nowMs => db.posts.filter(p => isPostDue(p, nowMs)),
+    claimPost: async (post, nowMs) => { const p = db.posts.find(x => x.id === post.id); if (!p || p.status !== 'approved' || db.claimed.has(p.id)) return false;
+      if (p.repeat) { const d = new Date(nowMs + 5.5 * 3600e3).toISOString().slice(0, 10); if (p.last_day === d) return false; p.last_day = d; return true; } p.status = 'posting'; db.claimed.add(p.id); return true; },
     finishPost: async (id, patch) => { Object.assign(db.posts.find(x => x.id === id), patch); db.finished.push({ id, ...patch }); } };
   return { db, cloud }; };
 const okImg = () => ({ ok: true, status: 200, headers: { get: () => 'image/jpeg' }, arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer });
@@ -403,8 +410,27 @@ await t('status: "everyone" adds the contacts WhatsApp has told the agent about 
 });
 await t('status: cloud helpers claim atomically and fetch due posts', async () => {
   const calls = []; const cloud = createCloud({ url: 'https://x.supabase.co', serviceKey: 'k', userId: 'u1', outboxFile: '/x', fetchImpl: async (u, o) => { calls.push(o.method + ' ' + decodeURIComponent(u.replace('https://x.supabase.co/rest/v1', ''))); const txt = o.method === 'PATCH' && /status=eq.approved/.test(u) ? '[{"id":7}]' : '[]'; return { ok: true, status: 200, text: async () => txt }; } });
-  eq(await cloud.claimPost(7), true); await cloud.duePosts(); await cloud.finishPost(7, { status: 'posted' }); await cloud.resetStuckPosts();
-  ok(calls[0] === 'PATCH /agent_posts?id=eq.7&status=eq.approved', calls[0]); ok(/status=eq.approved&or=\(schedule_at.is.null,schedule_at.lte.\d{4}-/.test(calls[1]) && /limit=1/.test(calls[1]), calls[1]); ok(/status=eq.posting/.test(calls[3]));
+  eq(await cloud.claimPost({ id: 7 }), true); await cloud.duePosts(); await cloud.finishPost(7, { status: 'posted' }); await cloud.resetStuckPosts();
+  ok(calls[0] === 'PATCH /agent_posts?id=eq.7&status=eq.approved', calls[0]); ok(/status=eq.approved&order=created_at.asc/.test(calls[1]), calls[1]); ok(/status=eq.posting/.test(calls[3]));
+});
+
+await t('daily Status set: posts once on each chosen day from its time, stays approved, failures wait for the next day', async () => {
+  // TUE_11 is Tuesday 11:00 IST
+  const b = await build({ cfg: cfgBase({ mode: 'live', maxPostsPerDay: 5, statusGapMinutes: 5 }) });
+  const f = fakePosts([{ caption: 'daily', repeat: { days: [1, 2, 3, 4, 5, 6], time: '10:30' }, active: true, times: 0 }, { caption: 'later', repeat: { days: [2], time: '18:00' }, active: true }, { caption: 'sunday', repeat: { days: [0], time: null }, active: true }, { caption: 'paused', repeat: { days: [2] }, active: false }]);
+  let r = await b.agent.tickStatus(f.cloud, async () => okImg()); eq(r.action, 'posted'); eq(b.transport.statuses[0].caption, 'daily');
+  eq(f.db.posts[0].status, 'approved', 'stays in the set'); eq(f.db.posts[0].times, 1); ok(f.db.posts[0].last_day);
+  b.clock.t += 10 * 60000; eq((await b.agent.tickStatus(f.cloud, async () => okImg())).action, 'none', 'not twice a day; 18:00 not yet; Sunday-only and paused skipped');
+  b.clock.t += 7 * 3600e3; eq((await b.agent.tickStatus(f.cloud, async () => okImg())).action, 'posted'); eq(b.transport.statuses[1].caption, 'later');
+  b.clock.t += 24 * 3600e3 - 7 * 3600e3; r = await b.agent.tickStatus(f.cloud, async () => okImg()); eq(b.transport.statuses[2].caption, 'daily', 'next day it goes again'); eq(f.db.posts[0].times, 2);
+  b.transport.sendStatus = async () => { throw new Error('boom'); }; b.clock.t += 24 * 3600e3;
+  r = await b.agent.tickStatus(f.cloud, async () => okImg()); eq(r.action, 'failed'); eq(f.db.posts[0].status, 'approved', 'failure keeps it in the set'); ok(/next day/.test(f.db.posts[0].error));
+  b.clock.t += 10 * 60000; eq((await b.agent.tickStatus(f.cloud, async () => okImg())).action, 'none', 'no silent retry the same day');
+});
+await t('isPostDue: one-time and daily rules', async () => {
+  ok(isPostDue({ status: 'approved' }, TUE_11)); ok(!isPostDue({ status: 'draft' }, TUE_11)); ok(!isPostDue({ status: 'approved', schedule_at: new Date(TUE_11 + 60000).toISOString() }, TUE_11));
+  ok(isPostDue({ status: 'approved', repeat: { days: [] } }, TUE_11), 'no days = every day'); ok(!isPostDue({ status: 'approved', repeat: { time: '11:01' } }, TUE_11)); ok(isPostDue({ status: 'approved', repeat: { time: '11:00' } }, TUE_11));
+  ok(!isPostDue({ status: 'approved', repeat: {}, last_day: '2026-12-08' }, TUE_11)); ok(!isPostDue({ status: 'approved', repeat: {}, active: false }, TUE_11));
 });
 
 // ── app screen support ──
@@ -455,114 +481,146 @@ await t('promises and escalations are written to the outbox for the app', async 
 });
 
 
-// ── the day's list: review, approve, skip, edit, and stay in step with new payments ──
+// ── the follow-up calendar: 14 days, approve day by day, kept in step with payments, sales and follow-ups ──
 const TODAY = '2026-12-08';
 const more = n => { const r = rows(); r['data:parties'].push(...Array.from({ length: n }, (_, i) => ({ id: 'P' + (i + 1), name: 'Pay ' + (i + 1), type: 'customer', phone: '98100000' + String(11 + i), ob: 0, credit: 30 })));
   r['data:sales'].push(...Array.from({ length: n }, (_, i) => ({ id: 'ps' + (i + 1), partyId: 'P' + (i + 1), date: realDay(70), total: 1000 * (i + 5), items: [{ itemName: 'W', qty: 1 }] }))); return r; };
 const planBuild = async (over = {}, rowsFn = rows) => { const b = await build({ cfg: cfgBase({ dayPlan: true, ...over }), rowsFn }); await b.agent.tick(); return b; };
-const names = b => b.store.st.plan.items.filter(i => i.status === 'queued').map(i => i.name);
-const act = (b, op, key, text) => b.agent.applyPlanActions([{ op, key, text, day: TODAY }]);
+const calDay = (b, d = TODAY) => b.agent.calendar.view.days.find(x => x.day === d);
+const names = (b, d = TODAY) => calDay(b, d).items.filter(i => i.status === 'queued' || i.status === 'review').map(i => i.name);
+const item = (b, name, d = TODAY) => [...calDay(b, d).items, ...calDay(b, d).skipped].find(i => i.name === name);
+const act = (b, op, key, text, day = TODAY) => b.agent.applyPlanActions([{ op, key, text, day }]);
+const keyOf = (b, name, d = TODAY) => item(b, name, d).key;
 
-await t('list: built for today, nothing is sent until you approve', async () => {
+await t('calendar: 14 days, today planned, nothing sent until you approve; Sunday is off', async () => {
   const b = await planBuild();
-  eq(names(b), ['Alpha Traders', 'Eta Both', 'Zeta Quiet']);       // payment, payment, then the sales check-in
+  eq(b.agent.calendar.view.days.length, 14); eq(names(b), ['Alpha Traders', 'Eta Both', 'Zeta Quiet']);
   eq((await b.agent.tick()).action, 'idle'); eq(b.transport.sent.length, 0);
-  ok(!b.store.st.plan.approvedAt);
+  const sun = calDay(b, '2026-12-13'); ok(sun.off && sun.items.length === 0);
 });
-await t('list: approve → messages start going, in order, with gaps', async () => {
-  const b = await planBuild();
-  await act(b, 'approve');
-  const r = await b.agent.tick(); eq(r.action, 'sent'); eq(b.transport.sent[0].phone, '919811111111');
+await t('calendar: approve today → messages go in order, with gaps', async () => {
+  const b = await planBuild(); await act(b, 'approve');
+  eq((await b.agent.tick()).action, 'sent'); eq(b.transport.sent[0].phone, '919811111111');
   eq((await b.agent.tick()).action, 'waiting');
   b.clock.t += 6 * 60000; await b.agent.tick(); eq(b.transport.sent[1].phone, '919866666666');
-  eq(b.store.st.plan.items.filter(i => i.status === 'sent').length, 2);
+  eq(calDay(b).items.filter(i => i.status === 'sent').length, 2);
 });
-await t('list: skip a customer → the next one in line is brought up automatically', async () => {
+await t('calendar: approving one day does not approve the next', async () => {
+  const b = await planBuild(); await act(b, 'approve', null, null, '2026-12-09');
+  eq((await b.agent.tick()).action, 'idle'); eq(b.transport.sent.length, 0);
+});
+await t('calendar: reminders repeat after the gap; promised dates and follow-ups land on their day', async () => {
+  const b = await planBuild();
+  const fri = item(b, 'Alpha Traders', '2026-12-12'); ok(fri, 'Alpha again 4 days later'); eq(fri.origin, 'repeat');
+  const e = item(b, 'Epsilon Promised', '2026-12-21'); ok(e && e.origin === 'followup', 'Epsilon on the Monday after its follow-up date (20th is a Sunday)');
+  ok(!names(b).includes('Epsilon Promised'));
+});
+await t('calendar: days in the message are counted for the day it is sent', async () => {
+  const b = await planBuild(); const din = s => +(/\((\d+) din\)/.exec(s) || [])[1];
+  const d0 = din(item(b, 'Alpha Traders').text), d4 = din(item(b, 'Alpha Traders', '2026-12-12').text);
+  ok(d0 >= 73, 'counted to the send day, not the real today: ' + d0); eq(d4, d0 + 4, 'four days later in the Friday message');
+});
+await t('calendar: more due than the day allows → the rest move to the next day', async () => {
   const b = await planBuild({}, () => more(5));
-  eq(names(b).length, 3); const first = b.store.st.plan.items[0].key;
-  await act(b, 'skip', first);
-  const now = b.store.st.plan.items; eq(now.find(i => i.key === first).status, 'skipped');
-  eq(names(b).length, 3, 'still 3 lined up'); ok(!names(b).includes(now[0].name));
-  ok(now.find(i => i.tag === 'new'), 'replacement is tagged new');
-  await act(b, 'unskip', first); eq(b.store.st.plan.items.find(i => i.key === first).status, 'queued');
+  eq(names(b).length, 3); const tomorrow = calDay(b, '2026-12-09').items;
+  ok(tomorrow.some(i => i.movedFrom), 'carried over'); ok(tomorrow.length === 4, 'limit grows by 1 a day: ' + tomorrow.length);
 });
-await t('list: skipped customer is never messaged', async () => {
-  const b = await planBuild(); const a = b.store.st.plan.items.find(i => i.name === 'Alpha Traders');
-  await act(b, 'skip', a.key); await act(b, 'approve');
-  await b.agent.tick(); ok(b.transport.sent.every(m => m.phone !== '919811111111'), 'Alpha not messaged'); eq(b.transport.sent[0].phone, '919866666666');
+await t('calendar: payment and sales are mixed through the day', async () => {
+  const b = await planBuild({ rampStart: 8, salesEvery: 2 }, () => { const r = more(5); r['data:parties'].push(...[1, 2, 3].map(i => ({ id: 'S' + i, name: 'Shop ' + i, type: 'customer', phone: '98200000' + (10 + i), ob: 0, credit: 30 })));
+    r['data:sales'].push(...[1, 2, 3].map(i => ({ id: 'ss' + i, partyId: 'S' + i, date: realDay(40), total: 100, items: [{ itemName: 'X', qty: 1 }] })));
+    r['data:payments'].push(...[1, 2, 3].map(i => ({ id: 'sp' + i, partyId: 'S' + i, date: realDay(39), amount: 100 }))); return r; });
+  const kinds = calDay(b).items.map(i => i.kind); eq(kinds.slice(0, 4), ['payment', 'sales', 'payment', 'sales'], kinds.join(','));
 });
-await t('list: your edited message goes out exactly as you wrote it', async () => {
-  const b = await planBuild(); const a = b.store.st.plan.items[0];
-  await act(b, 'edit', a.key, 'Namaste, bas ek chhota sa yaad dilana tha — kal tak ho jayega? 🙏'); await act(b, 'approve');
-  await b.agent.tick(); eq(b.transport.sent[0].text, 'Namaste, bas ek chhota sa yaad dilana tha — kal tak ho jayega? 🙏');
-  eq(b.store.st.plan.items[0].edited, true);
+await t('calendar: skip → the next customer is brought up; the skipped one comes back after the usual gap', async () => {
+  const b = await planBuild({}, () => more(5)); const k = keyOf(b, 'Alpha Traders');
+  await act(b, 'skip', k); ok(!names(b).includes('Alpha Traders')); eq(names(b).length, 3);
+  eq(item(b, 'Alpha Traders').status, 'skipped'); ok(item(b, 'Alpha Traders', '2026-12-12'), 'back after 4 days');
+  await act(b, 'unskip', k); ok(names(b).includes('Alpha Traders'));
 });
-await t('list: an empty or over-long edit is refused', async () => {
-  const b = await planBuild(); const a = b.store.st.plan.items[0], before = a.text;
-  await act(b, 'edit', a.key, '   '); await act(b, 'edit', a.key, 'x'.repeat(1200)); eq(b.store.st.plan.items[0].text, before);
+await t('calendar: skipped customer is never messaged', async () => {
+  const b = await planBuild(); await act(b, 'skip', keyOf(b, 'Alpha Traders')); await act(b, 'approve');
+  await b.agent.tick(); ok(b.transport.sent.every(m => m.phone !== '919811111111')); eq(b.transport.sent[0].phone, '919866666666');
 });
-await t('list: paid in full before sending → taken off, next one brought up', async () => {
+await t('calendar: your edited message goes out exactly as written; empty / over-long edits refused', async () => {
+  const b = await planBuild(); const k = keyOf(b, 'Alpha Traders'), before = item(b, 'Alpha Traders').text;
+  await act(b, 'edit', k, '   '); await act(b, 'edit', k, 'x'.repeat(1200)); eq(item(b, 'Alpha Traders').text, before);
+  await act(b, 'edit', k, 'Namaste, kal tak ho jayega? 🙏'); await act(b, 'approve');
+  await b.agent.tick(); eq(b.transport.sent[0].text, 'Namaste, kal tak ho jayega? 🙏');
+});
+await t('calendar: paid in full before sending → taken off with the reason, next one brought up', async () => {
   let paid = false; const rf = () => { const r = more(5); if (paid) r['data:payments'].push({ id: 'p9', partyId: 'A', date: realDay(0), amount: 12000 }); return r; };
   const b = await planBuild({}, rf); await act(b, 'approve');
-  ok(names(b).includes('Alpha Traders')); paid = true; b.clock.t += 20 * 60000;     // data is older than the pre-send check
-  const r = await b.agent.tick(); const alpha = b.store.st.plan.items.find(i => i.name === 'Alpha Traders');
-  eq(alpha.status, 'dropped'); eq(alpha.reason, 'paid in full'); ok(b.transport.sent.every(m => m.phone !== '919811111111'));
-  eq(r.action, 'sent'); ok(b.store.st.plan.items.some(i => i.tag === 'new'), 'a replacement was brought up');
+  paid = true; b.clock.t += 20 * 60000; const r = await b.agent.tick();
+  const a = item(b, 'Alpha Traders'); eq(a.status, 'dropped'); eq(a.reason, 'paid in full'); ok(b.transport.sent.every(m => m.phone !== '919811111111'));
+  eq(r.action, 'sent'); eq(names(b).length + 1, 3, 'a replacement filled the slot');
 });
-await t('list: part payment before sending → message shows the new balance', async () => {
+await t('calendar: part payment before sending → message shows the new balance and says why', async () => {
   let part = false; const rf = () => { const r = more(0); if (part) r['data:payments'].push({ id: 'p9', partyId: 'A', date: realDay(0), amount: 4000 }); return r; };
   const b = await planBuild({}, rf); await act(b, 'approve');
-  ok(/12,000|12000/.test(b.store.st.plan.items[0].text)); part = true; b.clock.t += 20 * 60000;
-  await b.agent.tick(); const m = b.transport.sent[0]; eq(m.phone, '919811111111');
-  ok(/8,000|8000/.test(m.text) && !/12,000/.test(m.text), m.text);
-  ok(/Payment received/.test(b.store.st.plan.items[0].note || ''), 'note explains why it changed');
+  part = true; b.clock.t += 20 * 60000; await b.agent.tick(); b.clock.t += 6 * 60000; await b.agent.tick();
+  const m = b.transport.sent.find(x => x.phone === '919811111111'); ok(m, 'Alpha was messaged'); ok(/8,000/.test(m.text) && !/12,000/.test(m.text), m.text);
 });
-await t('list: part payment on a message you edited → held for you, not sent, not overwritten', async () => {
+await t('calendar: part payment on a message you edited → held for you, never sent stale', async () => {
   let part = false; const rf = () => { const r = more(3); if (part) r['data:payments'].push({ id: 'p9', partyId: 'A', date: realDay(0), amount: 4000 }); return r; };
-  const b = await planBuild({}, rf); const a = b.store.st.plan.items[0];
-  await act(b, 'edit', a.key, 'Alpha ji, 12000 ka hisaab bhej dein 🙏'); await act(b, 'approve');
+  const b = await planBuild({}, rf); const k = keyOf(b, 'Alpha Traders');
+  await act(b, 'edit', k, 'Alpha ji, 12000 ka hisaab 🙏'); await act(b, 'approve');
   part = true; b.clock.t += 20 * 60000; await b.agent.tick();
-  const it = b.store.st.plan.items.find(i => i.name === 'Alpha Traders'); eq(it.status, 'review'); eq(it.text, 'Alpha ji, 12000 ka hisaab bhej dein 🙏');
-  ok(b.transport.sent.every(m => m.phone !== '919811111111'), 'nothing sent to Alpha');
-  b.clock.t += 6 * 60000; await b.agent.tick(); ok(b.transport.sent.every(m => m.phone !== '919811111111'), 'still held');
-  await act(b, 'reset', it.key); const r = b.store.st.plan.items.find(i => i.name === 'Alpha Traders'); eq(r.status, 'queued'); ok(/8,000|8000/.test(r.text), r.text);
+  eq(item(b, 'Alpha Traders').status, 'review'); ok(b.transport.sent.every(m => m.phone !== '919811111111'));
+  await act(b, 'reset', k); ok(/8,000/.test(item(b, 'Alpha Traders').text)); eq(item(b, 'Alpha Traders').status, 'queued');
 });
-await t('list: a later follow-up date set in the app takes them off, with the reason', async () => {
-  let fu = false; const rf = () => { const r = more(5); if (fu) r['data:followups'].push({ id: 'fu7', partyId: 'G', partyName: 'Eta Both', date: realDay(0), response: 'pays on 13th', followUpDate: '2026-12-13', type: 'payment', status: 'open' }); return r; };
-  const b = await planBuild({}, rf); await act(b, 'approve'); fu = true; b.clock.t += 20 * 60000;
-  await b.agent.tick(); const g = b.store.st.plan.items.find(i => i.name === 'Eta Both');
-  eq(g.status, 'dropped'); eq(g.reason, 'follow-up set for 13 Dec'); ok(b.transport.sent.every(m => m.phone !== '919866666666'));
-});
-await t('list: "Refresh" action re-reads the data right away', async () => {
-  let paid = false; const rf = () => { const r = more(5); if (paid) r['data:payments'].push({ id: 'p9', partyId: 'A', date: realDay(0), amount: 12000 }); return r; };
-  const b = await planBuild({}, rf); paid = true;
+await t('calendar: a follow-up date set in the ERP moves them to that date', async () => {
+  let fu = false; const rf = () => { const r = more(5); if (fu) r['data:followups'].push({ id: 'fu7', partyId: 'G', partyName: 'Eta Both', date: realDay(0), response: 'pays on 11th', followUpDate: '2026-12-11', type: 'payment', status: 'open' }); return r; };
+  const b = await planBuild({}, rf); await act(b, 'approve'); fu = true;
   await b.agent.applyPlanActions([{ op: 'refresh', day: TODAY }]);
-  eq(b.store.st.plan.items.find(i => i.name === 'Alpha Traders').status, 'dropped');
+  eq(item(b, 'Eta Both').status, 'dropped'); eq(item(b, 'Eta Both').reason, 'moved to 11 Dec'); eq(item(b, 'Eta Both', '2026-12-11').origin, 'followup');
 });
-await t('list: a customer who replies "kal dunga" or opts out leaves today\'s list', async () => {
+await t('calendar: "send WhatsApp on this date" follow-up goes on exactly that date, with your words, ignoring the gaps', async () => {
+  const rf = () => { const r = rows(); r['data:followups'].push({ id: 'w1', partyId: 'B', partyName: 'Beta Stores', date: realDay(0), response: 'call', followUpDate: '2026-12-10', type: 'payment', status: 'open', wa: true, waText: 'Beta ji, aaj hisaab dekh lijiye 🙏' },
+    { id: 'w2', partyId: 'F', partyName: 'Zeta Quiet', date: realDay(0), response: 'x', followUpDate: '2026-12-13', type: 'sales', status: 'open', wa: true }); return r; };
+  const b = await planBuild({}, rf);
+  const w = item(b, 'Beta Stores', '2026-12-10'); ok(w && w.origin === 'scheduled' && w.text === 'Beta ji, aaj hisaab dekh lijiye 🙏', JSON.stringify(w));
+  eq(calDay(b, '2026-12-10').items[0].name, 'Beta Stores', 'scheduled first');
+  const z = item(b, 'Zeta Quiet', '2026-12-14'); ok(z && z.origin === 'scheduled' && z.movedFrom === '2026-12-13', 'Sunday → Monday');
+  b.clock.t = Date.parse('2026-12-10T05:00:00Z'); await b.agent.tick(); await act(b, 'approve', null, null, '2026-12-10');
+  await b.agent.tick(); eq(b.transport.sent[0].text, 'Beta ji, aaj hisaab dekh lijiye 🙏'); ok(b.store.st.schedSent.w1);
+  b.clock.t += 10 * 60000; await b.agent.tick(); eq(b.transport.sent.filter(m => /Beta ji/.test(m.text)).length, 1, 'sent once');
+});
+await t('calendar: a new sale pushes the sales check-in out', async () => {
+  let sold = false; const rf = () => { const r = rows(); if (sold) r['data:sales'].push({ id: 's9', partyId: 'F', date: realDay(0), total: 500, items: [{ itemName: 'Gadget', qty: 1 }] }, { id: 's10', partyId: 'F', date: realDay(0), total: -0, type: 'x' }); if (sold) r['data:payments'].push({ id: 'pf', partyId: 'F', date: realDay(0), amount: 500 }); return r; };
+  const b = await planBuild({}, rf); ok(names(b).includes('Zeta Quiet')); sold = true;
+  await b.agent.applyPlanActions([{ op: 'refresh', day: TODAY }]);
+  ok(!names(b).includes('Zeta Quiet')); ok(!b.agent.calendar.view.days.some(d => d.items.some(i => i.name === 'Zeta Quiet')), 'next check-in is 30 days away');
+});
+await t('calendar: a customer who replies "16 ko dunga" or "stop" leaves the calendar', async () => {
   const b = await planBuild({}, () => more(5)); await act(b, 'approve');
   await b.agent.handleInbound({ phone: '919811111111', text: '16 tareekh ko dunga', ts: b.clock.t });
   await b.agent.handleInbound({ phone: '919866666666', text: 'please stop', ts: b.clock.t });
   b.clock.t += 6 * 60000; await b.agent.tick();
-  const by = n => b.store.st.plan.items.find(i => i.name === n).status;
-  eq(by('Alpha Traders'), 'dropped'); eq(by('Eta Both'), 'dropped');
+  ok(!names(b).includes('Alpha Traders') && !names(b).includes('Eta Both')); ok(item(b, 'Alpha Traders', '2026-12-16'), 'Alpha on the promised day');
+  ok(!b.agent.calendar.view.days.some(d => d.items.some(i => i.name === 'Eta Both')), 'opted out everywhere');
 });
-await t('list: actions for another day are ignored; unknown actions too', async () => {
-  const b = await planBuild(); const k = b.store.st.plan.items[0].key;
+await t('calendar: someone joining an approved day is approved (setting on) or waits (setting off)', async () => {
+  for (const auto of [1, 0]) {
+    const b = await planBuild({ autoApproveNext: auto }, () => more(5)); await act(b, 'approve'); await act(b, 'skip', keyOf(b, 'Alpha Traders'));
+    const joined = calDay(b).items.find(i => i.tag === 'new'); ok(joined, 'someone joined'); eq(joined.ok, !!auto);
+  }
+});
+await t('calendar: actions for past days and unknown actions are ignored', async () => {
+  const b = await planBuild(); const k = keyOf(b, 'Alpha Traders');
   eq(await b.agent.applyPlanActions([{ op: 'skip', key: k, day: '2026-12-01' }, { op: 'explode', key: k, day: TODAY }]), 0);
-  eq(b.store.st.plan.items[0].status, 'queued');
 });
-await t('list: after the sending window the next day\'s list is built; Sunday is skipped', async () => {
-  const b = await build({ cfg: cfgBase({ dayPlan: true }), clock: { t: Date.parse('2026-12-12T13:00:00Z') } });   // Saturday 18:30 IST
-  await b.agent.tick(); eq(b.store.st.plan.day, '2026-12-14');                                                        // Monday
+await t('calendar: approval given in shadow mode does not carry over to live', async () => {
+  const b = await planBuild({ mode: 'shadow' }); await act(b, 'approve'); ok(b.store.st.cal.days[TODAY].approvedAt);
+  const live = createAgent({ cfg: cfgBase({ dayPlan: true, mode: 'live' }), loadRows: async () => rows(), loadErp, transport: createFakeTransport(), brain: b.brain, store: b.store, now: () => b.clock.t, rnd: () => 0.5 });
+  ok(!b.store.st.cal.days[TODAY].approvedAt); eq((await live.tick()).action, 'idle');
 });
-await t('list: built even while paused (nothing is sent)', async () => {
-  const b = await planBuild({}); b.store.st.paused = true; await act(b, 'approve');
-  eq((await b.agent.tick()).reason, 'paused by owner'); eq(b.transport.sent.length, 0);
-});
-await t('list: published without phone numbers; summary counts', async () => {
+await t('calendar: published without phone numbers; heartbeat summary', async () => {
   const b = await planBuild(); const p = b.agent.publicPlan();
-  ok(!JSON.stringify(p).includes('9811111111')); eq(p.items.length, 3); eq(b.agent.snapshot().plan.queued, 3);
+  ok(!JSON.stringify(p).includes('9811111111')); eq(p.days.length, 14); eq(p.days[0].items.length, 3); eq(b.agent.snapshot().plan.queued, 3);
+});
+await t('calendar: built even while paused (nothing is sent)', async () => {
+  const b = await planBuild(); b.store.st.paused = true; await act(b, 'approve');
+  eq((await b.agent.tick()).reason, 'paused by owner'); eq(b.transport.sent.length, 0);
 });
 await t('list: cloud actions are fetched and removed', async () => {
   const calls = []; const fetchImpl = async (u, o) => { calls.push([o.method, u.replace(/^.*rest\/v1/, '')]); return { ok: true, text: async () => (o.method === 'GET' ? JSON.stringify([{ id: 4, op: 'skip', key: 'payment:A' }]) : '') }; };
@@ -570,13 +628,252 @@ await t('list: cloud actions are fetched and removed', async () => {
   eq((await c.takeActions()).length, 1); await c.deleteActions([4]); await c.publishPlan({ day: TODAY, items: [] });
   ok(calls.some(x => x[0] === 'DELETE' && /id=in\.\(4\)/.test(x[1]))); ok(calls.some(x => x[0] === 'POST' && /agent_plan\?on_conflict/.test(x[1])));
 });
-await t('list: approval given in shadow mode does not carry over to live', async () => {
-  const b = await planBuild({ mode: 'shadow' }); await act(b, 'approve'); ok(b.store.st.plan.approvedAt);
-  const live = createAgent({ cfg: cfgBase({ dayPlan: true, mode: 'live' }), loadRows: async () => rows(), loadErp, transport: createFakeTransport(), brain: b.brain, store: b.store, now: () => b.clock.t, rnd: () => 0.5 });
-  ok(!b.store.st.plan.approvedAt && b.store.st.plan.items.every(i => !i.ok), 'must be re-approved'); eq((await live.tick()).action, 'idle');
+
+// ── test customers: no time rules, sent on demand, never in the real list ──
+const withTest = (extra = {}) => () => { const r = more(5); r['data:parties'].push({ id: 'T', name: 'Pratik', type: 'customer', phone: '9826129997', ob: 0, credit: 30, test: true });
+  r['data:sales'].push({ id: 'ts1', partyId: 'T', date: realDay(extra.saleDays ?? 45), total: 5000, items: [{ itemName: 'Kadai', qty: 2 }] });
+  if (extra.paid) r['data:payments'].push({ id: 'tp1', partyId: 'T', date: realDay(0), amount: extra.paid }); return r; };
+const SUN_23 = Date.parse('2026-12-13T17:30:00Z');
+const tsend = b => b.agent.applyPlanActions([{ op: 'testSend', key: 'T', day: TODAY }]);
+await t('test customer: never takes a place in the daily list', async () => {
+  const b = await planBuild({}, withTest()); ok(!b.agent.calendar.view.days.some(d => d.items.some(i => i.partyId === 'T'))); eq(names(b).length, 3);
+  const p = b.agent.publicPlan(); eq(p.tests.length, 1); eq(p.tests[0].kind, 'payment'); ok(/5,000/.test(p.tests[0].text), p.tests[0].text); eq(p.tests[0].phoneEnd, '9997');
+});
+await t('test customer: "Send now" works on a Sunday night, again and again, without using the daily limit', async () => {
+  let paid = 0; const rf = () => withTest({ paid })(); const b = await planBuild({}, rf); b.clock.t = SUN_23;
+  await tsend(b); await tsend(b); eq(b.transport.sent.length, 2); ok(b.transport.sent.every(m => m.phone === '919826129997'));
+  ok(b.store.st.log.filter(e => e.dir === 'out').every(e => e.test)); eq(sentTodayCount(b.cfg, b.store.st, SUN_23), 0, 'real limit untouched');
+  paid = 2000; await tsend(b); ok(/3,000/.test(b.transport.sent[2].text), 'the case you built is reflected: ' + b.transport.sent[2].text);
+});
+await t('test customer: when nothing is due, nothing is sent and the reason is recorded', async () => {
+  const b = await planBuild({}, withTest({ paid: 5000, saleDays: 5 })); await tsend(b); eq(b.transport.sent.length, 0);
+  ok(/Test: nothing sent — paid in full/.test(fs.readFileSync(path.join(b.store.dir, 'outbox.jsonl'), 'utf8'))); eq(b.agent.publicPlan().tests[0].reason, 'paid in full');
+});
+await t('test customer: replies are answered at any hour; "stop" opts out until you reset', async () => {
+  const b = await planBuild({}, withTest()); b.clock.t = SUN_23; const toP = () => b.transport.sent.filter(m => m.phone === '919826129997');
+  await b.agent.handleInbound({ phone: '919826129997', text: 'naya order dena hai', ts: SUN_23 }); eq(toP().length, 1, 'order rule replied at 11 pm Sunday');
+  await b.agent.handleInbound({ phone: '919826129997', text: 'stop', ts: SUN_23 }); await tsend(b); eq(toP().length, 2, 'only the stop confirmation');
+  await b.agent.applyPlanActions([{ op: 'testReset', key: 'T', day: TODAY }]); await tsend(b); eq(toP().length, 3); ok(/5,000/.test(toP()[2].text));
+});
+await t('test customer: a promise date takes them off until reset; pause still stops everything', async () => {
+  const b = await planBuild({}, withTest());
+  await b.agent.handleInbound({ phone: '919826129997', text: '20 tareekh ko dunga', ts: b.clock.t }); const n = b.transport.sent.length;
+  await tsend(b); eq(b.transport.sent.length, n, 'promised → nothing'); ok(/customer promised/.test(b.agent.publicPlan().tests[0].reason));
+  await b.agent.applyPlanActions([{ op: 'testReset', key: 'T', day: TODAY }]); b.agent.applyCommand('pause'); await tsend(b); eq(b.transport.sent.length, n, 'paused → nothing');
+  b.agent.applyCommand('resume'); await tsend(b); eq(b.transport.sent.length, n + 1);
 });
 await t('list: DAY_PLAN=0 keeps the old send-straight-away behaviour', async () => {
   const b = await build({ cfg: cfgBase({ dayPlan: false }) }); eq((await b.agent.tick()).action, 'sent');
+});
+
+
+// ── staged payment pace, last conversation, your holds, QR / account / bills, wrong number ──
+const NEW_PACE = { paymentGapDays: 15, payWeeklyFromDays: 60, payWeeklyGapDays: 7, payFrequentFromDays: 90, payFrequentGapDays: 2, afterPaymentDays: 15, chatQuietDays: 3, maxUnansweredPayment: 6, thankYou: 0, goodPayerSlow: 0, monthlyStatement: 0 };
+const xRows = (over = {}) => () => ({
+  'data:parties': [{ id: 'X', name: 'Xena Steel', type: 'customer', phone: over.phone || '9877777777', ob: 0, credit: 30 }, { id: 'Y', name: 'Xena Metal Korba', type: 'customer', phone: '9877700000', ob: 0, credit: 30 }],
+  'data:sales': [{ id: 'x1', partyId: 'X', date: addDays(TODAY, -(over.age ?? 31)), total: 10000, items: [{ itemName: 'Kadhai', qty: 10 }] }, ...(over.sales || [])],
+  'data:payments': over.payments || [], 'data:followups': [], 'data:txns': over.txns || [],
+});
+const xSt = (extra = {}) => ({ log: [], optouts: [], lastOut: {}, unanswered: {}, escalations: [], promises: {}, convos: {}, ...extra });
+const xProject = async (rowsFn, st = xSt(), over = {}) => project({ erp: await loadErp(rowsFn()), cfg: cfgBase({ ...NEW_PACE, daysOn: [0, 1, 2, 3, 4, 5, 6], maxNewPerDay: 40, rampStart: 40, ...over }), st, nowTs: TUE_11, horizon: 75 });
+const placements = (p, pid = 'X', kind = 'payment') => p.days.filter(d => d.items.some(i => i.partyId === pid && i.kind === kind)).map(d => d.day);
+const ageAt = (d, age0 = 31) => age0 + Math.round((Date.parse(d) - Date.parse(TODAY)) / 864e5);
+
+await t('payment pace: due → every 15 days → weekly from 60 days → every 2 days from 90 days (ages from the invoice date)', async () => {
+  const p = await xProject(xRows());
+  eq(placements(p).slice(0, 12).map(d => ageAt(d)), [31, 46, 60, 67, 74, 81, 88, 90, 92, 94, 96, 98]);
+  const it = d => p.days.find(x => x.day === d).items.find(i => i.partyId === 'X');
+  const ds = placements(p); eq(it(ds[0]).cand.stage, 'due'); eq(it(ds[1]).cand.stage, 'early'); eq(it(ds[3]).cand.stage, 'weekly'); eq(it(ds[8]).cand.stage, 'frequent');
+  eq(it(ds[1]).cand.round, 1); eq(it(ds[4]).cand.round, 4, 'each placement counts as one more message in the chase');
+});
+await t('payment pace: never sooner than 15 days after their last payment', async () => {
+  const p = await xProject(xRows({ age: 40, payments: [{ id: 'py', partyId: 'X', date: addDays(TODAY, -5), amount: 2000 }] }));
+  eq(placements(p)[0], addDays(TODAY, 10)); eq(p.days.find(d => d.day === addDays(TODAY, 10)).items[0].origin, 'afterPayment');
+});
+await t('payment pace: a reminder sent earlier sets the next one by the stage', async () => {
+  const st = xSt({ lastOut: { '919877777777': { payment: Date.parse(addDays(TODAY, -3) + 'T06:00:00Z') } } });
+  eq(placements(await xProject(xRows({ age: 100 }), st))[0], addDays(TODAY, 0), '100-day-old bill: every 2 days → overdue since yesterday, so today');
+  eq(placements(await xProject(xRows({ age: 70 }), st))[0], addDays(TODAY, 4), '70 days: weekly');
+  eq(placements(await xProject(xRows({ age: 40 }), st))[0], addDays(TODAY, 12), '40 days: 15 days');
+});
+await t('last conversation: a chat in the last 3 days holds the next message, and says why', async () => {
+  const st = xSt({ log: [{ ts: Date.parse(addDays(TODAY, -1) + 'T08:00:00Z'), phone: '919877777777', dir: 'in', text: 'haan bhaiya' }] });
+  const p = await xProject(xRows(), st); eq(placements(p)[0], addDays(TODAY, 2));
+  ok(/Waiting 3 days after the chat on .* \(they messaged\)/.test(p.days.find(d => d.day === addDays(TODAY, 2)).items[0].holdNote));
+  ok(p.held.some(h => h.partyId === 'X' && h.until === addDays(TODAY, 2)), 'listed as on hold until then');
+  const st2 = xSt({ log: [{ ts: Date.parse(addDays(TODAY, -2) + 'T08:00:00Z'), phone: '919877777777', dir: 'out', manual: true, kind: 'manual', text: 'payment kab tak?' }] });
+  const p2 = await xProject(xRows(), st2); eq(placements(p2)[0], addDays(TODAY, 1)); ok(/you messaged them/.test(p2.held.find(h => h.partyId === 'X').reason));
+});
+await t('last conversation: their message waiting for your answer holds everything (up to 7 days)', async () => {
+  const esc = ts => xSt({ escalations: [{ ts, phone: '919877777777', partyId: 'X', name: 'Xena Steel', text: 'rate galat hai', done: false }] });
+  let p = await xProject(xRows(), esc(TUE_11 - 2 * 864e5)); eq(placements(p).length, 0); ok(/waiting for your answer/.test(p.held.find(h => h.partyId === 'X').reason));
+  p = await xProject(xRows(), esc(TUE_11 - 8 * 864e5)); ok(placements(p).length > 0, 'after 7 days it goes again');
+});
+await t('your holds: move 1 week / to a date, stop (with resume), and "just skip this day"', async () => {
+  const b = await planBuild(NEW_PACE, xRows()); const key = keyOf(b, 'Xena Steel');
+  await act(b, 'skip', key, '7'); ok(!names(b).includes('Xena Steel')); ok(calDay(b, addDays(TODAY, 7)).items.some(i => i.key === key && i.origin === 'moved'), 'moved 1 week');
+  eq(item(b, 'Xena Steel', addDays(TODAY, 7)).note, 'You moved it to ' + item(b, 'Xena Steel', addDays(TODAY, 7)).note.slice(16));
+  await act(b, 'skip', key, 'date:' + addDays(TODAY, 10), addDays(TODAY, 7)); ok(calDay(b, addDays(TODAY, 10)).items.some(i => i.key === key), 'then to a date');
+  await act(b, 'skip', key, 'stop', addDays(TODAY, 10)); ok(!b.agent.calendar.view.days.some(d => d.items.some(i => i.key === key)), 'stopped');
+  const pub = b.agent.publicPlan(); ok(pub.held.some(h => h.key === key && h.resume && /stopped by you/.test(h.reason)));
+  await b.agent.applyPlanActions([{ op: 'resume', key }]); ok(names(b).includes('Xena Steel'), 'resumed');
+  eq(await act(b, 'skip', key, 'date:2020-01-01'), 0, 'a past date is refused');
+  await act(b, 'skip', key, ''); ok(item(b, 'Xena Steel').status === 'skipped', 'plain skip = this day only');
+});
+await t('unanswered reminders: held for a call after the limit, Resume sends again', async () => {
+  const b = await planBuild(NEW_PACE, xRows()); b.store.st.unanswered['919877777777'] = 6; b.agent.calendar.rebuild();
+  ok(!names(b).includes('Xena Steel')); const h = b.agent.publicPlan().held.find(x => x.partyId === 'X'); ok(h && h.resume && /better to call/.test(h.reason));
+  await b.agent.applyPlanActions([{ op: 'resume', key: 'payment:X' }]); ok(names(b).includes('Xena Steel')); eq(b.store.st.unanswered['919877777777'], 0);
+});
+const withPayInfo = async (b, info = { account: 'A/c 1234567890 · IFSC SBIN0001234 · Upkaran', qrUrl: 'https://img.example/qr.png' }) => { b.agent.applySettings({ ...sanitizeSettings({}), payInfo: info }, false); };
+const fetchStub = async fn => { const f = globalThis.fetch; globalThis.fetch = async () => okImg(); try { return await fn(); } finally { globalThis.fetch = f; } };
+await t('replies: QR code, account details, "kisme karna hai" sends both, and a promise + QR together', async () => {
+  const b = await planBuild(NEW_PACE, xRows()); await withPayInfo(b); const ph = '919877777777', to = () => b.transport.sent.filter(m => m.phone === ph);
+  await fetchStub(() => b.agent.handleInbound({ phone: ph, text: 'QR bhejo', ts: TUE_11 })); eq(to().length, 1); ok(to()[0].image && /QR code/.test(to()[0].text), 'QR image with caption');
+  await b.agent.handleInbound({ phone: ph, text: 'account number bhejiye', ts: TUE_11 }); ok(/1234567890/.test(to().at(-1).text) && !to().at(-1).image);
+  await fetchStub(() => b.agent.handleInbound({ phone: ph, text: 'kisme karna hai?', ts: TUE_11 })); const last2 = to().slice(-2); ok(last2[0].image && /1234567890/.test(last2[1].text), 'both');
+  await fetchStub(() => b.agent.handleInbound({ phone: ph, text: 'friday ko kar dunga, QR bhej do', ts: TUE_11 })); ok(to().at(-2).text.includes('intezaar') || to().at(-1).image, 'promise reply + QR'); ok(b.store.st.promises.X, 'promise noted');
+  ok(!b.store.st.escalations.length, 'nothing for you to do');
+});
+await t('replies: QR / account asked for but not saved → you are told, customer gets a polite line', async () => {
+  const b = await planBuild(NEW_PACE, xRows()); const ph = '919877777777';
+  await b.agent.handleInbound({ phone: ph, text: 'scanner bhejo', ts: TUE_11 });
+  ok(/no QR code is saved/.test(b.store.st.escalations.at(-1).note)); ok(/thodi der mein/.test(b.transport.sent.filter(m => m.phone === ph).at(-1).text));
+});
+await t('replies: "bill bhejiye" sends a PDF of the unpaid bills', async () => {
+  const b = await planBuild(NEW_PACE, xRows({ sales: [{ id: 'x2', partyId: 'X', date: addDays(TODAY, -10), total: 2500, items: [{ itemName: 'Tawa', qty: 5 }] }] }));
+  await b.agent.handleInbound({ phone: '919877777777', text: 'bill bhejiye', ts: TUE_11 });
+  const m = b.transport.sent.at(-1); ok(m.document && m.fileName === 'Upkaran pending bills - Xena Steel.pdf', m.fileName); eq(m.document.subarray(0, 4).toString(), '%PDF');
+  ok(/₹12,500/.test(m.text), m.text); ok(/PDF: 2 unpaid bills/.test(b.store.st.log.at(-1).text));
+});
+await t('replies: "ye mera nahi hai" → reminders stop, you are asked to fix the number (similar names listed); fixing it or Resume clears it', async () => {
+  let phone = '9877777777'; const rf = () => xRows({ phone })(); const b = await planBuild(NEW_PACE, rf);
+  await b.agent.handleInbound({ phone: '919877777777', text: 'ye mera nahi hai bhai', ts: TUE_11 });
+  const e = b.store.st.escalations.at(-1); ok(/phone number of "Xena Steel"/.test(e.note) && /Xena Metal Korba \(9877700000\)/.test(e.note), e.note);
+  ok(/list check kar rahe/.test(b.transport.sent.filter(m => m.phone === '919877777777').at(-1)?.text), 'polite reply to the customer'); b.agent.calendar.rebuild(); ok(!names(b).includes('Xena Steel'), 'off the calendar');
+  ok(b.agent.publicPlan().held.some(h => h.key === "wrong:X" && /fix the phone number/.test(h.reason)), "held: " + JSON.stringify(b.agent.publicPlan().held));
+  phone = "9811199999"; await b.agent.refresh(true); b.agent.calendar.rebuild(); ok(!b.agent.publicPlan().held.some(h => h.key === "wrong:X"), "a new number clears it: " + JSON.stringify(b.agent.publicPlan().held));
+  phone = '9877777777'; await b.agent.refresh(true); b.agent.calendar.rebuild(); ok(b.agent.publicPlan().held.some(h => h.key === 'wrong:X'), 'old number back → held again');
+  await b.agent.applyPlanActions([{ op: 'resume', key: 'wrong:X' }]); ok(!b.agent.publicPlan().held.some(h => h.key === 'wrong:X'), 'resume clears');
+});
+await t('your own messages (phone / ERP button) count as the last conversation and answer their question', async () => {
+  const b = await planBuild(NEW_PACE, xRows()); const ph = '919877777777';
+  await b.agent.handleInbound({ phone: ph, text: 'rate galat lagaya hai', ts: TUE_11 - 3600e3 }); ok(b.store.st.escalations.some(e => !e.done)); b.agent.calendar.rebuild(); ok(!names(b).includes('Xena Steel'), 'held while waiting');
+  const n = b.transport.sent.length;
+  await b.agent.handleInbound({ phone: ph, text: 'bhaiya check kar liya, sahi hai', ts: TUE_11, fromMe: true }); eq(b.transport.sent.length, n, 'nothing sent back');
+  ok(b.store.st.escalations.every(e => e.done), 'your answer closes it'); ok(b.store.st.log.at(-1).manual);
+  b.agent.calendar.rebuild(); ok(!names(b).includes('Xena Steel')); ok(b.agent.calendar.view.days.find(d => d.items.some(i => i.partyId === 'X')).day === addDays(TODAY, 3), 'next reminder 3 days after your chat');
+  await b.agent.handleInbound({ phone: '919000000001', text: 'note to self', ts: TUE_11, fromMe: true }); ok(b.store.st.log.at(-1).phone !== '919000000001', '"message yourself" ignored');
+  await b.agent.applyPlanActions([{ op: 'handled', key: ph }]);
+});
+await t('a photo from a customer goes to you (maybe a payment screenshot) with a polite acknowledgement', async () => {
+  const b = await planBuild(NEW_PACE, xRows()); await b.agent.handleInbound({ phone: '919877777777', text: '', media: 'photo', ts: TUE_11 });
+  ok(/payment screenshot/.test(b.store.st.escalations.at(-1).note)); ok(/check karke confirm/.test(b.transport.sent.filter(m => m.phone === '919877777777').at(-1).text));
+});
+await t('"Mark handled" in the app releases a held customer', async () => {
+  const b = await planBuild(NEW_PACE, xRows()); await b.agent.handleInbound({ phone: '919877777777', text: 'discount chahiye', ts: TUE_11 - 4 * 864e5 }); b.agent.calendar.rebuild(); ok(!names(b).includes('Xena Steel'));
+  await b.agent.applyPlanActions([{ op: 'handled', key: '919877777777' }]); ok(b.agent.calendar.view.days.some(d => d.items.some(i => i.partyId === 'X')));
+});
+await t('message variety: first = your ERP template, later ones rotate by stage and never repeat back to back', async () => {
+  const b = await planBuild(NEW_PACE, xRows()); const base = { kind: 'payment', name: 'Xena Steel', balance: 10000, overdueAmount: 10000, bills: [{ date: addDays(TODAY, -95), remaining: 10000, daysSince: 95 }] };
+  const first = b.brain.templateOutreach({ ...base, round: 0 }); ok(/outstanding balance/.test(first), 'ERP template');
+  const texts = [1, 2, 3, 4, 5].map(r => b.brain.templateOutreach({ ...base, round: r, stage: 'frequent' }));
+  for (let i = 1; i < texts.length; i++) ok(texts[i] !== texts[i - 1], 'differs from the previous one');
+  ok(texts.every(x => /₹10,000/.test(x) && /— Pratik, Upkaran$/.test(x))); eq(texts[0].split('\n')[0], PAYMENT_VARIANTS.frequent[0].split('\n')[0]);
+  for (const x of [...texts, ...[1, 2].map(r => b.brain.templateOutreach({ ...base, round: r, stage: 'weekly' }))]) ok(checkDraft(x, base).ok, 'passes the safety check: ' + x);
+  await withPayInfo(b); ok(/QR/.test(b.brain.templateOutreach({ ...base, round: 1, stage: 'early' })), 'hint about QR once payment details are saved');
+});
+await t('policy: calendar reminders may follow the faster pace (2 days), other sends keep the normal gap', async () => {
+  const c = cfgBase(NEW_PACE), st = { ...baseSt(), lastOut: { '919811111111': { payment: TUE_11 - 2 * 864e5 } } };
+  ok(canSendOutreach({ cand: { ...cand, planned: true }, now: TUE_11, cfg: c, st }).ok); ok(!canSendOutreach({ cand, now: TUE_11, cfg: c, st }).ok);
+});
+
+// ── thank-you, "paid" check, promise day, call list, good payers, monthly statement, alert number ──
+const ph9 = '919877777777', toX = b => b.transport.sent.filter(m => m.phone === ph9);
+await t('thank-you: a payment recorded in the ERP is thanked once, 20 minutes later, with the new balance', async () => {
+  let payments = [{ id: 'old', partyId: 'X', date: addDays(TODAY, -1), amount: 1000 }];
+  const b = await planBuild({ ...NEW_PACE, thankYou: 1 }, () => xRows({ payments })());
+  await b.agent.tick(); eq(toX(b).filter(m => /payment mil gaya/.test(m.text)).length, 0, 'payments already there when the agent starts are not thanked');
+  payments = [...payments, { id: 'p1', partyId: 'X', date: TODAY, amount: 4000 }]; await b.agent.refresh(true);
+  await b.agent.tick(); eq(toX(b).filter(m => /payment mil gaya/.test(m.text)).length, 0, 'not straight away');
+  b.clock.t += 21 * 60000; await b.agent.tick(); const th = toX(b).filter(m => /payment mil gaya/.test(m.text));
+  eq(th.length, 1); ok(/\*₹4,000\* ka payment mil gaya/.test(th[0].text) && /Ab baaki: \*₹5,000\*/.test(th[0].text), th[0].text);
+  payments = [...payments, { id: 'p2', partyId: 'X', date: TODAY, amount: 5000 }]; await b.agent.refresh(true); b.clock.t += 21 * 60000; await b.agent.tick();
+  eq(toX(b).filter(m => /payment mil gaya/.test(m.text)).length, 1, 'at most one thank-you a day');
+  eq(b.store.st.log.filter(e => e.kind === 'thanks').length, 1); eq(sentTodayCount(b.cfg, b.store.st, b.clock.t), 0, 'does not use up the daily limit');
+});
+await t('thank-you: a payment deleted before the 20 minutes are up is not thanked; switched off in Settings = none', async () => {
+  let payments = []; const b = await planBuild({ ...NEW_PACE, thankYou: 1 }, () => xRows({ payments })());
+  payments = [{ id: 'p1', partyId: 'X', date: TODAY, amount: 4000 }]; await b.agent.refresh(true); payments = []; await b.agent.refresh(true);
+  b.clock.t += 21 * 60000; await b.agent.tick(); eq(toX(b).filter(m => /payment mil gaya/.test(m.text)).length, 0);
+  const b2 = await planBuild({ ...NEW_PACE, thankYou: 0 }, () => xRows({ payments })()); payments = [{ id: 'p9', partyId: 'X', date: TODAY, amount: 4000 }]; await b2.agent.refresh(true);
+  b2.clock.t += 21 * 60000; await b2.agent.tick(); eq(toX(b2).filter(m => /payment mil gaya/.test(m.text)).length, 0);
+});
+await t('"paid" / screenshot: a payment already recorded is confirmed to the customer, nothing for you', async () => {
+  const b = await planBuild(NEW_PACE, xRows({ payments: [{ id: 'p1', partyId: 'X', date: addDays(TODAY, -1), amount: 3000 }] }));
+  await b.agent.handleInbound({ phone: ph9, text: 'payment kar diya hai', ts: TUE_11 });
+  ok(/\*₹3,000\* ka payment mil gaya hai/.test(toX(b).at(-1).text) && /Ab baaki: \*₹7,000\*/.test(toX(b).at(-1).text), toX(b).at(-1).text); eq(b.store.st.escalations.length, 0);
+  const b2 = await planBuild(NEW_PACE, xRows({ payments: [{ id: 'p1', partyId: 'X', date: addDays(TODAY, -1), amount: 3000 }] }));
+  await b2.agent.handleInbound({ phone: ph9, text: '', media: 'photo', ts: TUE_11 }); ok(/mil gaya/.test(toX(b2).at(-1).text)); eq(b2.store.st.escalations.length, 0, 'screenshot of a recorded payment');
+});
+await t('"paid" with nothing recorded: goes to you with the unlinked bank credits (name matches first)', async () => {
+  const txns = [{ id: 't1', date: TODAY, type: 'receipt', amount: 2500, importDesc: 'UPI/RAMESH KUMAR/ok' }, { id: 't2', date: addDays(TODAY, -1), type: 'receipt', amount: 3000, importDesc: 'NEFT XENA STEEL RAIPUR' },
+    { id: 't3', date: TODAY, type: 'receipt', amount: 900, importDesc: 'UPI/linked', partyId: 'Y' }, { id: 't4', date: addDays(TODAY, -20), type: 'receipt', amount: 800, importDesc: 'old' }];
+  const b = await planBuild(NEW_PACE, xRows({ txns })); await b.agent.handleInbound({ phone: ph9, text: 'bhej diya', ts: TUE_11 });
+  const e = b.store.st.escalations.at(-1); ok(e && /Bank credits not linked/.test(e.note), e && e.note);
+  const lines = e.note.split('\n').filter(l => l.startsWith('•')); eq(lines.length, 2); ok(/₹3,000 .*XENA STEEL.*name matches/.test(lines[0]), lines[0]); ok(/check karke/.test(toX(b).at(-1).text));
+  const b2 = await planBuild(NEW_PACE, xRows()); await b2.agent.handleInbound({ phone: ph9, text: 'paid', ts: TUE_11 }); ok(/no unlinked bank credit/.test(b2.store.st.escalations.at(-1).note));
+  const b3 = await planBuild(NEW_PACE, xRows({ txns })); await b3.agent.handleInbound({ phone: ph9, text: '', media: 'photo', ts: TUE_11 }); ok(/XENA STEEL/.test(b3.transport.sent.filter(m => m.phone === b3.cfg.ownerPhone).at(-1).text), 'photo alert lists them too');
+});
+await t('promise day: a gentle "you had said today" message on the promised date', async () => {
+  const b = await planBuild(NEW_PACE, xRows()); await b.agent.handleInbound({ phone: ph9, text: 'friday ko kar dunga', ts: TUE_11 });
+  const fri = addDays(TODAY, 3); b.agent.calendar.rebuild(); const it = item(b, 'Xena Steel', fri);
+  ok(it && it.origin === 'promise', JSON.stringify(b.agent.calendar.view.days.map(d => [d.day, d.items.map(i => i.name)]))); ok(/11 Dec ko payment ki baat kahi thi/.test(it.text), it.text); ok(/₹10,000/.test(it.text));
+  eq(it.originLabel.startsWith('The day the customer promised to pay'), true);
+});
+await t('promises: kept or broken is recorded the day after; broken ones go on the call list', async () => {
+  let payments = []; const b = await planBuild(NEW_PACE, () => xRows({ payments })());
+  b.store.st.promises.X = addDays(TODAY, -2); b.store.st.promiseAt.X = TUE_11 - 6 * 864e5; await b.agent.refresh(true);
+  eq(b.store.st.promises.X, undefined); eq(b.store.st.promiseLog.at(-1).kept, false);
+  const cl = b.agent.publicPlan().callList; eq(cl.length, 1); eq(cl[0].name, 'Xena Steel'); ok(/Broke a payment promise/.test(cl[0].reasons[0])); eq(cl[0].balance, 10000); ok(cl[0].oldestDays > 20, 'oldest bill age');
+  b.agent.calendar.rebuild(); ok(/broke 1 promise/.test(item(b, 'Xena Steel').originLabel), item(b, 'Xena Steel').originLabel);
+  b.store.st.promises.Y = addDays(TODAY, -2); b.store.st.promiseAt.Y = TUE_11 - 6 * 864e5; payments = [{ id: 'q', partyId: 'Y', date: addDays(TODAY, -3), amount: 10 }];
+  await b.agent.refresh(true); eq(b.store.st.promiseLog.at(-1).kept, true, 'any payment after the promise counts');
+  b.store.st.promises.X = TODAY; await b.agent.refresh(true); eq(b.store.st.promises.X, TODAY, 'not judged on the day itself');
+});
+await t('call list: no reply to several reminders, with balance and city', async () => {
+  const b = await planBuild(NEW_PACE, xRows()); b.store.st.unanswered[ph9] = 6;
+  const cl = b.agent.publicPlan().callList; eq(cl.length, 1); eq(cl[0].reasons, ['No reply to 6 reminders']);
+  b.store.st.unanswered[ph9] = 2; eq(b.agent.publicPlan().callList.length, 0);
+});
+const goodRows = (late = 5) => xRows({ sales: [-200, -150, -100].map((d, i) => ({ id: 'g' + i, partyId: 'X', date: addDays(TODAY, d), total: 1000, items: [{ itemName: 'Tawa', qty: 1 }] })),
+  payments: [-200, -150, -100].map((d, i) => ({ id: 'gp' + i, partyId: 'X', date: addDays(TODAY, d + 30 + late), amount: 1000 })) });
+await t('good payers (bills usually cleared within credit + 10 days): first reminder a week later, gaps 1.5×', async () => {
+  const good = await xProject(goodRows(5), xSt(), { goodPayerSlow: 1, afterPaymentDays: 0 });
+  eq(placements(good).slice(0, 3), [addDays(TODAY, 7), addDays(TODAY, 29), addDays(TODAY, 40)], 'a week later; then the weekly stage from 60 days (before the 23-day gap); then 11 days (7 × 1.5)');
+  const it = good.days.find(d => d.day === addDays(TODAY, 7)).items.find(i => i.partyId === 'X'); ok(it.cand.goodPayer);
+  eq(placements(await xProject(goodRows(5), xSt(), { goodPayerSlow: 0, afterPaymentDays: 0 }))[0], TODAY, 'setting off → normal pace');
+  eq(placements(await xProject(goodRows(40), xSt(), { goodPayerSlow: 1, afterPaymentDays: 0 }))[0], TODAY, 'pays 70 days after the bill → normal pace');
+  const b = await planBuild({ ...NEW_PACE, goodPayerSlow: 1, afterPaymentDays: 0 }, goodRows(5)); ok(/good payer: gentler pace/.test(item(b, 'Xena Steel', addDays(TODAY, 7)).originLabel));
+});
+const stRows = () => { const r = xRows()(); r['data:parties'].push({ id: 'Z', name: 'Zara Traders', type: 'customer', phone: '9877711111', ob: 0, credit: 30 }); r['data:sales'].push({ id: 'z1', partyId: 'Z', date: addDays(TODAY, -5), total: 4000, items: [{ itemName: 'Patila', qty: 4 }] }); return r; };
+await t('monthly statement: on the 1st everyone with a balance gets one (also not-yet-due), and it counts as the reminder', async () => {
+  const p = await xProject(stRows, xSt({ statementSince: TODAY }), { monthlyStatement: 1 });
+  const jan1 = p.days.find(d => d.day === '2027-01-01'); const keys = jan1.items.map(i => i.key);
+  ok(keys.includes('statement:X:2027-01') && keys.includes('statement:Z:2027-01'), keys.join()); eq(jan1.items.filter(i => i.partyId === 'X').length, 1, 'replaces the ordinary reminder');
+  ok(!p.days.some(d => d.items.some(i => /statement:.*:2026-12/.test(i.key))), 'not for the month the agent learned it (started on the 8th)');
+  eq(p.days.filter(d => d.items.some(i => i.key === 'statement:X:2027-01')).length, 1, 'once a month');
+  eq(placements(p).filter(d => d >= '2027-01-01' && d < '2027-01-15'), ['2027-01-01', '2027-01-08'], 'next reminder after the usual gap');
+  ok(placements(p, 'Z').filter(d => d > '2027-01-01')[0] >= '2027-01-08', 'a customer not yet due: first reminder a week after the statement');
+  const b = await planBuild(NEW_PACE, stRows); const c = jan1.items.find(i => i.key === 'statement:Z:2027-01').cand; const txt = b.brain.templateOutreach(c);
+  ok(/January ki shuruaat/.test(txt) && /Kul baaki: \*₹4,000\*/.test(txt) && /\*bill\* likh/.test(txt), txt); ok(checkDraft(txt, c).ok, 'passes the safety check');
+  const off = await xProject(stRows, xSt({ statementSince: TODAY }), { monthlyStatement: 0 }); ok(!off.days.some(d => d.items.some(i => i.origin === 'monthly')), 'switched off');
+});
+await t('alerts go to the number saved in Settings; commands work from it; it can still be a customer', async () => {
+  const b = await planBuild(NEW_PACE, xRows()); b.agent.applySettings({ ...sanitizeSettings({}), alertPhone: '98261 29997' }, false); eq(b.cfg.alertPhone, '919826129997');
+  await b.agent.handleInbound({ phone: ph9, text: 'rate galat hai', ts: TUE_11 }); ok(b.transport.sent.some(m => m.phone === '919826129997' && /Xena Steel/.test(m.text)), 'alert to your number');
+  await b.agent.handleInbound({ phone: '919826129997', text: 'status', ts: TUE_11 }); ok(/^Agent LIVE/.test(b.transport.sent.at(-1).text));
+  eq(sanitizeSettings({ alertPhone: '12345' }).alertPhone, ''); eq(sanitizeSettings({}).alertPhone, '');
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

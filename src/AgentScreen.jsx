@@ -22,7 +22,7 @@ import { state, save } from './store.js';
 import { Btn, Badge, StatCard, Chip, SectionHead, useToast, useIsMobile } from './App.jsx';
 import AgentPosts from './AgentPosts.jsx';
 import AgentQueue from './AgentQueue.jsx';
-import { ACTIONS, STARTER_RULES, DEFAULT_LIMITS, LIMIT_RANGES, sanitizeSettings, matchRule, fillTemplate } from './agentRules.mjs';
+import { ACTIONS, STARTER_RULES, DEFAULT_LIMITS, LIMIT_RANGES, sanitizeSettings, matchRule, fillTemplate, normPhone } from './agentRules.mjs';
 
 const pad = n => String(n).padStart(2, '0');
 const localYmd = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -49,14 +49,49 @@ const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const LIMIT_FIELDS = [
   ['maxNewPerDay', 'Most new conversations a day', 'the daily ceiling'], ['rampStart', 'Day-1 limit', 'first sending day'], ['rampStep', 'Grow by (per day)', 'until it reaches the daily ceiling'],
   ['maxPerHour', 'Most per hour', ''], ['gapSecondsMin', 'Shortest pause between messages (sec)', ''], ['gapSecondsMax', 'Longest pause (sec)', ''],
-  ['paymentGapDays', 'Payment reminder to the same customer every (days)', ''], ['salesGapDays', 'Sales check-in to the same customer every (days)', ''],
-  ['salesEvery', 'Every Nth new conversation is a sales check-in', '0 = payment first, sales last'], ['minBalance', 'Skip balances below (₹)', ''],
+  ['paymentGapDays', 'Payment reminders every (days), while the oldest bill is young', 'first reminder goes when a bill is due'],
+  ['payWeeklyFromDays', 'From this bill age (days since invoice)…', ''], ['payWeeklyGapDays', '…remind every (days)', 'weekly = 7'],
+  ['payFrequentFromDays', 'From this bill age (days since invoice)…', ''], ['payFrequentGapDays', '…remind every (days)', '2 ≈ three times a week'],
+  ['afterPaymentDays', 'No reminder within this many days of a payment', ''], ['chatQuietDays', 'After any chat with the customer, wait (days)', 'yours or theirs; 0 = don\'t wait'],
+  ['thankYou', 'Thank the customer when a payment is recorded', '1 = yes, with the new balance'], ['goodPayerSlow', 'Gentler pace for customers who usually pay on time', '1 = yes'],
+  ['monthlyStatement', 'Balance statement on the 1st of every month', '1 = yes, to everyone with a balance'],
+  ['salesGapDays', 'Sales check-in to the same customer every (days)', ''],
+  ['salesCycleDays', 'Sales check-in this many days after the last purchase', ''], ['salesEvery', 'Every Nth message of a day is a sales check-in', '0 = payment first, sales last'], ['minBalance', 'Skip balances below (₹)', ''],
   ['maxUnansweredPayment', 'Stop after this many unanswered reminders', 'then it asks you to call'],
   ['maxPostsPerDay', 'Most Status posts a day', '0 turns Status posts off'], ['statusGapMinutes', 'Minutes between Status posts', ''], ['statusAnyTime', 'Post Status at any hour or day', '1 = always open, 0 = only in business hours'],
-  ['listReadyHour', 'Next day\'s list is ready from (hour, 24h)', 'e.g. 18 = 6 pm'], ['autoApproveNext', 'Send a brought-up replacement without asking', '1 = yes, 0 = it waits for your approval'],
+  ['autoApproveNext', 'A customer who joins an approved day is approved too', '1 = yes, 0 = it waits for your approval'],
   ['sendRefreshMinutes', 'Re-read payments before sending if data is older than (min)', 'smaller = fresher, more data use'],
 ];
 const newRule = () => ({ id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: 'New rule', enabled: true, action: 'reply', notify: false, keywords: [], reply: '' });
+
+// Your QR code and bank account details: sent automatically when a customer asks ("QR bhejo", "account number", "kisme karna hai").
+function PayInfoEditor({ value, onChange, toast }) {
+  const [up, setUp] = useState(false);
+  const pick = async e => {
+    const file = e.target.files && e.target.files[0]; e.target.value = ''; if (!file) return;
+    if (!/^image\//.test(file.type)) { toast('Choose a photo of the QR code', 'error'); return; }
+    setUp(true);
+    try { const url = await DB.uploadPhoto(file, 'payment'); onChange({ ...value, qrUrl: url }); toast('QR code added — press Save settings'); }
+    catch (err) { toast(err.message || 'Could not upload the QR code', 'error'); }
+    setUp(false);
+  };
+  return <div style={{ border: `1px solid ${C.bdr}`, borderRadius: 9, padding: 12, marginBottom: 14 }}>
+    <div style={{ fontWeight: 800, marginBottom: 2 }}>Payment details</div>
+    <div style={{ fontSize: 11, color: C.sub, marginBottom: 8 }}>Sent automatically when a customer asks for the QR code or account number (both for “kisme karna hai”). Reminders also tell customers they can type <b>QR</b>.</div>
+    <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+      <label style={{ cursor: 'pointer', width: 110, height: 110, border: `1.5px dashed ${C.bdr}`, borderRadius: 9, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', fontSize: 12, color: C.sub, textAlign: 'center', flexShrink: 0 }}>
+        <input type="file" accept="image/*" onChange={pick} style={{ display: 'none' }} />
+        {value.qrUrl ? <img src={value.qrUrl} alt="QR code" style={{ width: '100%', height: '100%', objectFit: 'contain' }} /> : up ? 'Uploading…' : '＋ QR code photo'}
+      </label>
+      <div style={{ flex: 1, minWidth: 220 }}>
+        <textarea value={value.account} maxLength={600} rows={4} onChange={e => onChange({ ...value, account: e.target.value })}
+          placeholder={'Bank account details, sent as written. For example:\nUpkaran\nA/c no: …\nIFSC: …\nBank: …'}
+          style={{ width: '100%', boxSizing: 'border-box', padding: '8px 10px', border: `1px solid ${C.bdr}`, borderRadius: 7, fontFamily: 'inherit', fontSize: 13, resize: 'vertical' }} />
+        {value.qrUrl && <button type="button" onClick={() => onChange({ ...value, qrUrl: '' })} style={{ all: 'unset', cursor: 'pointer', fontSize: 12, color: C.red }}>Remove QR code</button>}
+      </div>
+    </div>
+  </div>;
+}
 
 function SettingsPanel({ control, toast, onSaved }) {
   const mobile = useIsMobile();
@@ -117,8 +152,17 @@ function SettingsPanel({ control, toast, onSaved }) {
     </div>
     <div style={{ fontSize: 11, color: C.sub, marginBottom: 14 }}>Whatever you type is kept inside safety ceilings (for example at most {LIMIT_RANGES.maxNewPerDay[1]} new conversations a day, hours between {LIMIT_RANGES.hoursStart[0]}:00 and {LIMIT_RANGES.hoursEnd[1]}:00).</div>
 
+    <PayInfoEditor value={draft.payInfo || { account: '', qrUrl: '' }} onChange={v => setDraft(d => ({ ...d, payInfo: v }))} toast={toast} />
+    <div style={{ border: `1px solid ${C.bdr}`, borderRadius: 9, padding: 12, marginBottom: 14 }}>
+      <div style={{ fontWeight: 800, marginBottom: 2 }}>Send my alerts to</div>
+      <div style={{ fontSize: 11, color: C.sub, marginBottom: 8 }}>Your own WhatsApp number: “customer needs you”, wrong numbers, payment screenshots and the evening summary go here. You can also send <b>pause</b>, <b>resume</b> or <b>status</b> from it. Empty = the agent's own number (WhatsApp “message yourself”).</div>
+      <input value={draft.alertPhone || ''} inputMode="tel" maxLength={16} placeholder="10-digit mobile number" onChange={e => setDraft(d => ({ ...d, alertPhone: e.target.value.replace(/[^\d+ ]/g, '') }))}
+        style={{ width: 200, padding: '8px 10px', border: `1px solid ${C.bdr}`, borderRadius: 7, fontFamily: 'inherit', fontSize: 14 }} />
+      {draft.alertPhone && !normPhone(draft.alertPhone) && <div style={{ fontSize: 12, color: C.red, marginTop: 4 }}>Not a valid Indian mobile number — it will be ignored</div>}
+    </div>
+
     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', margin: '4px 0 4px' }}>
-      <div style={{ fontWeight: 800 }}>Reply rules <span style={{ fontWeight: 500, color: C.sub, fontSize: 12 }}>— when a customer’s reply contains these words, do this. The first rule from the top that matches is used.</span></div>
+      <div style={{ fontWeight: 800 }}>Reply rules <span style={{ fontWeight: 500, color: C.sub, fontSize: 12 }}>— when a customer’s reply contains these words, do this. The first rule from the top that matches is used; rules that send your QR code, account details or bills are sent as well.</span></div>
       <div style={{ display: 'flex', gap: 6 }}>
         <Btn size="sm" variant="secondary" onClick={() => { const r = newRule(); setDraft(d => ({ ...d, rules: [...d.rules, r] })); setKwText(k => ({ ...k, [r.id]: '' })); }}>+ Add rule</Btn>
         <Btn size="sm" variant="ghost" onClick={() => { const st = sanitizeSettings({ rules: STARTER_RULES }).rules; setDraft(d => ({ ...d, rules: st })); setKwText(Object.fromEntries(st.map(r => [r.id, r.keywords.join(', ')]))); }}>Reset to starter rules</Btn>
@@ -232,7 +276,10 @@ export default function AgentModule() {
 
   const markDone = async e => {
     const { error } = await supabase.from('agent_events').update({ done: true }).eq('id', e.id);
-    if (error) toast(error.message, 'error'); else setEsc(l => l.filter(x => x.id !== e.id));
+    if (error) { toast(error.message, 'error'); return; }
+    setEsc(l => l.filter(x => x.id !== e.id));
+    const s = e.phone && await DB.getSession();                // the agent holds this customer's reminders until their message is handled
+    if (s) await supabase.from('agent_plan_actions').insert({ user_id: s.user.id, op: 'handled', key: e.phone, day: null, text: null });
   };
 
   const addFollowups = async list => {

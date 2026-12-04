@@ -1,0 +1,394 @@
+// The follow-up calendar: who gets a WhatsApp on each of the next 14 days, payment and sales mixed, worked out from the
+// ERP every time something changes. Your decisions (approve a day, skip, edit a message) are kept separately per day
+// and laid on top, so a new payment, sale or follow-up re-plans the days without losing them.
+//
+// Rules, per customer:
+//   Payment  first reminder the day a bill passes its credit period. Then, by the age of the oldest unpaid bill:
+//            under 60 days every 15 days (`paymentGapDays`), from 60 days weekly, from 90 days every 2 days (3 a week).
+//            Never sooner than 15 days after their last payment (`afterPaymentDays`).
+//   Sales    `salesCycleDays` after the last purchase, then every `salesGapDays`; never while they are overdue on payment.
+//   A follow-up date set in the ERP holds the customer back until that date (and the reminder goes ON that date).
+//   A follow-up marked "send WhatsApp" is sent on exactly that date (next working day if it falls on a day off).
+//   Each day takes at most the day's limit (growing from rampStart); whoever doesn't fit moves to the next day.
+//   Amounts and "days" in each message are worked out for the day it will be sent.
+//   Last conversation: if you or the customer messaged in the last `chatQuietDays`, the next message waits; if their
+//   message is waiting for your answer (Needs you), nothing goes until you handle it (or 7 days pass).
+//   Your holds from the app: "move 1–4 weeks / to a date" (st.holds[key].until) or "stop" (st.holds[key].stop).
+//   A customer who said "not mine / wrong number" is left out until the phone number in party details is changed.
+//   Promise: on the date the customer said they would pay, a gentle "you had said today" reminder (unless they paid).
+//   Good payers (usually clear bills within credit + 10 days): first reminder a week later, gaps 1.5× longer.
+//   Monthly statement: from the 1st (to the 10th) everyone with a balance gets their hisaab once; it counts as that
+//   month's reminder, so the next payment reminder comes after the usual gap.
+import { inr, fmtDate } from './plan.js';
+import { payStage, STAGE_LABEL } from './variants.js';
+import { ist, daysBetween } from './time.js';
+import { normPhone } from './phone.js';
+
+const DAY = 86400000;
+export const HORIZON = 14;
+export const addDays = (ymd, n) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * DAY).toISOString().slice(0, 10);
+const dowOf = ymd => new Date(ymd + 'T00:00:00Z').getUTCDay();
+const later = (a, b) => (!a ? b : !b ? a : a > b ? a : b);
+const ymdOf = ts => ist(ts).ymd;
+const amountSigOf = c => c.kind === 'payment' ? `${Math.round(c.balance)}|${Math.round(c.overdueAmount)}` : '';
+
+export function limitOn(cfg, st, day, firstYmd) {
+  const first = st.firstOutreachYmd || firstYmd;
+  return Math.min(cfg.maxNewPerDay, cfg.rampStart + Math.max(0, daysBetween(first, day)) * cfg.rampStep);
+}
+
+// Pure planning: ERP data + agent memory + your per-day decisions → 14 days of items (without message text).
+export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON, realToday = ist(Date.now()).ymd }) {
+  const t = ist(nowTs), t0 = t.ymd, S = erp.state;
+  const sendingDay = d => cfg.daysOn.includes(dowOf(d));
+  const todayOpen = sendingDay(t0) && t.hour < cfg.hoursEnd;
+  const days = Array.from({ length: horizon }, (_, i) => addDays(t0, i));
+  const isOpen = d => sendingDay(d) && (d !== t0 || todayOpen);
+  const nextOpen = d => { for (let i = 0; i < 30; i++) { const x = addDays(d, i); if (isOpen(x) && x >= t0) return x; } return d; };
+  const firstYmd = days.find(isOpen) || t0;
+  const shift = d => daysBetween(realToday, d);           // ERP "days since" are counted from the real today
+
+  const openFU = { payment: {}, sales: {} };
+  for (const f of S.followups || []) {
+    if (f.status !== 'open' || !openFU[f.type]) continue;
+    const m = openFU[f.type]; if (!m[f.partyId] || (f.date || '') > (m[f.partyId].date || '')) m[f.partyId] = f;
+  }
+  const schedSent = st.schedSent || {};
+  const lastSale = {}, lastItem = {};
+  for (const s of S.sales || []) {
+    if (s.type === 'return' || !s.partyId) continue;
+    if (!lastSale[s.partyId] || s.date > lastSale[s.partyId]) { lastSale[s.partyId] = s.date; const it = (s.items || [])[0]; lastItem[s.partyId] = it ? (it.customerName || it.itemName) : ''; }
+  }
+  const lastPay = {}, credits = {};
+  for (const x of S.payments || []) {
+    if (!x.partyId || !x.date) continue;
+    if (!lastPay[x.partyId] || x.date > lastPay[x.partyId]) lastPay[x.partyId] = x.date;
+    (credits[x.partyId] ||= []).push({ date: x.date, amount: +x.amount || 0 });
+  }
+  for (const s of S.sales || []) if (s.type === 'return' && s.partyId && s.date) (credits[s.partyId] ||= []).push({ date: s.date, amount: Math.abs(+s.total || 0) });
+  // Good payer: of the bills cleared in the last year (payments and returns applied oldest bill first, as the ERP does),
+  // at least 3, and half or more cleared within credit + 10 days; and nothing open now beyond credit + 30 days.
+  const goodPayer = (p, credit) => {
+    if (!cfg.goodPayerSlow) return false;
+    const all = erp.getPartyBills(p), cr = (credits[p.id] || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+    if (all.some(b => b.remaining > 0.5 && b.date >= '2000' && b.daysSince > credit + 30)) return false;
+    const yearAgo = addDays(realToday, -365), took = [];
+    let need = 0, paid = 0, j = 0;
+    for (const b of all.slice().sort((a, b) => a.date.localeCompare(b.date))) {
+      need += b.orig ?? b.total ?? 0;
+      while (paid < need - 0.5 && j < cr.length) paid += cr[j++].amount;
+      if (paid < need - 0.5) break;
+      const on = cr[j - 1] ? cr[j - 1].date : null;
+      if (b.date >= '2000' && on && on >= yearAgo) took.push(Math.max(0, daysBetween(b.date, on)));
+    }
+    if (took.length < 3) return false;
+    took.sort((a, b) => a - b);
+    return took[Math.floor((took.length - 1) / 2)] <= credit + 10;
+  };
+  const brokenPromises = {};
+  for (const x of st.promiseLog || []) if (!x.kept && x.due >= addDays(t0, -90)) brokenPromises[x.partyId] = (brokenPromises[x.partyId] || 0) + 1;
+  // Monthly statements: months whose 1st–10th falls in these 14 days (from the month after the agent learned this)
+  const since = st.statementSince || t0;
+  const months = cfg.monthlyStatement ? [...new Set(days.filter(d => d.slice(8) <= '10').map(d => d.slice(0, 7)))].filter(m => m + '-01' >= since) : [];
+  const statementSent = new Set(st.log.filter(e => e.dir === 'out' && e.mode === cfg.mode && !e.test && e.status !== 'failed' && String(e.key || '').startsWith('statement:')).map(e => e.key));
+  const plannedPay = {};                                      // partyId → last day a payment reminder is planned (statement keeps a week away)
+  // the last conversation with each number: their messages and the ones you typed yourself (phone / ERP button)
+  const chat = {};
+  for (const e of st.log) {
+    if (e.test || !(e.dir === 'in' || e.manual)) continue;
+    const c = (chat[e.phone] ||= { ts: 0, who: '' }); if (e.ts > c.ts) { c.ts = e.ts; c.who = e.dir === 'in' ? 'they' : 'you'; }
+  }
+  const waitingAnswer = {};                                   // phone → their unhandled message (Needs you), for up to 7 days
+  for (const e of st.escalations || []) if (!e.done && nowTs - e.ts < 7 * DAY && e.phone) waitingAnswer[e.phone] = e;
+  const holds = st.holds || {}, wrong = st.wrongNumbers || {};
+  const held = [];                                            // shown in the app with the reason (and Resume where it applies)
+  const quiet = cfg.chatQuietDays ?? 3;
+  const sentCount = {};                                       // reminders already sent in this chase (for message variety)
+  for (const e of st.log) if (e.dir === 'out' && (e.kind === 'payment' || e.kind === 'sales') && !e.test && e.status !== 'failed' && e.mode === cfg.mode) (sentCount[e.kind + ':' + e.partyId] ||= []).push(ymdOf(e.ts));
+  const hidden = new Set(S.salesFollowupHidden || []);
+  const parties = new Map(S.parties.map(p => [p.id, p]));
+  const excluded = {};                                       // partyId → why nobody is planned for them
+  const trackers = [], scheduled = [];
+
+  // Follow-ups you marked "send WhatsApp on this date"
+  for (const f of S.followups || []) {
+    if (!f.wa || f.status !== 'open' || !f.followUpDate || schedSent[f.id] || !parties.has(f.partyId)) continue;
+    const p = parties.get(f.partyId), phone = normPhone(p.phone);
+    if (!phone || st.optouts.includes(phone) || p.test) continue;
+    if (f.followUpDate < t0 && !(f.followUpDate === addDays(t0, -1))) continue;   // long past: not sent automatically any more
+    const h = holds['sched:' + f.id];
+    if (h && h.stop) { held.push({ key: 'sched:' + f.id, kind: f.type, partyId: p.id, name: p.name, reason: 'Scheduled WhatsApp stopped by you', resume: true }); continue; }
+    const on = nextOpen(later(f.followUpDate < t0 ? t0 : f.followUpDate, h && h.until));
+    scheduled.push({ f, p, phone, on, movedFrom: on !== f.followUpDate ? f.followUpDate : null });
+  }
+  const schedOn = {}; for (const s of scheduled) (schedOn[s.p.id + ':' + s.f.type] ||= []).push(s.on);
+
+  for (const p of S.parties) {
+    if (p.type === 'supplier' || p.type === 'transporter' || p.test) continue;
+    const phone = normPhone(p.phone);
+    if (!phone || st.optouts.includes(phone) || phone === cfg.ownerPhone) continue;
+    const w = wrong[p.id];
+    if (w && w.phone === phone) { excluded[p.id] = 'said "not mine / wrong number" — check the phone number in party details'; held.push({ key: 'wrong:' + p.id, kind: 'payment', partyId: p.id, name: p.name, reason: `Said this is not theirs on ${fmtDate(ymdOf(w.ts))} ("${String(w.text || '').slice(0, 60)}") — fix the phone number in party details`, resume: true }); continue; }
+    const bal = erp.getCustomerBal(p.id), credit = p.credit || 30, last = st.lastOut[phone] || {};
+    const ch = chat[phone], wa = waitingAnswer[phone];
+    // common to payment and sales: your holds, an unanswered message, a recent chat
+    const applyHolds = (key, kind, due, setOrigin) => {
+      const h = holds[key];
+      if (h && h.stop) { held.push({ key, kind, partyId: p.id, name: p.name, reason: `${kind === 'payment' ? 'Payment reminders' : 'Sales check-ins'} stopped by you`, resume: true }); return null; }
+      if (wa) { held.push({ key, kind, partyId: p.id, name: p.name, reason: `Their message of ${fmtDate(ymdOf(wa.ts))} is waiting for your answer (Needs you)`, resume: false }); return null; }
+      let note = null;
+      if (h && h.until && h.until > due) { due = h.until; setOrigin('moved'); note = 'You moved it to ' + fmtDate(h.until); }
+      if (ch && quiet > 0) {
+        const q = addDays(ymdOf(ch.ts), quiet);
+        if (q > due) { due = q; note = `Waiting ${quiet} days after the chat on ${fmtDate(ymdOf(ch.ts))} (${ch.who === 'you' ? 'you messaged them' : 'they messaged'})`; if (q > t0) held.push({ key, kind, partyId: p.id, name: p.name, reason: note, until: q, resume: false }); }
+      }
+      return { due, note };
+    };
+    const bills = bal >= cfg.minBalance ? erp.getPartyBills(p).filter(b => b.remaining > 0.5) : [];
+    const overdueOn = d => bills.some(b => b.daysSince + shift(d) > credit);
+    // ── payment
+    if (bal < cfg.minBalance) excluded[p.id] = bal > 0.5 ? `balance ${inr(bal)} is below the ${inr(cfg.minBalance)} minimum` : lastSale[p.id] ? 'paid in full' : 'no bills yet';
+    else if ((st.unanswered?.[phone] || 0) >= cfg.maxUnansweredPayment) { excluded[p.id] = 'no reply to several reminders — better to call'; held.push({ key: 'payment:' + p.id, kind: 'payment', partyId: p.id, name: p.name, reason: `No reply to ${st.unanswered[phone]} reminders in a row — better to call them. Resume sends reminders again.`, resume: true }); }
+    else if (bills.length) {
+      const good = goodPayer(p, credit), G = g => good ? Math.ceil(g * 1.5) : g;
+      const k0 = Math.min(...bills.map(b => Math.max(0, credit - b.daysSince + 1))) + (good ? 7 : 0);
+      const ageOn = d => Math.max(...bills.map(b => b.daysSince)) + shift(d);
+      const gapAt = d => { const a = ageOn(d); return G(a >= cfg.payFrequentFromDays ? cfg.payFrequentGapDays : a >= cfg.payWeeklyFromDays ? cfg.payWeeklyGapDays : cfg.paymentGapDays); };
+      // the next reminder after one on day d; when the bill crosses into a faster stage, the faster pace starts then
+      const nextAfter = d => {
+        let n = addDays(d, gapAt(d));
+        for (const [from, g] of [[cfg.payWeeklyFromDays, cfg.payWeeklyGapDays], [cfg.payFrequentFromDays, cfg.payFrequentGapDays]]) {
+          const a = ageOn(d); if (a >= from) continue;
+          const c = later(addDays(d, from - a), addDays(d, G(g))); if (c < n) n = c;
+        }
+        return n;
+      };
+      let due = later(addDays(realToday, k0), t0), origin = 'overdue';
+      if (last.payment) { const g = nextAfter(ymdOf(last.payment)); if (g > due) { due = g; origin = 'repeat'; } }
+      if (lastPay[p.id] && cfg.afterPaymentDays) { const g = addDays(lastPay[p.id], cfg.afterPaymentDays); if (g > due) { due = g; origin = 'afterPayment'; } }
+      const fu = openFU.payment[p.id];
+      if (fu && fu.followUpDate && fu.followUpDate > t0 && fu.followUpDate >= due) { due = fu.followUpDate; origin = 'followup'; }
+      const pr = st.promises?.[p.id]; if (pr && pr >= t0 && pr >= due) { due = pr; origin = 'promise'; }
+      for (const d of schedOn[p.id + ':payment'] || []) if (d >= due && daysBetween(due, d) < cfg.paymentGapDays) { due = addDays(d, cfg.paymentGapDays); origin = 'repeat'; }
+      if (fu && fu.followUpDate && fu.followUpDate > t0) excluded[p.id] = 'follow-up set for ' + fmtDate(fu.followUpDate);
+      if (pr && pr > t0) excluded[p.id] = 'customer promised ' + fmtDate(pr);
+      const hh = applyHolds('payment:' + p.id, 'payment', due, o => { origin = o; });
+      const paidSince = lastPay[p.id] || '0000';
+      let payTr = null;
+      if (hh) trackers.push(payTr = { key: 'payment:' + p.id, kind: 'payment', p, phone, bal, bills, credit, due: hh.due, origin, holdNote: hh.note, note: fu ? fu.response : null, eligible: overdueOn,
+        gap: nextAfter, ageOn, good, promised: origin === 'promise' ? pr : null, round: (sentCount['payment:' + p.id] || []).filter(d => d > paidSince).length });
+      else excluded[p.id] = held.at(-1).reason;
+      // ── monthly statement (also to customers not yet overdue)
+      const h = holds['payment:' + p.id];
+      if (hh) for (const m of months) {
+        const key = `statement:${p.id}:${m}`, end = m + '-10', hs = holds[key];
+        if (statementSent.has(key) || (hs && hs.stop) || (last.payment && ymdOf(last.payment) > addDays(m + '-01', -7))) continue;
+        let sd = later(m + '-01', t0);
+        if (h && h.until) sd = later(sd, h.until);
+        if (hs && hs.until) sd = later(sd, hs.until);
+        if (ch && quiet > 0) sd = later(sd, addDays(ymdOf(ch.ts), quiet));
+        if (sd > end) continue;
+        trackers.push({ key, kind: 'payment', p, phone, bal, bills, credit, due: sd, origin: 'monthly', statement: m, payTr, ageOn, round: 0,
+          // not within a week of a planned reminder — unless their pace is faster than that: then it takes the next reminder's place
+          eligible: d => { const pp = plannedPay[p.id]; if (d > end) return false; if (!pp) return true; const wk = addDays(pp, 7); return d >= (payTr && payTr.due < wk ? payTr.due : wk); },
+          gap: () => '9999-12-31' });
+      }
+    } else excluded[p.id] = 'nothing overdue yet';
+    // ── sales
+    if (lastSale[p.id] && !hidden.has(p.id)) {
+      let due = later(addDays(lastSale[p.id], cfg.salesCycleDays ?? 30), t0), origin = 'sales';
+      if (last.sales) due = later(due, addDays(ymdOf(last.sales), cfg.salesGapDays));
+      if (last.payment) due = later(due, addDays(ymdOf(last.payment), 14));                 // don't pile a sales pitch onto a payment chase
+      const fu = openFU.sales[p.id];
+      if (fu && fu.followUpDate && fu.followUpDate > t0 && fu.followUpDate >= due) { due = fu.followUpDate; origin = 'followup'; }
+      for (const d of schedOn[p.id + ':sales'] || []) if (d >= due && daysBetween(due, d) < cfg.salesGapDays) due = addDays(d, cfg.salesGapDays);
+      const hh = applyHolds('sales:' + p.id, 'sales', due, o => { origin = o; });
+      if (hh) trackers.push({ key: 'sales:' + p.id, kind: 'sales', p, phone, due: hh.due, origin, holdNote: hh.note, note: fu ? fu.response : null, eligible: d => !overdueOn(d), gap: d => addDays(d, cfg.salesGapDays),
+        round: (sentCount['sales:' + p.id] || []).filter(d => d > lastSale[p.id]).length });
+    }
+  }
+  const byParty = new Map(); for (const tr of trackers) if (tr.kind === 'payment') byParty.set(tr.p.id, tr);
+
+  const candFor = (tr, d) => {
+    const k = shift(d);
+    if (tr.kind === 'payment') {
+      const bills = tr.bills.map(b => ({ date: b.date, remaining: b.remaining, daysSince: b.daysSince + k, overdue: Math.max(0, b.daysSince + k - tr.credit) }));
+      const od = bills.filter(b => b.overdue > 0);
+      return { kind: 'payment', partyId: tr.p.id, name: tr.p.name, phone: tr.phone, balance: tr.bal, overdueAmount: od.reduce((a, b) => a + b.remaining, 0),
+        maxOverdueDays: od.length ? Math.max(...od.map(b => b.overdue)) : 0, bills: bills.slice(0, 14), promiseDue: ['followup', 'promise'].includes(tr.origin) ? tr.due : null, lastNote: tr.note,
+        round: tr.statement ? 0 : tr.round || 0, stage: tr.round && !tr.statement ? payStage(tr.ageOn(d), cfg) : 'due', planned: true,
+        ...(tr.statement ? { statement: tr.statement } : {}), ...(tr.origin === 'promise' && tr.promised ? { promised: tr.promised } : {}), ...(tr.good ? { goodPayer: true } : {}) };
+    }
+    return { kind: 'sales', partyId: tr.p.id, name: tr.p.name, phone: tr.phone, daysSince: daysBetween(lastSale[tr.p.id], d), lastSaleDate: lastSale[tr.p.id], lastItem: lastItem[tr.p.id] || '', lastNote: tr.note, round: tr.round || 0 };
+  };
+  const schedCand = (s, d) => {
+    if (s.f.type === 'payment') { const tr = byParty.get(s.p.id); if (tr) return { ...candFor(tr, d), promiseDue: s.f.followUpDate }; return { kind: 'payment', partyId: s.p.id, name: s.p.name, phone: s.phone, balance: Math.max(0, erp.getCustomerBal(s.p.id)), overdueAmount: 0, maxOverdueDays: 0, bills: [], promiseDue: s.f.followUpDate, lastNote: s.f.response }; }
+    return { kind: 'sales', partyId: s.p.id, name: s.p.name, phone: s.phone, daysSince: lastSale[s.p.id] ? daysBetween(lastSale[s.p.id], d) : 0, lastSaleDate: lastSale[s.p.id] || null, lastItem: lastItem[s.p.id] || '', lastNote: s.f.response };
+  };
+
+  // what already went out today
+  const sentToday = st.log.filter(e => e.dir === 'out' && e.mode === cfg.mode && !e.test && e.status !== 'failed' && (e.kind === 'payment' || e.kind === 'sales') && ymdOf(e.ts) === t0);
+  const sentKeys = new Set(sentToday.map(e => e.key || e.kind + ':' + e.partyId));
+  let seq = st.outreachSeq || 0;
+  const out = [], placed = {};
+  for (const D of days) {
+    const ov = overrides[D] || {}, skips = ov.skips || {}, blocked = ov.blocked || {};
+    const day = { day: D, off: !sendingDay(D), closed: !isOpen(D), limit: sendingDay(D) ? limitOn(cfg, st, D, firstYmd) : 0, items: [], skipped: [] };
+    if (D === t0) for (const e of sentToday) day.items.push({ key: e.key || e.kind + ':' + e.partyId, kind: e.kind, partyId: e.partyId, name: e.name || (parties.get(e.partyId) || {}).name, status: 'sent', sentAt: e.ts, text: e.text, origin: e.origin || null });
+    let slots = isOpen(D) ? day.limit - (D === t0 ? sentToday.length : 0) : 0;
+    const take = (item, tr) => {
+      if (skips[item.key] || blocked[item.key]) {
+        day.skipped.push({ ...item, status: skips[item.key] ? 'skipped' : 'dropped', reason: skips[item.key] ? 'Skipped by you' : blocked[item.key] });
+        if (tr && skips[item.key]) tr.due = tr.gap(D);          // skipping = this round is done; next one after the usual gap
+        return false;
+      }
+      day.items.push(item); placed[item.key] ||= D; slots--;
+      if (tr) { tr.due = tr.gap(D); tr.round = (tr.round || 0) + 1; }   // assume no payment / sale meanwhile: the next round after the usual gap
+      if (tr && tr.kind === 'payment') plannedPay[tr.p.id] = D;
+      if (tr && tr.statement && tr.payTr) {                         // the statement was this round's reminder (or, not yet due: the first one waits a week)
+        if (tr.payTr.eligible(D)) { tr.payTr.due = later(tr.payTr.due, tr.payTr.gap(D)); if (tr.payTr.origin !== 'promise') tr.payTr.origin = 'repeat'; }
+        else tr.payTr.due = later(tr.payTr.due, addDays(D, 7));
+      }
+      return true;
+    };
+    // 1. follow-ups you scheduled for this day
+    for (const s of scheduled.filter(x => x.on === D)) {
+      const key = 'sched:' + s.f.id;
+      if (sentKeys.has(key)) continue;
+      if (slots <= 0 && isOpen(D)) { const nx = nextOpen(addDays(D, 1)); s.on = nx; s.movedFrom ||= D; continue; }   // day full → next working day
+      take({ key, kind: s.f.type, partyId: s.p.id, name: s.p.name, phone: s.phone, origin: 'scheduled', scheduledId: s.f.id, customText: (s.f.waText || '').trim() || null, movedFrom: s.movedFrom, cand: schedCand(s, D) }, null);
+    }
+    // 2. rule-based, most urgent first; every `salesEvery`-th slot prefers a sales check-in
+    let due = trackers.filter(tr => tr.due <= D && !sentKeys.has(tr.key) && tr.eligible(D) && !day.items.some(i => i.partyId === tr.p.id));
+    const stmtFor = new Set(due.filter(tr => tr.statement).map(tr => tr.p.id));
+    due = due.filter(tr => tr.statement || tr.kind !== 'payment' || !stmtFor.has(tr.p.id) || tr.origin === 'promise');
+    for (const tr of due) if (tr.statement && due.some(x => x !== tr && x.p.id === tr.p.id && x.origin === 'promise')) tr.skipToday = D;
+    due = due.filter(tr => tr.skipToday !== D);
+    const pays = due.filter(x => x.kind === 'payment').sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : 0) || (['followup', 'promise'].includes(b.origin) - ['followup', 'promise'].includes(a.origin)) || candFor(b, D).overdueAmount - candFor(a, D).overdueAmount);
+    const sales = due.filter(x => x.kind === 'sales').sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : 0) || a.p.name.localeCompare(b.p.name));
+    while (slots > 0 && (pays.length || sales.length)) {
+      const preferSales = cfg.salesEvery > 0 && seq % cfg.salesEvery === cfg.salesEvery - 1;
+      const list = (preferSales && sales.length) || !pays.length ? sales : pays;
+      const tr = list.shift();
+      if (day.items.some(i => i.partyId === tr.p.id)) continue;
+      const item = { key: tr.key, kind: tr.kind, partyId: tr.p.id, name: tr.p.name, phone: tr.phone, origin: tr.origin, due: tr.due, movedFrom: tr.due < D ? tr.due : null, holdNote: tr.holdNote || null, cand: candFor(tr, D) };
+      tr.holdNote = null;
+      if (take(item, tr)) { seq++; if (tr.origin !== 'sales' && !tr.statement) tr.origin = tr.kind === 'payment' ? 'repeat' : 'sales'; }
+    }
+    out.push(day);
+  }
+  const seenHeld = new Set(), heldList = held.filter(h => { const k = h.partyId + '|' + (h.resume ? h.key : h.reason); if (seenHeld.has(k)) return false; seenHeld.add(k); return true; });
+  return { t0, days: out, excluded, placed, held: heldList, brokenPromises };
+}
+
+const ORIGIN = { overdue: 'First reminder (bill just became due)', repeat: 'Reminder', afterPayment: '15 days after their last payment', followup: 'Follow-up date you set', promise: 'The day the customer promised to pay', monthly: 'Monthly statement', sales: 'Sales check-in', scheduled: 'Scheduled WhatsApp', moved: 'Moved here by you' };
+
+const ordinal = n => n + (n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 === 2 && n % 100 !== 12 ? 'nd' : n % 10 === 3 && n % 100 !== 13 ? 'rd' : 'th');
+
+// The calendar the agent works from: projection + your decisions + message text.
+export function createCalendar({ cfg, st, save, event, brain, now, getErp }) {
+  st.cal ||= { days: {} };
+  let view = null;
+  const ovOf = d => (st.cal.days[d] ||= {});
+  const preview = cand => { try { return brain.templateOutreach(cand); } catch { return ''; } };
+
+  function rebuild() {
+    const erp = getErp(); if (!erp) return view;
+    const t0 = ist(now()).ymd;
+    for (const d of Object.keys(st.cal.days)) if (d < addDays(t0, -3)) delete st.cal.days[d];
+    for (const [k, h] of Object.entries(st.holds || {})) if (h.until && h.until < addDays(t0, -30)) delete st.holds[k];
+    const p = project({ erp, cfg, st, nowTs: now(), overrides: st.cal.days });
+    for (const day of p.days) {
+      const ov = st.cal.days[day.day] || {}, snap = ov.snap || {}, edits = ov.edits || {}, okKeys = new Set(ov.okKeys || []);
+      day.approvedAt = ov.approvedAt || null;
+      for (const it of day.items) {
+        if (it.status === 'sent') continue;
+        it.amountSig = amountSigOf(it.cand);
+        it.info = it.kind === 'payment' ? { balance: it.cand.balance, overdueAmount: it.cand.overdueAmount, maxOverdueDays: it.cand.maxOverdueDays, promiseDue: it.cand.promiseDue || null }
+          : { daysSince: it.cand.daysSince, lastItem: it.cand.lastItem || '' };
+        const e = edits[it.key];
+        if (e) { it.text = e.text; it.edited = true; it.status = e.amountSig !== it.amountSig ? 'review' : 'queued'; if (it.status === 'review') it.note = 'Figures changed since you edited this message — check it'; }
+        else if (it.customText) { it.text = it.customText; it.edited = true; it.status = 'queued'; }
+        else { it.text = preview(it.cand) || ''; it.status = 'queued'; }
+        const s = snap[it.key];
+        if (s && s.amountSig !== it.amountSig && it.kind === 'payment' && !it.note) {
+          it.tag = 'updated'; it.note = it.cand.balance < s.balance ? `Payment received — balance ${inr(s.balance)} → ${inr(it.cand.balance)}` : `Balance changed ${inr(s.balance)} → ${inr(it.cand.balance)}`;
+        }
+        if (okKeys.has(it.key)) it.ok = true;
+        else if (day.approvedAt) { it.tag ||= 'new'; it.ok = !!cfg.autoApproveNext; }
+        else it.ok = false;
+        it.originLabel = it.origin === 'repeat' && it.kind === 'payment' ? STAGE_LABEL[it.cand.stage] || ORIGIN.repeat : ORIGIN[it.origin] || '';
+        if (it.origin === 'overdue') { const age = Math.max(0, ...it.cand.bills.filter(b => b.date >= '2000').map(b => b.daysSince)); it.originLabel = age ? `First reminder (oldest bill ${age} days)` : 'First reminder (old balance)'; }
+        if (it.cand.round) it.originLabel += ` · ${ordinal(it.cand.round + 1)} message`;
+        if (it.cand.goodPayer && it.origin !== 'monthly') it.originLabel += ' · good payer: gentler pace';
+        if (p.brokenPromises[it.partyId] && it.kind === 'payment') it.originLabel += ` · broke ${p.brokenPromises[it.partyId]} promise${p.brokenPromises[it.partyId] > 1 ? 's' : ''}`;
+        if (it.holdNote) it.note ||= it.holdNote;
+        const cv = st.convos[it.phone] || []; it.chat = cv.slice(-3).map(c => ({ who: c.who, text: String(c.text || '').slice(0, 160), at: c.ts ? new Date(c.ts).toISOString() : null }));
+      }
+      // approved earlier but no longer on this day: say why
+      for (const key of Object.keys(snap)) {
+        if (day.items.some(i => i.key === key) || day.skipped.some(i => i.key === key)) continue;
+        const pid = key.split(':')[1], where = p.placed[key];
+        day.skipped.push({ key, kind: key.split(':')[0], partyId: pid, name: snap[key].name, status: 'dropped', reason: where ? 'moved to ' + fmtDate(where) : (p.excluded[pid] || 'no longer due') });
+      }
+    }
+    view = p; return view;
+  }
+
+  function applyAction(a) {
+    if (!a.day || a.day < ist(now()).ymd) return false;
+    const ov = ovOf(a.day), v = view || rebuild(), day = v && v.days.find(d => d.day === a.day);
+    if (!day) return false;
+    const it = day.items.find(i => i.key === a.key) || day.skipped.find(i => i.key === a.key);
+    const log = (status, note) => event({ ts: now(), type: 'plan', status, name: it ? it.name : null, partyId: it ? it.partyId : null, note });
+    switch (a.op) {
+      case 'approve': {
+        ov.approvedAt = now(); const live = day.items.filter(i => i.status !== 'sent');
+        ov.okKeys = [...new Set([...(ov.okKeys || []), ...live.filter(i => i.status === 'queued').map(i => i.key)])];
+        ov.snap = { ...(ov.snap || {}) }; for (const i of live) ov.snap[i.key] = { amountSig: i.amountSig, balance: i.cand?.balance || 0, name: i.name };
+        log('approved', `${fmtDate(a.day)} approved: ${live.length} message${live.length === 1 ? '' : 's'}`); break;
+      }
+      case 'unapprove': ov.approvedAt = null; ov.okKeys = []; log('unapproved', `${fmtDate(a.day)}: approval withdrawn`); break;
+      case 'approveItem': if (!it || it.status !== 'queued') return false; ov.okKeys = [...new Set([...(ov.okKeys || []), it.key])]; (ov.snap ||= {})[it.key] = { amountSig: it.amountSig, balance: it.cand?.balance || 0, name: it.name }; break;
+      case 'skip': {
+        if (!it || !['queued', 'review'].includes(it.status)) return false;
+        // what to do instead: '' = just skip this day; '7' / '14' / '21' / '28' = move it that many days; 'date:YYYY-MM-DD'; 'stop'
+        const opt = String(a.text || '').trim(), holds = (st.holds ||= {});
+        if (opt === 'stop') { holds[it.key] = { stop: true, at: now() }; log('skipped', `${it.kind === 'payment' ? 'Payment reminders' : it.kind === 'sales' ? 'Sales check-ins' : 'Scheduled WhatsApp'} stopped by you`); break; }
+        let until = null;
+        if (/^\d{1,3}$/.test(opt) && +opt > 0) until = addDays(a.day, +opt);
+        else if (/^date:\d{4}-\d{2}-\d{2}$/.test(opt)) until = opt.slice(5);
+        if (opt && (!until || until <= a.day)) return false;
+        if (until) { holds[it.key] = { until, at: now() }; log('skipped', 'Moved by you to ' + fmtDate(until)); break; }
+        (ov.skips ||= {})[it.key] = true; log('skipped', 'Skipped by you on ' + fmtDate(a.day)); break;
+      }
+      case 'unskip': if (!ov.skips || !ov.skips[a.key]) return false; delete ov.skips[a.key]; log('restored', 'Skip undone'); break;
+      case 'edit': {
+        const text = String(a.text || '').trim();
+        if (!it || !['queued', 'review'].includes(it.status) || !text || text.length > 1000) return false;
+        (ov.edits ||= {})[it.key] = { text, amountSig: it.amountSig }; log('edited', 'Message edited by you'); break;
+      }
+      case 'keep': if (!it || it.status !== 'review' || !ov.edits?.[it.key]) return false; ov.edits[it.key].amountSig = it.amountSig; break;
+      case 'reset': if (!ov.edits || !ov.edits[a.key]) return false; delete ov.edits[a.key]; break;
+      default: return false;
+    }
+    save(); rebuild(); return true;
+  }
+
+  function block(day, key, reason, name) { (ovOf(day).blocked ||= {})[key] = reason; event({ ts: now(), type: 'plan', status: 'dropped', name, note: reason }); save(); }
+  const todayView = () => { const v = view || rebuild(); return v && v.days.find(d => d.day === ist(now()).ymd); };
+  const nextItem = () => { const d = todayView(); return d && d.approvedAt ? d.items.find(i => i.status === 'queued' && i.ok) || null : null; };
+
+  const publicView = () => {
+    const v = view; if (!v) return null;
+    const pub = i => ({ key: i.key, kind: i.kind, partyId: i.partyId, name: i.name, text: i.text, edited: !!i.edited, ok: !!i.ok, status: i.status, reason: i.reason || null, chat: i.chat && i.chat.length ? i.chat : null,
+      tag: i.tag || null, note: i.note || null, info: i.info || null, origin: i.origin || null, originLabel: i.originLabel || null, movedFrom: i.movedFrom || null,
+      sentAt: i.sentAt ? new Date(i.sentAt).toISOString() : null });
+    return { v: 2, today: v.t0, mode: cfg.mode, days: v.days.map(d => ({ day: d.day, off: d.off, closed: d.closed, limit: d.limit, approvedAt: d.approvedAt ? new Date(d.approvedAt).toISOString() : null, items: d.items.map(pub), skipped: d.skipped.map(pub) })),
+      held: (v.held || []).map(h => ({ key: h.key, kind: h.kind, partyId: h.partyId, name: h.name, reason: h.reason, until: h.until || null, resume: !!h.resume })) };
+  };
+  const summary = () => { const d = todayView(); if (!d) return null; const n = s => d.items.filter(i => i.status === s).length; return { day: d.day, approved: !!d.approvedAt, queued: n('queued'), review: n('review'), sent: n('sent'), skipped: d.skipped.length }; };
+  const resetApprovals = () => { for (const ov of Object.values(st.cal.days)) { ov.approvedAt = null; ov.okKeys = []; } };
+
+  return { rebuild, applyAction, block, nextItem, todayView, publicView, summary, resetApprovals, get view() { return view; } };
+}

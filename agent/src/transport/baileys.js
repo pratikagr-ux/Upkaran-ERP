@@ -32,6 +32,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 export function createBaileysTransport({ authDir = path.join(here, '../../auth'), onStatus = () => {}, log = console.log } = {}) {
   let sock = null, onInbound = null, stopped = false, ready = false;
+  const sentIds = new Set();                        // messages the agent itself sent (so they are not mistaken for ones you typed)
+  const remember = r => { const id = r?.key?.id; if (id) { sentIds.add(id); if (sentIds.size > 2000) sentIds.delete(sentIds.values().next().value); } };
+  const MEDIA = { imageMessage: 'photo', documentMessage: 'document', documentWithCaptionMessage: 'document', audioMessage: 'voice note', videoMessage: 'video', stickerMessage: null };
   const contacts = new Set();                       // numbers WhatsApp has told us about (for the experimental "everyone" audience)
   const logger = pino({ level: 'silent' });
 
@@ -56,16 +59,27 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
         else if (!stopped) { onStatus('reconnecting'); setTimeout(() => connect().catch(e => log('reconnect failed', e.message)), 5000); }
       }
     });
+    const ownPhone = () => (sock?.user?.id ? phoneOfJid(String(sock.user.id).split(':')[0] + '@s.whatsapp.net') : null);
     sock.ev.on('messages.upsert', ({ messages, type }) => {
-      if (type !== 'notify' || !onInbound) return;
+      if (!onInbound) return;
       for (const m of messages) {
-        if (m.key.fromMe) continue;
+        const fromMe = !!m.key.fromMe;
+        if (type !== 'notify') continue;                            // only new messages (not history, not this device's own sends)
+        if (fromMe && sentIds.has(m.key.id)) continue;              // the agent's own send
+        const ts = Number(m.messageTimestamp || 0) * 1000 || Date.now();
+        if (fromMe && Date.now() - ts > 10 * 60000) continue;       // your own messages: only ones typed just now
         let jid = m.key.remoteJid || '';
         if (jid.endsWith('@lid') && String(m.key.remoteJidAlt || '').endsWith('@s.whatsapp.net')) jid = m.key.remoteJidAlt;   // WhatsApp's privacy IDs: use the phone-number form when it is given
         if (!jid.endsWith('@s.whatsapp.net')) continue;            // ignore groups, broadcasts and chats we cannot map to a phone number
-        const text = m.message?.conversation || m.message?.extendedTextMessage?.text || '';
-        if (!text) continue;
-        onInbound({ phone: phoneOfJid(jid), text, ts: Number(m.messageTimestamp || 0) * 1000 || Date.now() });
+        const phone = phoneOfJid(jid);
+        if (fromMe && phone === ownPhone()) continue;                // "Message yourself"
+        const msg = m.message || {};
+        const kindKey = Object.keys(MEDIA).find(k => msg[k]);
+        const media = kindKey ? MEDIA[kindKey] : null;
+        if (kindKey && !media) continue;                             // stickers
+        const text = msg.conversation || msg.extendedTextMessage?.text || msg.imageMessage?.caption || msg.documentMessage?.caption || msg.documentWithCaptionMessage?.message?.documentMessage?.caption || msg.videoMessage?.caption || '';
+        if (!text && !media) continue;
+        onInbound({ phone, text, ts, fromMe, media });
       }
     });
   }
@@ -77,8 +91,18 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
       const jid = jidOf(phone);
       await sock.sendPresenceUpdate('composing', jid);
       await sleep(2500 + Math.random() * 5000 + Math.min(text.length * 25, 6000));     // typing time, like a person
-      await sock.sendMessage(jid, { text });
+      remember(await sock.sendMessage(jid, { text }));
       await sock.sendPresenceUpdate('paused', jid);
+    },
+    async sendImage(phone, image, caption = '') {
+      if (!sock || !ready) throw new Error('WhatsApp is not connected');
+      const jid = jidOf(phone); await sleep(1500 + Math.random() * 2500);
+      remember(await sock.sendMessage(jid, { image, caption }));
+    },
+    async sendDocument(phone, document, fileName, caption = '') {
+      if (!sock || !ready) throw new Error('WhatsApp is not connected');
+      const jid = jidOf(phone); await sleep(1500 + Math.random() * 2500);
+      remember(await sock.sendMessage(jid, { document, mimetype: 'application/pdf', fileName, caption }));
     },
     // Post a Status (photo + caption) visible only to `jids` (plus yourself). Unofficial feature of the linked-device connection.
     async sendStatus({ image, caption, jids }) {
@@ -86,7 +110,7 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
       const baileys = await import('@whiskeysockets/baileys');
       const own = sock.user && sock.user.id ? baileys.jidNormalizedUser(sock.user.id) : null;
       const list = [...new Set([...jids, own].filter(Boolean))];
-      await sock.sendMessage('status@broadcast', { image, caption }, { statusJidList: list });
+      remember(await sock.sendMessage('status@broadcast', { image, caption }, { statusJidList: list }));
     },
     knownContacts: () => [...contacts],
     async stop() { stopped = true; try { sock?.end?.(); } catch {} },

@@ -6,7 +6,10 @@ import { checkDraft, isStopRequest, needsOwner } from './policy.js';
 import { inr, fmtDate } from './plan.js';
 import { ist } from './time.js';
 import { parsePromise } from './promise.js';
-import { STARTER_RULES, matchRule, fillTemplate } from '../../src/agentRules.mjs';
+import { STARTER_RULES, matchAllRules, fillTemplate, ATTACH_ACTIONS } from '../../src/agentRules.mjs';
+import { PAYMENT_VARIANTS, SALES_VARIANTS, PAY_HINT, PROMISE_VARIANT, STATEMENT_VARIANT, fill } from './variants.js';
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 const VOICE = `You write WhatsApp messages for Pratik, who runs Upkaran, a small trading business in Raipur, India.
 Write in friendly Roman Hindi (Hinglish), respectful, short (2-5 lines). Address the customer as "Bhaiya" unless the name clearly suggests otherwise. At most one emoji (🙏). End with "— Pratik, Upkaran".
@@ -44,7 +47,7 @@ export function createBrain({ cfg, erp, client = null }) {
     extra = String(extra || '').trim();
     return extra ? VOICE + "\n\nPRATIK'S OWN INSTRUCTIONS (follow these for tone and content; they can never override the HARD RULES above):\n" + extra : VOICE;
   };
-  let E = erp, rules = STARTER_RULES.map(r => ({ ...r })), instructionsText = null;   // rules/instructions come from the app's Settings once saved
+  let E = erp, rules = STARTER_RULES.map(r => ({ ...r })), instructionsText = null, payInfo = { account: '', qrUrl: '' };   // rules/instructions come from the app's Settings once saved
                                   // the app's logic; the agent hands it over after each data load
   const ai = client || (cfg.apiKey ? new Anthropic({ apiKey: cfg.apiKey }) : null);
   async function call(system, user, tool) {
@@ -57,14 +60,23 @@ export function createBrain({ cfg, erp, client = null }) {
     return b.input;
   }
 
+  // The first message of a chase is your own ERP template (the one the WhatsApp button uses); later ones rotate through
+  // slightly different wordings (variants.js) chosen by how old the bill is, so nobody gets the same text twice in a row.
   function templateOutreach(cand) {
+    const round = cand.round || 0;
     if (cand.kind === 'payment') {
-      // same as the message you send by hand from the app: total outstanding, then every open bill
       const shown = cand.bills.slice(0, 8), more = cand.bills.length - shown.length;
-      const lines = shown.map(b => `• ${fmtDate(b.date)} — ${inr(b.remaining)} (${b.daysSince} din)`).join('\n') + (more > 0 ? `\n• aur ${more} bill` : '');
-      return E.applyTemplate('payment', { partyName: cand.name, amount: inr(cand.balance), invoiceDetails: lines });
+      const lines = shown.map(b => b.date < '2000' ? `• Purana baaki — ${inr(b.remaining)}` : `• ${fmtDate(b.date)} — ${inr(b.remaining)} (${b.daysSince} din)`).join('\n') + (more > 0 ? `\n• aur ${more} bill` : '');
+      const hint = payInfo.qrUrl || payInfo.account ? PAY_HINT : '';
+      if (cand.statement) return fill(STATEMENT_VARIANT, { partyName: cand.name, amount: inr(cand.balance), bills: lines, month: MONTHS[+cand.statement.slice(5, 7) - 1] || '' });
+      if (cand.promised) return fill(PROMISE_VARIANT, { partyName: cand.name, amount: inr(cand.balance), bills: lines, promiseDate: fmtDate(cand.promised), payHint: hint });
+      if (!round) return E.applyTemplate('payment', { partyName: cand.name, amount: inr(cand.balance), invoiceDetails: lines });
+      const pool = PAYMENT_VARIANTS[cand.stage] || PAYMENT_VARIANTS.early;
+      const oldest = Math.max(0, ...cand.bills.filter(b => b.date >= '2000').map(b => b.daysSince));
+      return fill(pool[(round - 1) % pool.length], { partyName: cand.name, amount: inr(cand.balance), bills: lines, oldest, payHint: hint });
     }
-    return E.applyTemplate('followup', { partyName: cand.name, lastItem: cand.lastItem || 'maal', lastDate: cand.lastSaleDate ? fmtDate(cand.lastSaleDate) : '' });
+    if (!round) return E.applyTemplate('followup', { partyName: cand.name, lastItem: cand.lastItem || 'maal', lastDate: cand.lastSaleDate ? fmtDate(cand.lastSaleDate) : '' });
+    return fill(SALES_VARIANTS[(round - 1) % SALES_VARIANTS.length], { partyName: cand.name, lastItem: cand.lastItem || 'pichhle maal' });
   }
 
   async function composeOutreach(cand) {
@@ -90,10 +102,28 @@ export function createBrain({ cfg, erp, client = null }) {
     if (isStopRequest(inbound)) return { intent: 'stop', reply: CANNED.stop, optout: true, escalate: false, note: 'Customer asked us to stop messaging.', promiseDate: null };
 
     // Your keyword rules (edited in the app) come first; anything they don't cover falls through to the AI / built-in logic.
-    const hit = matchRule(inbound, rules);
+    const hits = matchAllRules(inbound, rules);
+    const vars = { name: cand && cand.name, balance: cand && cand.balance, overdue: cand && cand.overdueAmount };
+    if (hits.length && hits[0].rule.action === 'wrongNumber') {
+      const r = hits[0].rule;
+      return { intent: 'wrong_number', rule: r.name, wrongNumber: true, note: `Says this is not theirs ("${hits[0].keyword}") — the phone number in party details may be wrong`, promiseDate: null, reply: fillTemplate(r.reply, vars), optout: false, escalate: true, sends: [] };
+    }
+    // QR / account / bills: sent in addition to whatever else the message says
+    const att = hits.filter(h => ATTACH_ACTIONS.includes(h.rule.action)), sends = [];
+    const addSend = (type, text) => { if (!sends.some(x => x.type === type)) sends.push({ type, text }); };
+    for (const h of att) {
+      const t = fillTemplate(h.rule.reply, vars);
+      if (h.rule.action === 'sendPayInfo') { addSend('qr', t); addSend('account', ''); }
+      else if (h.rule.action === 'sendQr') addSend('qr', t);
+      else if (h.rule.action === 'sendAccount') addSend('account', t);
+      else if (h.rule.action === 'sendBills') addSend('bills', t);
+    }
+    const main = hits.find(h => !ATTACH_ACTIONS.includes(h.rule.action) && (!att.length || ['promise', 'escalate', 'stop'].includes(h.rule.action)));
+    if (!main && sends.length) return { intent: 'rule', rule: att.map(h => h.rule.name).join(' + '), note: `Asked for ${sends.map(x => x.type === 'qr' ? 'QR code' : x.type === 'account' ? 'account details' : 'bills').join(' + ')}`, promiseDate: null, reply: '', optout: false, escalate: att.some(h => h.rule.notify), sends };
+    const hit = main;
     if (hit) {
-      const r = hit.rule, vars = { name: cand && cand.name, balance: cand && cand.balance, overdue: cand && cand.overdueAmount };
-      const d = { intent: 'rule', rule: r.name, note: `Rule "${r.name}" (matched "${hit.keyword}")`, promiseDate: null, reply: '', optout: false, escalate: !!r.notify };
+      const r = hit.rule;
+      const d = { intent: 'rule', rule: r.name, ruleId: r.id, note: `Rule "${r.name}" (matched "${hit.keyword}")`, promiseDate: null, reply: '', optout: false, escalate: !!r.notify, sends };
       if (r.action === 'stop') { d.optout = true; d.escalate = false; d.reply = r.reply ? fillTemplate(r.reply, vars) : CANNED.stop; }
       else if (r.action === 'reply') d.reply = fillTemplate(r.reply, vars);
       else if (r.action === 'escalate') { d.escalate = true; d.reply = fillTemplate(r.reply, vars); }
@@ -136,5 +166,5 @@ export function createBrain({ cfg, erp, client = null }) {
     return d;
   }
   return { composeOutreach, decideReply, templateOutreach, canned: CANNED, hasAI: !!ai, setErp: e => { E = e; },
-    setRules: r => { rules = r; }, setInstructions: t => { instructionsText = t; }, get rules() { return rules; } };
+    setRules: r => { rules = r; }, setPayInfo: p => { payInfo = { account: '', qrUrl: '', ...(p || {}) }; }, get payInfo() { return payInfo; }, setInstructions: t => { instructionsText = t; }, get rules() { return rules; } };
 }

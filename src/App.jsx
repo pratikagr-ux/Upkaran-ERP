@@ -1111,15 +1111,18 @@ function OutstandingDetail({party,od,onClose}){
   const[fuType,setFuType]=useState('payment');
   const[fuDate,setFuDate]=useState('');
   const[fuNote,setFuNote]=useState('');
+  const[fuWa,setFuWa]=useState(true);const[fuWaText,setFuWaText]=useState('');
   const setManualFollowUp=()=>{
     if(!fuDate)return toast('Pick a date','error');
     const fu={id:uid('FU'),partyId:party.id,partyName:party.name,date:today(),
       response:fuNote.trim()||(fuType==='sales'?'Sales follow-up scheduled':'Payment follow-up scheduled'),
       tags:[fuType==='sales'?'sales-followup':'promise'],followUpDate:fuDate,
-      label:fuType==='sales'?'Sales follow-up':'Payment follow-up',type:fuType,status:'open'};
+      label:fuType==='sales'?'Sales follow-up':'Payment follow-up',type:fuType,status:'open',
+      ...(fuWa?{wa:true,waText:fuWaText.trim()||null}:{})};
+    if(fuWa&&fuDate<today())return toast('Pick today or a later date for the WhatsApp','error');
     state.followups=[fu,...state.followups];save.followups();
-    setFuDate('');setFuNote('');
-    toast('Follow-up set for '+fmtD(fuDate)+' ('+(fuType==='sales'?'Sales':'Payment')+') ✓');
+    setFuDate('');setFuNote('');setFuWaText('');
+    toast('Follow-up set for '+fmtD(fuDate)+' ('+(fuType==='sales'?'Sales':'Payment')+')'+(fuWa?' · WhatsApp goes on that day after you approve it':'')+' ✓');
   };
   // getPartyBills covers opening balance + historical + NEW in-app sales via
   // FIFO — the raw PARTY_INVOICES map only has historical rows, which left the
@@ -1292,7 +1295,7 @@ function OutstandingDetail({party,od,onClose}){
             <span style={{fontSize:11,color:C.muted}}>{fmtD(f.date)}{f.status==='open'?' · open':''}</span>
           </div>
           <div style={{fontSize:12,color:C.txt,fontStyle:'italic'}}>"{f.response}"</div>
-          {f.followUpDate&&<div style={{fontSize:11,color:C.green,fontWeight:600,marginTop:3}}>📅 Reminder {fmtD(f.followUpDate)}</div>}
+          {f.followUpDate&&<div style={{fontSize:11,color:C.green,fontWeight:600,marginTop:3}}>📅 Reminder {fmtD(f.followUpDate)}{f.wa&&<span style={{color:'#16A34A',marginLeft:8}}>📲 WhatsApp{f.waText?' (your message)':''}</span>}</div>}
         </div>)}
       </div>}
     </div>}
@@ -1312,6 +1315,7 @@ function OutstandingDetail({party,od,onClose}){
           style={{flex:1,minWidth:140,padding:'7px 10px',borderRadius:7,border:`1.5px solid ${C.bdr}`,fontSize:13,fontFamily:'inherit',outline:'none',color:C.txt}}/>
         <Btn onClick={setManualFollowUp} size="sm">Set Reminder</Btn>
       </div>
+      <FuWaOption wa={fuWa} setWa={setFuWa} text={fuWaText} setText={setFuWaText}/>
     </div>
 
     <div style={{borderTop:`1px solid ${C.bdr}`,paddingTop:16}}>
@@ -1417,7 +1421,7 @@ function AllResponsesModal({defaultType='all',onClose}){
           <span style={{fontSize:11,color:C.muted,whiteSpace:'nowrap'}}>{fmtD(f.date)}{f.status==='open'?' · open':''}</span>
         </div>
         <div style={{fontSize:12,color:C.txt,fontStyle:'italic'}}>"{f.response}"</div>
-        {f.followUpDate&&<div style={{fontSize:11,color:C.green,fontWeight:600,marginTop:3}}>📅 Reminder {fmtD(f.followUpDate)}</div>}
+        {f.followUpDate&&<div style={{fontSize:11,color:C.green,fontWeight:600,marginTop:3}}>📅 Reminder {fmtD(f.followUpDate)}{f.wa&&<span style={{color:'#16A34A',marginLeft:8}}>📲 WhatsApp{f.waText?' (your message)':''}</span>}</div>}
       </div>)}
     </div>
   </Modal>;
@@ -1837,6 +1841,7 @@ function SalesFollowupDetail({row,onClose,onChanged}){
   const[saved,setSaved]=useState(false);
   const[fuDate,setFuDate]=useState('');
   const[fuNote,setFuNote]=useState('');
+  const[fuWa,setFuWa]=useState(true);const[fuWaText,setFuWaText]=useState('');
   const{toast,TC}=useToast();
   const fuHistory=useMemo(()=>[...state.followups].filter(f=>f.partyId===row.partyId&&f.type==='sales').sort((a,b)=>b.date.localeCompare(a.date)),[]);
   // Last item bought — for the WhatsApp follow-up template ("aapki last
@@ -1862,9 +1867,11 @@ function SalesFollowupDetail({row,onClose,onChanged}){
     if(!fuDate)return toast('Pick a date','error');
     const fu={id:uid('FU'),partyId:row.partyId,partyName:row.partyName,date:today(),
       response:fuNote.trim()||'Sales follow-up scheduled',tags:['sales-followup'],
-      followUpDate:fuDate,label:'Sales follow-up',type:'sales',status:'open'};
+      followUpDate:fuDate,label:'Sales follow-up',type:'sales',status:'open',
+      ...(fuWa?{wa:true,waText:fuWaText.trim()||null}:{})};
+    if(fuWa&&fuDate<today())return toast('Pick today or a later date for the WhatsApp','error');
     state.followups=[fu,...state.followups];save.followups();
-    toast('Follow-up set for '+fmtD(fuDate)+' ✓');
+    toast('Follow-up set for '+fmtD(fuDate)+(fuWa?' · WhatsApp goes on that day after you approve it':'')+' ✓');
     onChanged?.();onClose?.();
   };
   const doSkip=()=>{
@@ -1908,7 +1915,7 @@ function SalesFollowupDetail({row,onClose,onChanged}){
             <span style={{fontSize:11,color:C.muted}}>{fmtD(f.date)}{f.status==='open'?' · open':''}</span>
           </div>
           <div style={{fontSize:12,color:C.txt,fontStyle:'italic'}}>"{f.response}"</div>
-          {f.followUpDate&&<div style={{fontSize:11,color:C.green,fontWeight:600,marginTop:3}}>📅 Reminder {fmtD(f.followUpDate)}</div>}
+          {f.followUpDate&&<div style={{fontSize:11,color:C.green,fontWeight:600,marginTop:3}}>📅 Reminder {fmtD(f.followUpDate)}{f.wa&&<span style={{color:'#16A34A',marginLeft:8}}>📲 WhatsApp{f.waText?' (your message)':''}</span>}</div>}
         </div>)}
       </div>
     </div>}
@@ -1922,6 +1929,7 @@ function SalesFollowupDetail({row,onClose,onChanged}){
           style={{flex:1,minWidth:140,padding:'7px 10px',borderRadius:7,border:`1.5px solid ${C.bdr}`,fontSize:13,fontFamily:'inherit',outline:'none',color:C.txt}}/>
         <Btn onClick={setManualFollowUp} size="sm">Set Reminder</Btn>
       </div>
+      <FuWaOption wa={fuWa} setWa={setFuWa} text={fuWaText} setText={setFuWaText}/>
     </div>
 
     <div style={{borderTop:`1px solid ${C.bdr}`,paddingTop:16}}>
@@ -2488,6 +2496,7 @@ function SaleEntry({onSaved,mode='sale'}){
   const doSave=async()=>{
     if(!partyId)return toast('Select a party','error');
     if(!lines.length)return toast('Add at least one item','error');
+    if(!confirmCreditRisk(sel))return;
     setSaving(true);
     const allItems=[...lines,...freightLine].map(l=>({itemId:l.itemId,itemName:l.itemName,customerName:l.customerName,dispatchName:l.dispatchName,qty:l.qty,rate:l.rate,amount:l.qty*l.rate,warranty:l.warranty,bundledJaali:l.bundledJaali}));
     if(mode==='order'){
@@ -2550,6 +2559,7 @@ function SaleEntry({onSaved,mode='sale'}){
             <Btn onClick={()=>{setPartyId('');setPq('');setCredit(30);setTransport('');}} variant="ghost" size="sm">Change</Btn>
           </div>
           <PartyInfoCard party={sel}/>
+          <CreditRiskBanner party={sel}/>
         </div>
         :<div style={{position:'relative'}}>
           <input id="party-search-input" autoFocus value={pq} autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck="false"
@@ -2872,6 +2882,7 @@ function ReviewOrderModal({order,onClose,onSaved}){
   const doCreateInvoice=()=>{
     const dispatchedLines=lines.filter(l=>(l.qty||0)>0);
     if(!dispatchedLines.length)return toast('Enter a qty to dispatch for at least one item','error');
+    if(!confirmCreditRisk(state.parties.find(p=>p.id===order.partyId)))return;
     const id=uid('SAL');
     const allItems=[...dispatchedLines,...freightLine].map(l=>({itemId:l.itemId,itemName:l.itemName,customerName:l.customerName,dispatchName:l.dispatchName,qty:l.qty,rate:l.rate,amount:l.qty*l.rate,warranty:l.warranty,bundledJaali:l.bundledJaali}));
     const invTotal=allItems.reduce((s,l)=>s+l.amount,0);
@@ -12476,3 +12487,39 @@ function App(){
 export { Btn, IconBtn, Inp, Sel, Modal, Grid2, SectionHead, StatCard, Chip, Badge, CardTable, useToast, useIsMobile, usePersistedTab, AccountsModule };
 
 export default App;
+
+// "Send a WhatsApp on this date": the agent puts it on that day in its calendar (or the next open day if that one is
+// full or closed). It still goes out only after you approve that day in WhatsApp Agent.
+function FuWaOption({wa,setWa,text,setText}){
+  return <div style={{marginTop:8}}>
+    <label style={{display:'flex',gap:6,alignItems:'center',fontSize:12,color:C.txt,cursor:'pointer'}}>
+      <input type="checkbox" checked={wa} onChange={e=>setWa(e.target.checked)}/>📲 Send a WhatsApp automatically on this date
+    </label>
+    {wa&&<><textarea value={text} onChange={e=>setText(e.target.value)} rows={2} maxLength={1000}
+      placeholder="Message (optional) — leave empty and the agent writes it with the latest figures for that day"
+      style={{width:'100%',boxSizing:'border-box',marginTop:6,padding:'7px 10px',borderRadius:7,border:`1.5px solid ${C.bdr}`,fontSize:12,fontFamily:'inherit',outline:'none',color:C.txt,resize:'vertical'}}/>
+    <div style={{fontSize:11,color:C.sub,marginTop:2}}>It appears in WhatsApp Agent → calendar on that day and goes out once you approve the day.</div></>}
+  </div>;
+}
+
+// Credit control: before giving more goods on credit to a customer whose oldest unpaid bill is 90+ days old, show it and ask.
+export const CREDIT_RISK_DAYS=90;
+export function creditRisk(party){
+  if(!party||party.type==='supplier'||party.type==='transporter')return null;
+  const open=getPartyBills(party).filter(b=>b.remaining>0.5);
+  if(!open.length)return null;
+  const dated=open.filter(b=>b.date>='2000'), oldest=dated.length?Math.max(...dated.map(b=>b.daysSince)):null, oldBal=open.some(b=>b.date<'2000');
+  const pending=open.reduce((s,b)=>s+b.remaining,0);
+  if(!(oldBal||(oldest!==null&&oldest>=CREDIT_RISK_DAYS)))return null;
+  return {pending,oldest,oldBal,count:open.length};
+}
+function CreditRiskBanner({party}){
+  const r=creditRisk(party); if(!r)return null;
+  return <div style={{marginTop:8,padding:'8px 12px',borderRadius:7,background:C.redSoft,border:`1px solid ${C.red}55`,color:C.red,fontSize:12,fontWeight:600}}>
+    ⚠️ {fmt(r.pending)} pending{r.oldest!==null?` · oldest bill ${r.oldest} days old`:''}{r.oldBal?' · includes old balance':''}. Check before giving more credit.
+  </div>;
+}
+function confirmCreditRisk(party){
+  const r=creditRisk(party); if(!r)return true;
+  return window.confirm(`${party.name} has ${fmt(r.pending)} pending${r.oldest!==null?`, oldest bill ${r.oldest} days old`:''}${r.oldBal?' (includes old balance)':''}.\n\nGive more goods on credit anyway?`);
+}

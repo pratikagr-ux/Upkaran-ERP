@@ -76,6 +76,11 @@ create table if not exists public.agent_posts (
   posted_at   timestamptz,
   error       text
 );
+-- Daily set: posts that repeat. repeat = {"days":[0..6 (Sun=0)],"time":"HH:MM" or null}; last_day = the IST day it last went out.
+alter table public.agent_posts add column if not exists repeat   jsonb;
+alter table public.agent_posts add column if not exists last_day text;
+alter table public.agent_posts add column if not exists times    int     not null default 0;
+alter table public.agent_posts add column if not exists active   boolean not null default true;
 create index if not exists agent_posts_user_status on public.agent_posts (user_id, status, created_at desc);
 alter table public.agent_posts enable row level security;
 drop policy if exists "own agent posts" on public.agent_posts;

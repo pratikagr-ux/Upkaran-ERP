@@ -19,7 +19,7 @@ export function buildCandidates(erp, cfg, now, extra = {}) {
   for (const p of s.parties) {
     if (p.type === 'supplier' || p.type === 'transporter') continue;
     const bal = erp.getCustomerBal(p.id);
-    if (bal < cfg.minBalance) { excluded[p.id] = 'paid in full'; continue; }
+    if (bal < cfg.minBalance) { excluded[p.id] = bal > 0.5 ? `balance ${inr(bal)} is below the ${inr(cfg.minBalance)} minimum` : (s.sales || []).some(x => x.partyId === p.id) ? 'paid in full' : 'no bills yet'; continue; }
     const bills = erp.getPartyBills(p).filter(b => b.remaining > 0.5);
     const overdue = bills.filter(b => b.overdue > 0);
     if (!overdue.length) { excluded[p.id] = 'nothing overdue now'; continue; }      // nothing past its credit period yet
@@ -30,7 +30,7 @@ export function buildCandidates(erp, cfg, now, extra = {}) {
     const phone = normPhone(p.phone);
     const overdueAmount = overdue.reduce((a, b) => a + b.remaining, 0);
     payment.push({
-      kind: 'payment', partyId: p.id, name: p.name, phone, balance: bal, overdueAmount,
+      kind: 'payment', partyId: p.id, name: p.name, phone, balance: bal, overdueAmount, test: !!p.test,
       maxOverdueDays: Math.max(...overdue.map(b => b.overdue)),
       bills: bills.slice(0, 14).map(b => ({ date: b.date, remaining: b.remaining, daysSince: b.daysSince, overdue: b.overdue })),
       promiseDue: fu && fu.followUpDate && fu.followUpDate <= todayIst ? fu.followUpDate : null,
@@ -45,7 +45,7 @@ export function buildCandidates(erp, cfg, now, extra = {}) {
     const last = [...s.sales].filter(x => x.partyId === c.partyId && x.type !== 'return').sort((a, b) => b.date.localeCompare(a.date))[0];
     const item = last && (last.items || [])[0];
     sales.push({
-      kind: 'sales', partyId: c.partyId, name: c.partyName, phone: normPhone(c.phone), daysSince: c.daysSince,
+      kind: 'sales', partyId: c.partyId, name: c.partyName, phone: normPhone(c.phone), daysSince: c.daysSince, test: !!(s.parties.find(x => x.id === c.partyId) || {}).test,
       lastSaleDate: c.lastSaleDate, lastItem: item ? (item.customerName || item.itemName) : '', lastNote: c.lastNote || null,
       dueFollowUp: c.dueFollowUp,
     });

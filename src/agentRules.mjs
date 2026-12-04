@@ -7,21 +7,41 @@ export const ACTIONS = {
   escalate: 'Send to me only',
   stop: 'Stop messaging this customer',
   ignore: 'Ignore (no reply)',
+  sendQr: 'Send my QR code',
+  sendAccount: 'Send my bank account details',
+  sendPayInfo: 'Send QR code + account details',
+  sendBills: 'Send their unpaid bills (PDF)',
+  wrongNumber: 'Possibly a wrong number: stop and ask me',
 };
+// These send something extra; they also work alongside another rule ("kal karunga, QR bhejo" → promise noted + QR sent).
+export const ATTACH_ACTIONS = ['sendQr', 'sendAccount', 'sendPayInfo', 'sendBills'];
 
 // Starting rules (editable). {name} {balance} {overdue} {date} are filled in from your data.
 export const STARTER_RULES = [
-  { id: 'r-promise', name: 'Will pay on a date', enabled: true, action: 'promise', notify: false,
-    keywords: ['kal', 'parso', 'aaj', 'tomorrow', 'din mein', 'din me', 'days', 'tarikh', 'somvar', 'mangalvar', 'budhvar', 'guruvar', 'shukravar', 'shanivar', 'ravivar', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'agle hafte', 'next week'],
-    reply: 'Dhanyawad bhaiya 🙏 {date} ko payment ka intezaar rahega.\n— Pratik, Upkaran' },
+  { id: 'r-wrong', name: 'Not my bill / wrong number', enabled: true, action: 'wrongNumber', notify: true,
+    keywords: ['mera nahi', 'mera nhi', 'hamara nahi', 'humara nahi', 'maine nahi mangaya', 'maine nahi manga', 'nahi mangaya', 'nhi mangaya', 'maine order nahi', 'wrong number', 'galat number', 'not mine', 'aap kaun', 'kaun ho', 'who are you', 'who is this', 'kiska bill', 'pehchana nahi'],
+    reply: 'Ji, hum apni list check kar rahe hain 🙏 Asuvidha ke liye maafi.\n— Pratik, Upkaran' },
   { id: 'r-dispute', name: 'Dispute / complaint', enabled: true, action: 'escalate', notify: true,
     keywords: ['galat', 'wrong', 'mismatch', 'difference', 'rate', 'discount', 'return', 'damage', 'damaged', 'kharab', 'defect', 'complaint', 'shikayat', 'not received', 'nahi mila', 'nahi aaya'],
     reply: 'Dhanyawad bhaiya 🙏 Hum check karke aapko batate hain.\n— Pratik, Upkaran' },
+  { id: 'r-where', name: 'Where to pay (kisme karna hai)', enabled: true, action: 'sendPayInfo', notify: false,
+    keywords: ['kisme', 'kis me', 'kisme karna', 'kahan karna', 'kaha karna', 'kahan bheju', 'kaha bheju', 'kaise karna', 'kaise bheju', 'kidhar', 'payment detail*', 'details bhej*', 'detail bhej*'],
+    reply: 'Ji bhaiya 🙏 Payment in mein se kisi par bhi kar sakte hain. Payment ke baad screenshot bhej dijiyega.\n— Pratik, Upkaran' },
+  { id: 'r-qr', name: 'Asks for QR code', enabled: true, action: 'sendQr', notify: false,
+    keywords: ['qr', 'qr code', 'scanner', 'scan*', 'barcode', 'upi', 'phonepe', 'phone pe', 'gpay', 'google pay', 'paytm', 'bhim'],
+    reply: 'Ye raha hamara QR code 🙏 Payment ke baad screenshot bhej dijiyega.\n— Pratik, Upkaran' },
+  { id: 'r-account', name: 'Asks for account number', enabled: true, action: 'sendAccount', notify: false,
+    keywords: ['account', 'account number', 'acc no', 'ac no', 'a c', 'khata number', 'bank detail*', 'bank', 'ifsc', 'neft', 'rtgs', 'imps'],
+    reply: 'Ji bhaiya 🙏 Hamare account ki details:' },
+  { id: 'r-statement', name: 'Wants bills (bill bhejiye)', enabled: true, action: 'sendBills', notify: false,
+    keywords: ['bill bhej*', 'bil bhej*', 'bill chahiye', 'bill dikha*', 'bill send', 'bills', 'invoice*', 'statement', 'ledger', 'hisab*', 'hisaab*'],
+    reply: 'Ji bhaiya 🙏 Aapke baaki bills ki list bhej rahe hain. Kul baaki: {balance}\n— Pratik, Upkaran' },
   { id: 'r-paid', name: 'Says already paid', enabled: true, action: 'reply', notify: true,
     keywords: ['already paid', 'paid already', 'pay kar diya', 'payment kar diya', 'kar diya', 'bhej diya', 'transfer kar diya', 'bhej di', 'paid', 'done'],
     reply: 'Dhanyawad bhaiya 🙏 Hum check karke aapko confirm karte hain.\n— Pratik, Upkaran' },
-  { id: 'r-statement', name: 'Wants bill / statement', enabled: true, action: 'escalate', notify: true,
-    keywords: ['bill bhej', 'statement', 'ledger', 'hisab', 'invoice', 'bill chahiye'], reply: '' },
+  { id: 'r-promise', name: 'Will pay on a date', enabled: true, action: 'promise', notify: false,
+    keywords: ['kal', 'parso', 'aaj', 'tomorrow', 'din mein', 'din me', 'days', 'tarikh', 'somvar', 'mangalvar', 'budhvar', 'guruvar', 'shukravar', 'shanivar', 'ravivar', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'agle hafte', 'next week'],
+    reply: 'Dhanyawad bhaiya 🙏 {date} ko payment ka intezaar rahega.\n— Pratik, Upkaran' },
   { id: 'r-order', name: 'Wants to order', enabled: true, action: 'reply', notify: true,
     keywords: ['order', 'chahiye', 'maal', 'stock', 'bhejo', 'bhej do', 'refill'],
     reply: 'Ji bhaiya 🙏 Bataiye kya chahiye, hum abhi check karke batate hain.\n— Pratik, Upkaran' },
@@ -32,14 +52,17 @@ export const STARTER_RULES = [
 export const DEFAULT_LIMITS = {
   hoursStart: 10, hoursEnd: 18, daysOn: [1, 2, 3, 4, 5, 6],
   maxNewPerDay: 10, rampStart: 3, rampStep: 1, maxPerHour: 4, gapSecondsMin: 90, gapSecondsMax: 240,
-  paymentGapDays: 4, salesGapDays: 21, salesEvery: 4, minBalance: 500, maxUnansweredPayment: 3,
-  maxPostsPerDay: 2, statusGapMinutes: 30, statusAnyTime: 1, listReadyHour: 18, autoApproveNext: 1, sendRefreshMinutes: 15,
+  paymentGapDays: 15, salesGapDays: 21, salesCycleDays: 30, salesEvery: 4, minBalance: 500, maxUnansweredPayment: 6,
+  payWeeklyFromDays: 60, payWeeklyGapDays: 7, payFrequentFromDays: 90, payFrequentGapDays: 2, afterPaymentDays: 15, chatQuietDays: 3,
+  thankYou: 1, goodPayerSlow: 1, monthlyStatement: 1,
+  maxPostsPerDay: 10, statusGapMinutes: 30, statusAnyTime: 1, listReadyHour: 18, autoApproveNext: 1, sendRefreshMinutes: 15,
 };
 // Hard ceilings: whatever is typed in the app, the agent never goes outside these.
 export const LIMIT_RANGES = {
   hoursStart: [8, 20], hoursEnd: [9, 21], maxNewPerDay: [1, 40], rampStart: [1, 40], rampStep: [0, 10], maxPerHour: [1, 12],
   gapSecondsMin: [45, 600], gapSecondsMax: [60, 1200], paymentGapDays: [1, 30], salesGapDays: [3, 90], salesEvery: [0, 20],
-  minBalance: [0, 1000000], maxUnansweredPayment: [1, 10], maxPostsPerDay: [0, 5], statusGapMinutes: [10, 240], statusAnyTime: [0, 1], listReadyHour: [12, 23], autoApproveNext: [0, 1], sendRefreshMinutes: [3, 120],
+  minBalance: [0, 1000000], maxUnansweredPayment: [1, 20],
+  payWeeklyFromDays: [30, 365], payWeeklyGapDays: [3, 30], payFrequentFromDays: [45, 365], payFrequentGapDays: [1, 7], afterPaymentDays: [0, 45], chatQuietDays: [0, 14], thankYou: [0, 1], goodPayerSlow: [0, 1], monthlyStatement: [0, 1], maxPostsPerDay: [0, 30], statusGapMinutes: [5, 240], salesCycleDays: [7, 180], statusAnyTime: [0, 1], listReadyHour: [12, 23], autoApproveNext: [0, 1], sendRefreshMinutes: [3, 120],
 };
 
 export const normText = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
@@ -61,6 +84,17 @@ export function matchRule(text, rules) {
   return null;
 }
 
+// Every rule that matches, in order (for rules that send something extra alongside the main one).
+export function matchAllRules(text, rules) {
+  const norm = normText(text), out = [];
+  for (const rule of rules || []) {
+    if (!rule || rule.enabled === false) continue;
+    const kw = (rule.keywords || []).find(k => keywordMatches(norm, k));
+    if (kw) out.push({ rule, keyword: kw });
+  }
+  return out;
+}
+
 const inr = v => '₹' + Math.round(v || 0).toLocaleString('en-IN');
 export function fillTemplate(tpl, v = {}) {
   return String(tpl || '').replaceAll('{name}', v.name || '').replaceAll('{balance}', inr(v.balance)).replaceAll('{overdue}', inr(v.overdue)).replaceAll('{date}', v.date || '').trim();
@@ -74,6 +108,7 @@ export function sanitizeSettings(raw) {
   if (out.hoursEnd <= out.hoursStart) out.hoursEnd = Math.min(21, out.hoursStart + 1);
   if (out.gapSecondsMax < out.gapSecondsMin) out.gapSecondsMax = out.gapSecondsMin;
   if (out.rampStart > out.maxNewPerDay) out.rampStart = out.maxNewPerDay;
+  if (out.payFrequentFromDays <= out.payWeeklyFromDays) out.payFrequentFromDays = out.payWeeklyFromDays + 1;
   const days = Array.isArray(L.daysOn) ? [...new Set(L.daysOn.map(Number).filter(d => d >= 0 && d <= 6))] : DEFAULT_LIMITS.daysOn;
   out.daysOn = days.length ? days : DEFAULT_LIMITS.daysOn;
   const rules = (Array.isArray(r.rules) ? r.rules : STARTER_RULES).slice(0, 40).map((x, i) => ({
@@ -82,7 +117,11 @@ export function sanitizeSettings(raw) {
     keywords: (Array.isArray(x.keywords) ? x.keywords : String(x.keywords || '').split(',')).map(k => String(k).trim().slice(0, 40)).filter(Boolean).slice(0, 60),
     reply: String(x.reply || '').slice(0, 700),
   }));
-  return { limits: out, rules, instructions: String(r.instructions || '').slice(0, 3000) };
+  const pi = r.payInfo && typeof r.payInfo === 'object' ? r.payInfo : {};
+  const payInfo = { account: String(pi.account || '').trim().slice(0, 600), qrUrl: /^https:\/\/\S+$/.test(String(pi.qrUrl || '')) ? String(pi.qrUrl) : '' };
+  // where the agent's alerts and the evening summary go (your own WhatsApp); empty = the agent's own number
+  const alertPhone = normPhone(r.alertPhone) || '';
+  return { limits: out, rules, instructions: String(r.instructions || '').slice(0, 3000), payInfo, alertPhone };
 }
 
 // ── Status posts: who can see them ──────────────────────────────────────────────────────────────────────

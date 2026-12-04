@@ -2,6 +2,18 @@
 // and reads the pause/resume command from that screen. All calls are small; failures are logged and retried
 // on the next round — the local outbox.jsonl is the permanent record and nothing is lost if the cloud is down.
 import fs from 'node:fs';
+import { ist } from './time.js';
+
+// Is this approved post due now? One-time: no time set, or its time has come. Daily set: active, today is one of its days,
+// its start time has passed (IST) and it has not gone out today.
+export function isPostDue(p, nowMs) {
+  if (p.status !== 'approved') return false;
+  if (!p.repeat) return !p.schedule_at || Date.parse(p.schedule_at) <= nowMs;
+  const t = ist(nowMs), days = Array.isArray(p.repeat.days) && p.repeat.days.length ? p.repeat.days : [0, 1, 2, 3, 4, 5, 6];
+  if (p.active === false || p.last_day === t.ymd || !days.includes(t.dow)) return false;
+  const hm = String(t.hour).padStart(2, '0') + ':' + String(t.minute).padStart(2, '0');
+  return !p.repeat.time || p.repeat.time <= hm;
+}
 
 export function createCloud({ url, serviceKey, userId = '', outboxFile, log = () => {}, fetchImpl = fetch }) {
   const base = url.replace(/\/$/, '') + '/rest/v1';
@@ -72,12 +84,19 @@ export function createCloud({ url, serviceKey, userId = '', outboxFile, log = ()
   }
 
   // Status posts you approved in the app and that are due now. Claiming is atomic, so a post is never sent twice.
-  async function duePosts() {
+  // Daily-set posts stay 'approved'; claiming one marks today as done (last_day), so it goes out at most once a day.
+  async function duePosts(nowMs = Date.now()) {
     const user_id = await userIdOf();
-    const nowIso = encodeURIComponent(new Date().toISOString());
-    return (await api('GET', `/agent_posts?select=*&user_id=eq.${user_id}&status=eq.approved&or=(schedule_at.is.null,schedule_at.lte.${nowIso})&order=created_at.asc&limit=1`)) || [];
+    const rows = (await api('GET', `/agent_posts?select=*&user_id=eq.${user_id}&status=eq.approved&order=created_at.asc&limit=100`)) || [];
+    return rows.filter(p => isPostDue(p, nowMs));
   }
-  async function claimPost(id) {
+  async function claimPost(post, nowMs = Date.now()) {
+    const id = typeof post === 'object' ? post.id : post;
+    if (typeof post === 'object' && post.repeat) {
+      const today = ist(nowMs).ymd;
+      const rows = await api('PATCH', `/agent_posts?id=eq.${id}&status=eq.approved&or=(last_day.is.null,last_day.neq.${today})`, { last_day: today }, 'return=representation');
+      return !!(rows && rows.length);
+    }
     const rows = await api('PATCH', `/agent_posts?id=eq.${id}&status=eq.approved`, { status: 'posting' }, 'return=representation');
     return !!(rows && rows.length);
   }
@@ -90,7 +109,7 @@ export function createCloud({ url, serviceKey, userId = '', outboxFile, log = ()
   // The day's list (written by the agent, read by the app) and your skip / edit / approve actions (written by the app).
   async function publishPlan(plan) {
     const user_id = await userIdOf();
-    await api('POST', '/agent_plan?on_conflict=user_id', [{ user_id, day: plan.day, plan, updated_at: new Date().toISOString() }], 'resolution=merge-duplicates,return=minimal');
+    await api('POST', '/agent_plan?on_conflict=user_id', [{ user_id, day: plan.today || plan.day || null, plan, updated_at: new Date().toISOString() }], 'resolution=merge-duplicates,return=minimal');
   }
   async function takeActions() {
     const user_id = await userIdOf();

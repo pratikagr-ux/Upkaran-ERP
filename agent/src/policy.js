@@ -10,7 +10,7 @@ export function withinReplyHours(now, cfg) {
   const t = ist(now);
   return t.hour >= cfg.replyHoursStart && t.hour < cfg.replyHoursEnd;
 }
-const sentOut = (st, mode) => st.log.filter(e => e.dir === 'out' && e.mode === mode && e.kind !== 'owner' && e.status !== 'failed');
+const sentOut = (st, mode) => st.log.filter(e => e.dir === 'out' && e.mode === mode && e.kind !== 'owner' && e.kind !== 'thanks' && e.status !== 'failed' && !e.test);   // test-customer messages never use up the real limits
 
 // Can we START a conversation with this customer right now?
 // Daily limit: starts at rampStart on the first sending day and grows by rampStep per day, up to maxNewPerDay.
@@ -30,7 +30,9 @@ export function canSendOutreach({ cand, now, cfg, st, planning = false }) {
   if (!cand.phone) return { ok: false, reason: 'no valid phone number' };
   if (cfg.ownerPhone && cand.phone === cfg.ownerPhone) return { ok: false, reason: 'owner number' };
   if (st.optouts.includes(cand.phone)) return { ok: false, reason: 'customer opted out' };
+  if (cand.test) return { ok: true };                     // test customer: no hours, days, gaps or caps (pause and opt-out still apply)
   const mode = cfg.mode;
+  const scheduled = !!cand.scheduled;                      // a WhatsApp you scheduled for this date: the per-customer gaps don't apply (hours and daily caps do)
   const out = sentOut(st, mode);
   const today = ist(now).ymd;
   if (!planning) {
@@ -40,20 +42,22 @@ export function canSendOutreach({ cand, now, cfg, st, planning = false }) {
     if (out.filter(e => now - e.ts < 3600 * 1000).length >= cfg.maxPerHour) return { ok: false, reason: 'hourly limit reached' };
   }
   const last = (st.lastOut[cand.phone] || {})[cand.kind];
-  const gap = cand.kind === 'payment' ? cfg.paymentGapDays : cfg.salesGapDays;
-  if (last && daysBetween(ist(last).ymd, today) < gap) return { ok: false, reason: `contacted ${cand.kind === 'payment' ? 'about payment' : 'about sales'} recently` };
+  // calendar items already follow the staged pace (15 days → weekly → every 2 days); the floor here is the fastest stage
+  const gap = cand.kind === 'payment' ? (cand.planned ? Math.min(cfg.paymentGapDays, cfg.payFrequentGapDays ?? cfg.paymentGapDays) : cfg.paymentGapDays) : cfg.salesGapDays;
+  if (!scheduled && last && daysBetween(ist(last).ymd, today) < gap) return { ok: false, reason: `contacted ${cand.kind === 'payment' ? 'about payment' : 'about sales'} recently` };
   // never pitch a sale to someone we are chasing for money, and don't pile a sales message onto a payment one
   const lastAny = st.lastOut[cand.phone] || {};
-  if (cand.kind === 'sales' && lastAny.payment && daysBetween(ist(lastAny.payment).ymd, today) < 14) return { ok: false, reason: 'payment follow-up in progress' };
-  if (cand.kind === 'payment' && (st.unanswered?.[cand.phone] || 0) >= cfg.maxUnansweredPayment) return { ok: false, reason: 'no reply to several reminders — owner should call' };
+  if (!scheduled && cand.kind === 'sales' && lastAny.payment && daysBetween(ist(lastAny.payment).ymd, today) < 14) return { ok: false, reason: 'payment follow-up in progress' };
+  if (!scheduled && cand.kind === 'payment' && (st.unanswered?.[cand.phone] || 0) >= cfg.maxUnansweredPayment) return { ok: false, reason: 'no reply to several reminders — owner should call' };
   return { ok: true };
 }
 
-export function canReply({ phone, now, cfg, st }) {
+export function canReply({ phone, now, cfg, st, test = false }) {
   if (cfg.mode === 'off') return { ok: false, reason: 'agent is off' };
   if (st.paused) return { ok: false, reason: 'paused by owner' };
   if (st.appPaused) return { ok: false, reason: 'paused from the app' };
   if (st.optouts.includes(phone)) return { ok: false, reason: 'customer opted out' };
+  if (test) return { ok: true };
   if (!withinReplyHours(now, cfg)) return { ok: false, reason: 'outside reply hours' };
   const today = ist(now).ymd;
   const n = st.log.filter(e => e.dir === 'out' && e.phone === phone && e.kind === 'reply' && ist(e.ts).ymd === today).length;
