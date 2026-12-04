@@ -341,7 +341,7 @@ await t('audience: only the chosen roles, valid numbers, no opt-outs, no duplica
   eq(sharedNormPhone('98111 11111'), '919811111111'); eq(audienceParties(parties, DEFAULT_AUDIENCE)[0].phone, '919811111111');
 });
 await t('status policy: hours, daily cap, gap, pause, off, and 0 turns posts off', () => {
-  const c = cfgBase({ maxPostsPerDay: 2, statusGapMinutes: 30 }), st = { paused: false, appPaused: false, statusLog: [] };
+  const c = cfgBase({ maxPostsPerDay: 2, statusGapMinutes: 30, statusAnyTime: 0 }), st = { paused: false, appPaused: false, statusLog: [] };
   ok(canPostStatus({ now: TUE_11, cfg: c, st }).ok);
   eq(canPostStatus({ now: Date.parse('2026-12-08T17:30:00Z'), cfg: c, st }).reason, 'outside business hours');
   eq(canPostStatus({ now: TUE_11, cfg: c, st: { ...st, paused: true } }).reason, 'paused by owner'); eq(canPostStatus({ now: TUE_11, cfg: c, st: { ...st, appPaused: true } }).reason, 'paused from the app');
@@ -350,6 +350,10 @@ await t('status policy: hours, daily cap, gap, pause, off, and 0 turns posts off
   ok(canPostStatus({ now: TUE_11, cfg: c, st: { ...st, statusLog: [{ ts: TUE_11 - 40 * 60000, mode: 'live' }] } }).ok);
   eq(canPostStatus({ now: TUE_11, cfg: c, st: { ...st, statusLog: [{ ts: TUE_11 - 90 * 60000, mode: 'live' }, { ts: TUE_11 - 40 * 60000, mode: 'live' }] } }).reason, 'daily post limit reached');
   ok(canPostStatus({ now: TUE_11, cfg: c, st: { ...st, statusLog: [{ ts: TUE_11 - 10 * 60000, mode: 'shadow' }] } }).ok, 'shadow posts do not count against live');
+  const any = { ...c, statusAnyTime: 1 };
+  ok(canPostStatus({ now: Date.parse('2026-12-08T17:30:00Z'), cfg: any, st }).ok, 'any time: 11 pm is fine'); ok(canPostStatus({ now: Date.parse('2026-12-13T09:00:00Z'), cfg: any, st }).ok, 'any time: Sunday is fine');
+  eq(canPostStatus({ now: TUE_11, cfg: { ...any, maxPostsPerDay: 0 }, st }).reason, 'status posts are turned off'); eq(canPostStatus({ now: TUE_11, cfg: any, st: { ...st, paused: true } }).reason, 'paused by owner');
+  eq(canPostStatus({ now: TUE_11, cfg: any, st: { ...st, statusLog: [{ ts: TUE_11 - 10 * 60000, mode: 'live' }] } }).reason, 'too soon after the last post');
 });
 const fakePosts = (list = []) => { const db = { posts: list.map((p, i) => ({ id: i + 1, status: 'approved', caption: 'Naya stock aaya', image_url: 'https://img.example/p.jpg', audience: DEFAULT_AUDIENCE, ...p })), claimed: new Set(), finished: [] };
   const cloud = { duePosts: async () => db.posts.filter(p => p.status === 'approved').slice(0, 1), claimPost: async id => { const p = db.posts.find(x => x.id === id); if (!p || p.status !== 'approved' || db.claimed.has(id)) return false; p.status = 'posting'; db.claimed.add(id); return true; },
@@ -388,8 +392,8 @@ await t('status: the same post cannot be claimed twice (two agents, or a restart
   const { agent, transport } = await build({ cfg: cfgBase({ mode: 'live' }) }); const { db, cloud } = fakePosts([{}]); db.claimed.add(1);
   eq((await agent.tickStatus(cloud, async () => okImg())).action, 'claimed-elsewhere'); eq(transport.statuses.length, 0);
 });
-await t('status: nothing is posted while paused, outside hours, or with posts turned off', async () => {
-  for (const [cfg, mut] of [[{}, b => b.agent.applyCommand('pause')], [{ maxPostsPerDay: 0 }, null], [{}, b => { b.clock.t = Date.parse('2026-12-08T17:30:00Z'); }]]) {
+await t('status: nothing is posted while paused, outside hours (when hours are on), or with posts turned off', async () => {
+  for (const [cfg, mut] of [[{}, b => b.agent.applyCommand('pause')], [{ maxPostsPerDay: 0 }, null], [{ statusAnyTime: 0 }, b => { b.clock.t = Date.parse('2026-12-08T17:30:00Z'); }]]) {
     const b = await build({ cfg: cfgBase({ mode: 'live', ...cfg }) }); if (mut) mut(b); const f = fakePosts([{}]); const r = await b.agent.tickStatus(f.cloud, async () => okImg()); eq(r.action, 'idle'); eq(b.transport.statuses.length, 0); eq(f.db.posts[0].status, 'approved');
   }
 });
@@ -565,6 +569,11 @@ await t('list: cloud actions are fetched and removed', async () => {
   const c = createCloud({ url: 'https://x.supabase.co', serviceKey: 'k', userId: 'u1', outboxFile: '/nope', fetchImpl });
   eq((await c.takeActions()).length, 1); await c.deleteActions([4]); await c.publishPlan({ day: TODAY, items: [] });
   ok(calls.some(x => x[0] === 'DELETE' && /id=in\.\(4\)/.test(x[1]))); ok(calls.some(x => x[0] === 'POST' && /agent_plan\?on_conflict/.test(x[1])));
+});
+await t('list: approval given in shadow mode does not carry over to live', async () => {
+  const b = await planBuild({ mode: 'shadow' }); await act(b, 'approve'); ok(b.store.st.plan.approvedAt);
+  const live = createAgent({ cfg: cfgBase({ dayPlan: true, mode: 'live' }), loadRows: async () => rows(), loadErp, transport: createFakeTransport(), brain: b.brain, store: b.store, now: () => b.clock.t, rnd: () => 0.5 });
+  ok(!b.store.st.plan.approvedAt && b.store.st.plan.items.every(i => !i.ok), 'must be re-approved'); eq((await live.tick()).action, 'idle');
 });
 await t('list: DAY_PLAN=0 keeps the old send-straight-away behaviour', async () => {
   const b = await build({ cfg: cfgBase({ dayPlan: false }) }); eq((await b.agent.tick()).action, 'sent');

@@ -105,13 +105,13 @@ export const isStopRequest = text => STOP_RE.test(String(text || ''));
 const ESCALATE_RE = /\b(wrong|galat|fraud|cheat|complaint|dispute|nahi liya|not received|did not receive|never ordered|already paid|paid already|pay kar diya|payment kar diya|bhej diya|transfer kar diya|cheque|legal|court|consumer|police|refund|return|damage|damaged|kharab|defect|rate|discount|gst|bill galat|mismatch|difference)\b|गलत|धोखा|शिकायत/i;
 export const needsOwner = text => ESCALATE_RE.test(String(text || ''));
 
-// Status posts: same business hours as messages, a daily cap, and a gap between posts.
+// Status posts: a daily cap and a gap between posts. Business hours apply only if "any time" is switched off in Settings.
 export function canPostStatus({ now, cfg, st }) {
   if (cfg.mode === 'off') return { ok: false, reason: 'agent is off' };
   if (st.paused) return { ok: false, reason: 'paused by owner' };
   if (st.appPaused) return { ok: false, reason: 'paused from the app' };
   if (!(cfg.maxPostsPerDay > 0)) return { ok: false, reason: 'status posts are turned off' };
-  if (!withinOutreachHours(now, cfg)) return { ok: false, reason: 'outside business hours' };
+  if (!cfg.statusAnyTime && !withinOutreachHours(now, cfg)) return { ok: false, reason: 'outside business hours' };
   const mine = (st.statusLog || []).filter(e => e.mode === cfg.mode);
   const today = ist(now).ymd;
   if (mine.filter(e => ist(e.ts).ymd === today).length >= cfg.maxPostsPerDay) return { ok: false, reason: 'daily post limit reached' };

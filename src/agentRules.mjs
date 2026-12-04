@@ -33,13 +33,13 @@ export const DEFAULT_LIMITS = {
   hoursStart: 10, hoursEnd: 18, daysOn: [1, 2, 3, 4, 5, 6],
   maxNewPerDay: 10, rampStart: 3, rampStep: 1, maxPerHour: 4, gapSecondsMin: 90, gapSecondsMax: 240,
   paymentGapDays: 4, salesGapDays: 21, salesEvery: 4, minBalance: 500, maxUnansweredPayment: 3,
-  maxPostsPerDay: 2, statusGapMinutes: 30, listReadyHour: 18, autoApproveNext: 1, sendRefreshMinutes: 15,
+  maxPostsPerDay: 2, statusGapMinutes: 30, statusAnyTime: 1, listReadyHour: 18, autoApproveNext: 1, sendRefreshMinutes: 15,
 };
 // Hard ceilings: whatever is typed in the app, the agent never goes outside these.
 export const LIMIT_RANGES = {
   hoursStart: [8, 20], hoursEnd: [9, 21], maxNewPerDay: [1, 40], rampStart: [1, 40], rampStep: [0, 10], maxPerHour: [1, 12],
   gapSecondsMin: [45, 600], gapSecondsMax: [60, 1200], paymentGapDays: [1, 30], salesGapDays: [3, 90], salesEvery: [0, 20],
-  minBalance: [0, 1000000], maxUnansweredPayment: [1, 10], maxPostsPerDay: [0, 5], statusGapMinutes: [10, 240], listReadyHour: [12, 23], autoApproveNext: [0, 1], sendRefreshMinutes: [3, 120],
+  minBalance: [0, 1000000], maxUnansweredPayment: [1, 10], maxPostsPerDay: [0, 5], statusGapMinutes: [10, 240], statusAnyTime: [0, 1], listReadyHour: [12, 23], autoApproveNext: [0, 1], sendRefreshMinutes: [3, 120],
 };
 
 export const normText = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();

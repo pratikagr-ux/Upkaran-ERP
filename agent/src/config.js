@@ -14,7 +14,7 @@ export function loadConfig(env = process.env) {
     rampStart: n(env.RAMP_START, 3), rampStep: n(env.RAMP_STEP, 1),
     gapSecondsMin: n(env.GAP_SECONDS_MIN, 90), gapSecondsMax: n(env.GAP_SECONDS_MAX, 240),
     salesEvery: n(env.SALES_EVERY, 4),                      // every 4th new conversation is a sales check-in (when one is eligible); 0 = payment first, sales last
-    maxPostsPerDay: n(env.MAX_POSTS_PER_DAY, 2), statusGapMinutes: n(env.STATUS_GAP_MINUTES, 30),     // Status posts: 0 per day turns them off
+    statusAnyTime: n(env.STATUS_ANY_TIME, 1), maxPostsPerDay: n(env.MAX_POSTS_PER_DAY, 2), statusGapMinutes: n(env.STATUS_GAP_MINUTES, 30),     // Status posts: 0 per day turns them off
     dayPlan: env.DAY_PLAN !== '0',                           // 1 = build a daily list you approve; 0 = old behaviour (send straight from the ranked list)
     listReadyHour: n(env.LIST_READY_HOUR, 18), autoApproveNext: n(env.AUTO_APPROVE_NEXT, 1), sendRefreshMinutes: n(env.SEND_REFRESH_MINUTES, 15),
     paymentGapDays: n(env.PAYMENT_GAP_DAYS, 4), salesGapDays: n(env.SALES_GAP_DAYS, 21),

@@ -52,7 +52,7 @@ const LIMIT_FIELDS = [
   ['paymentGapDays', 'Payment reminder to the same customer every (days)', ''], ['salesGapDays', 'Sales check-in to the same customer every (days)', ''],
   ['salesEvery', 'Every Nth new conversation is a sales check-in', '0 = payment first, sales last'], ['minBalance', 'Skip balances below (₹)', ''],
   ['maxUnansweredPayment', 'Stop after this many unanswered reminders', 'then it asks you to call'],
-  ['maxPostsPerDay', 'Most Status posts a day', '0 turns Status posts off'], ['statusGapMinutes', 'Minutes between Status posts', ''],
+  ['maxPostsPerDay', 'Most Status posts a day', '0 turns Status posts off'], ['statusGapMinutes', 'Minutes between Status posts', ''], ['statusAnyTime', 'Post Status at any hour or day', '1 = always open, 0 = only in business hours'],
   ['listReadyHour', 'Next day\'s list is ready from (hour, 24h)', 'e.g. 18 = 6 pm'], ['autoApproveNext', 'Send a brought-up replacement without asking', '1 = yes, 0 = it waits for your approval'],
   ['sendRefreshMinutes', 'Re-read payments before sending if data is older than (min)', 'smaller = fresher, more data use'],
 ];

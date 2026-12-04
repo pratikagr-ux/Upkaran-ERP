@@ -6,6 +6,25 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import pino from 'pino';
 import qrcode from 'qrcode-terminal';
+import { createRequire } from 'node:module';
+
+// A scannable QR page (state/qr/index.html, refreshes itself) — easier than the text QR in a terminal. Shows nothing but the code.
+const req = createRequire(import.meta.url);
+const QRCodeLib = req('qrcode-terminal/vendor/QRCode'), QRLevel = req('qrcode-terminal/vendor/QRCode/QRErrorCorrectLevel');
+const qrDir = new URL('../../state/qr/', import.meta.url);
+function writeQrPage(qr, note) {
+  try {
+    fs.mkdirSync(qrDir, { recursive: true });
+    let body;
+    if (qr) {
+      const q = new QRCodeLib(-1, QRLevel.L); q.addData(qr); q.make();
+      const n = q.getModuleCount(), cell = 8, pad = 4, size = (n + pad * 2) * cell;
+      let rects = ''; for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) rects += `<rect x="${(c + pad) * cell}" y="${(r + pad) * cell}" width="${cell}" height="${cell}"/>`;
+      body = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="360" height="360" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><g fill="#000">${rects}</g></svg><p>On your phone: WhatsApp → Settings → <b>Linked devices</b> → <b>Link a device</b>, then scan this code.<br><small>It refreshes itself every few seconds.</small></p>`;
+    } else body = `<h2>${note}</h2>`;
+    fs.writeFileSync(new URL('index.html', qrDir), `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="3"><title>Link WhatsApp</title><body style="font-family:-apple-system,sans-serif;text-align:center;padding:24px;background:#f4f6fb">${body}</body>`);
+  } catch {}
+}
 import { phoneOfJid, jidOf } from '../phone.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -24,12 +43,12 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
     const { version } = await baileys.fetchLatestBaileysVersion();
     sock = makeWASocket({ version, auth: state, logger, markOnlineOnConnect: false, syncFullHistory: false });
     sock.ev.on('creds.update', saveCreds);
-    const learn = list => { for (const c of list || []) { const j = String(c.id || ''); if (j.endsWith('@s.whatsapp.net')) contacts.add(phoneOfJid(j)); } };
+    const learn = list => { for (const c of list || []) { const j = String(c.phoneNumber || c.id || ''); if (j.endsWith('@s.whatsapp.net')) contacts.add(phoneOfJid(j)); } };
     sock.ev.on('contacts.upsert', learn); sock.ev.on('contacts.update', learn);
     sock.ev.on('messaging-history.set', ({ contacts: cs }) => learn(cs));
     sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
-      if (qr) { log('Scan this QR code with WhatsApp → Linked devices → Link a device:'); qrcode.generate(qr, { small: true }); }
-      if (connection === 'open') { ready = true; onStatus('open'); log('WhatsApp connected'); }
+      if (qr) { log('Scan this QR code with WhatsApp → Linked devices → Link a device:'); qrcode.generate(qr, { small: true }); writeQrPage(qr); }
+      if (connection === 'open') { ready = true; onStatus('open'); log('WhatsApp connected'); writeQrPage(null, '✓ WhatsApp is linked. You can close this page.'); }
       if (connection === 'close') {
         ready = false;
         const code = lastDisconnect?.error?.output?.statusCode;
@@ -41,8 +60,9 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
       if (type !== 'notify' || !onInbound) return;
       for (const m of messages) {
         if (m.key.fromMe) continue;
-        const jid = m.key.remoteJid || '';
-        if (!jid.endsWith('@s.whatsapp.net')) continue;            // ignore groups, broadcasts and privacy-ID ("@lid") chats
+        let jid = m.key.remoteJid || '';
+        if (jid.endsWith('@lid') && String(m.key.remoteJidAlt || '').endsWith('@s.whatsapp.net')) jid = m.key.remoteJidAlt;   // WhatsApp's privacy IDs: use the phone-number form when it is given
+        if (!jid.endsWith('@s.whatsapp.net')) continue;            // ignore groups, broadcasts and chats we cannot map to a phone number
         const text = m.message?.conversation || m.message?.extendedTextMessage?.text || '';
         if (!text) continue;
         onInbound({ phone: phoneOfJid(jid), text, ts: Number(m.messageTimestamp || 0) * 1000 || Date.now() });

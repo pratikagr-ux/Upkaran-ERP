@@ -19,7 +19,9 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
   const revalidateIfNew = async () => { if (dirty) { dirty = false; await dp.revalidate(); } };
 
   // switching shadow → live must not inherit "contacted 2 days ago" from pretend sends
-  if (st.modeSeen && st.modeSeen !== cfg.mode) { st.lastOut = {}; st.unanswered = {}; st.firstOutreachYmd = null; event({ ts: now(), type: 'mode-change', from: st.modeSeen, to: cfg.mode }); }
+  if (st.modeSeen && st.modeSeen !== cfg.mode) { st.lastOut = {}; st.unanswered = {}; st.firstOutreachYmd = null; event({ ts: now(), type: 'mode-change', from: st.modeSeen, to: cfg.mode });
+    if (st.plan) { st.plan.approvedAt = null; for (const i of st.plan.items) if (i.status === 'queued') i.ok = false; }   // an approval given in shadow mode must not carry over to real sending
+  }
   st.modeSeen = cfg.mode;
 
   // Limits / rules / instructions saved in the app (clamped to hard ceilings) override the .env defaults.
