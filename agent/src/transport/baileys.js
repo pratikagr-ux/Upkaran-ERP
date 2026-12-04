@@ -36,6 +36,12 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
   const remember = r => { const id = r?.key?.id; if (id) { sentIds.add(id); if (sentIds.size > 2000) sentIds.delete(sentIds.values().next().value); } };
   const MEDIA = { imageMessage: 'photo', documentMessage: 'document', documentWithCaptionMessage: 'document', audioMessage: 'voice note', videoMessage: 'video', stickerMessage: null };
   const contacts = new Set();                       // numbers WhatsApp has told us about (for the experimental "everyone" audience)
+  // numbers saved in your phone's address book (WhatsApp gives their saved name): the agent never answers these as "new numbers".
+  // Kept on disk because WhatsApp sends the address book mainly when the device is first linked.
+  const savedFile = path.join(authDir, 'saved-contacts.json');
+  let saved = new Set(); try { saved = new Set(JSON.parse(fs.readFileSync(savedFile, 'utf8'))); } catch {}
+  let savedDirty = false;
+  const flushSaved = () => { if (!savedDirty) return; savedDirty = false; try { fs.writeFileSync(savedFile, JSON.stringify([...saved])); } catch {} };
   const logger = pino({ level: 'silent' });
 
   async function connect() {
@@ -46,7 +52,7 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
     const { version } = await baileys.fetchLatestBaileysVersion();
     sock = makeWASocket({ version, auth: state, logger, markOnlineOnConnect: false, syncFullHistory: false });
     sock.ev.on('creds.update', saveCreds);
-    const learn = list => { for (const c of list || []) { const j = String(c.phoneNumber || c.id || ''); if (j.endsWith('@s.whatsapp.net')) contacts.add(phoneOfJid(j)); } };
+    const learn = list => { for (const c of list || []) { const j = String(c.phoneNumber || c.id || ''); if (!j.endsWith('@s.whatsapp.net')) continue; const ph = phoneOfJid(j); contacts.add(ph); if (c.name && !saved.has(ph)) { saved.add(ph); savedDirty = true; } } flushSaved(); };
     sock.ev.on('contacts.upsert', learn); sock.ev.on('contacts.update', learn);
     sock.ev.on('messaging-history.set', ({ contacts: cs }) => learn(cs));
     sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
@@ -112,7 +118,7 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
       const list = [...new Set([...jids, own].filter(Boolean))];
       remember(await sock.sendMessage('status@broadcast', { image, caption }, { statusJidList: list }));
     },
-    knownContacts: () => [...contacts],
+    knownContacts: () => [...contacts], isSavedContact: ph => saved.has(ph), savedCount: () => saved.size,
     async stop() { stopped = true; try { sock?.end?.(); } catch {} },
   };
 }

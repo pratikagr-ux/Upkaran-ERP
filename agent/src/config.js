@@ -11,9 +11,10 @@ export function loadConfig(env = process.env) {
     replyHoursStart: n(env.REPLY_HOURS_START, 9), replyHoursEnd: n(env.REPLY_HOURS_END, 21),
     maxNewPerDay: n(env.MAX_NEW_PER_DAY, 10), maxPerHour: n(env.MAX_PER_HOUR, 4),
     // a brand-new automated sender looks suspicious: start small and grow by `rampStep` each day up to maxNewPerDay
-    rampStart: n(env.RAMP_START, 3), rampStep: n(env.RAMP_STEP, 1),
+    rampStart: n(env.RAMP_START, 3), rampStep: n(env.RAMP_STEP, 1), rampHoldDays: n(env.RAMP_HOLD_DAYS, 7),   // hold rampStart for this many days first
     gapSecondsMin: n(env.GAP_SECONDS_MIN, 90), gapSecondsMax: n(env.GAP_SECONDS_MAX, 240),
-    salesEvery: n(env.SALES_EVERY, 4),                      // every 4th new conversation is a sales check-in (when one is eligible); 0 = payment first, sales last
+    salesEvery: n(env.SALES_EVERY, 4),                      // old direct mode only: every 4th new conversation is a sales check-in
+    salesSharePct: n(env.SALES_SHARE_PCT, 40),             // calendar: this % of each day's messages are sales (P P S P S); unused slots go to the other side
     statusAnyTime: n(env.STATUS_ANY_TIME, 1), maxPostsPerDay: n(env.MAX_POSTS_PER_DAY, 10), statusGapMinutes: n(env.STATUS_GAP_MINUTES, 30),     // Status posts: 0 per day turns them off
     dayPlan: env.DAY_PLAN !== '0',                           // 1 = build a daily list you approve; 0 = old behaviour (send straight from the ranked list)
     listReadyHour: n(env.LIST_READY_HOUR, 18), autoApproveNext: n(env.AUTO_APPROVE_NEXT, 1), sendRefreshMinutes: n(env.SEND_REFRESH_MINUTES, 15),
@@ -23,7 +24,8 @@ export function loadConfig(env = process.env) {
     payWeeklyFromDays: n(env.PAY_WEEKLY_FROM_DAYS, 60), payWeeklyGapDays: n(env.PAY_WEEKLY_GAP_DAYS, 7),
     payFrequentFromDays: n(env.PAY_FREQUENT_FROM_DAYS, 90), payFrequentGapDays: n(env.PAY_FREQUENT_GAP_DAYS, 2),
     afterPaymentDays: n(env.AFTER_PAYMENT_DAYS, 15), chatQuietDays: n(env.CHAT_QUIET_DAYS, 3),
-    thankYou: n(env.THANK_YOU, 1), goodPayerSlow: n(env.GOOD_PAYER_SLOW, 1), monthlyStatement: n(env.MONTHLY_STATEMENT, 1),
+    lighterGapDays: n(env.LIGHTER_GAP_DAYS, 15), introGapDays: n(env.INTRO_GAP_DAYS, 30), cycleNudge: n(env.CYCLE_NUDGE, 1), leadReplies: n(env.LEAD_REPLIES, 1), maxCards: n(env.MAX_CARDS, 4), slowDays: n(env.SLOW_DAYS, 60),
+    thankYou: n(env.THANK_YOU, 1), goodPayerSlow: n(env.GOOD_PAYER_SLOW, 1), monthlyStatement: n(env.MONTHLY_STATEMENT, 0),
     minBalance: n(env.MIN_BALANCE, 500),
     maxRepliesPerCustomerPerDay: n(env.MAX_REPLIES_PER_CUSTOMER_PER_DAY, 6),
     model: env.CLAUDE_MODEL || 'claude-sonnet-5-5',

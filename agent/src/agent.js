@@ -7,15 +7,18 @@ import { sanitizeSettings, audienceParties, DEFAULT_AUDIENCE } from '../../src/a
 import { ist } from './time.js';
 import { createCalendar, addDays } from './calendar.js';
 import { THANKS_VARIANT, fill } from './variants.js';
+import { createSalesBook } from './sales.js';
+import { sanitizeSales, understandSales, matchProducts, fillT, displayName, MENU } from '../../src/salesKit.mjs';
 import { billsPdf } from './billsPdf.js';
 
 export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, now = () => Date.now(), rnd = Math.random, log = () => {} }) {
   const { st, save, event } = store;
   st.promises ||= {}; st.promiseAt ||= {};
   if (!st.statementSince) { st.statementSince = ist(now()).ymd; save(); }   // monthly statements start from the next 1st
+  let book = null, salesCfg = sanitizeSales(null);
   let erp = null, cands = { payment: [], sales: [] }, refreshedAt = 0, nextSendAt = 0, failures = 0, lastTickAt = 0, dirty = false;
   const startedAt = now();
-  const cal = createCalendar({ cfg, st, save, event, brain, now, getErp: () => erp });
+  const cal = createCalendar({ cfg, st, save, event, brain, now, getErp: () => erp, getBook: () => book });
   const HARD = ['agent is off', 'paused by owner', 'paused from the app', 'outside business hours', 'daily limit reached', 'hourly limit reached'];
   // everything that changes the day's list or sends a message runs one at a time
   let chain = Promise.resolve(), tickRunning = false;
@@ -73,7 +76,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
   // Limits / rules / instructions saved in the app (clamped to hard ceilings) override the .env defaults.
   function applySettings(raw, announce = true) {
     const s = sanitizeSettings(raw);
-    Object.assign(cfg, s.limits); cfg.alertPhone = s.alertPhone || ''; brain.setRules?.(s.rules); brain.setInstructions?.(s.instructions); brain.setPayInfo?.(s.payInfo);
+    Object.assign(cfg, s.limits); cfg.alertPhone = s.alertPhone || ''; salesCfg = s.sales; if (erp) { book = createSalesBook({ erp, cfg, sales: salesCfg, todayYmd: ist(now()).ymd }); brain.setSalesBook?.(book); } brain.setRules?.(s.rules); brain.setInstructions?.(s.instructions); brain.setPayInfo?.(s.payInfo);
     st.settings = raw; if (announce) { event({ ts: now(), type: 'settings', note: 'settings updated from the app' }); save(); }
   }
   if (st.settings) applySettings(st.settings, false);
@@ -82,13 +85,14 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     if (!force && erp && now() - refreshedAt < maxAgeMs) return;
     erp = await loadErp(await loadRows());
     brain.setErp?.(erp);
+    book = createSalesBook({ erp, cfg, sales: salesCfg, todayYmd: ist(now()).ymd }); brain.setSalesBook?.(book);
     cands = buildCandidates(erp, cfg, now(), { promises: st.promises });
     refreshedAt = now(); dirty = true;
     scanPayments(); checkPromises();
     log(`refreshed: ${cands.payment.length} payment and ${cands.sales.length} sales candidates`);
   }
 
-  async function deliver({ phone, text, kind, cand, test = false, key = null, origin = null, media = null }) {
+  async function deliver({ phone, text, kind, cand, test = false, key = null, origin = null, media = null, extra = null }) {
     const ts = now();
     let status = 'would-send';
     if (cfg.mode === 'live') {
@@ -105,7 +109,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
       }
     }
     const shown = media ? `[${media.label}]${text ? ' ' + text : ''}` : text;
-    st.log.push({ ts, phone, kind, dir: 'out', mode: cfg.mode, status, partyId: cand?.partyId, name: cand?.name, text: shown, ...(test ? { test: true } : {}), ...(key ? { key } : {}), ...(origin ? { origin } : {}), ...(media ? { media: media.type } : {}) });
+    st.log.push({ ts, phone, kind, dir: 'out', mode: cfg.mode, status, partyId: cand?.partyId, name: cand?.name, text: shown, ...(test ? { test: true } : {}), ...(key ? { key } : {}), ...(origin ? { origin } : {}), ...(media ? { media: media.type } : {}), ...(extra || {}) });
     event({ ts, type: 'message', dir: 'out', kind, mode: cfg.mode, status, phone, name: cand?.name, text: shown, ...(test ? { test: true } : {}), ...(origin ? { origin } : {}) });
     if (status !== 'failed') {
       if ((kind === 'payment' || kind === 'sales') && !test) {
@@ -228,7 +232,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
   async function tickPlan() {
     lastTickAt = now();
     await refresh(); await revalidateIfNew(); if (!cal.view) cal.rebuild();
-    await maybeSummary();
+    await maybeSummary(); await maybeWeeklyReport();
     if (now() < nextSendAt) return { action: 'waiting' };
     const today = ist(now()).ymd;
     for (let guard = 0; guard < 12; guard++) {
@@ -249,10 +253,18 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
       }
       const cur = cal.nextItem();
       let text = cur.text;
-      if (!cur.edited && brain.hasAI) { try { text = (await brain.composeOutreach(cur.cand)).text; } catch {} }
+      if (!cur.edited && brain.hasAI && cur.kind === 'payment') { try { text = (await brain.composeOutreach(cur.cand)).text; } catch {} }
       const chk = cur.edited ? (text && text.length <= 1000 ? { ok: true } : { ok: false, reason: 'empty or too long' }) : checkDraft(text, cur.kind === 'payment' ? cur.cand : { ...cur.cand, balance: 0, bills: [] });
       if (!chk.ok) { event({ ts: now(), type: 'draft-rejected', name: cur.name, reason: chk.reason }); cal.block(today, cur.key, 'held by a safety rule: ' + chk.reason, cur.name); cal.rebuild(); continue; }
-      const sent = await deliver({ phone: cur.phone, text, kind: cur.kind, cand: { partyId: cur.partyId, name: cur.name }, key: cur.key, origin: cur.origin });
+      let media = null;
+      if (cur.cand.media) {                                                  // a product photo with the message as its caption
+        const buf = await photoBuf(cur.cand.media);
+        if (!buf) { cal.block(today, cur.key, 'the product photo could not be downloaded', cur.name); cal.rebuild(); continue; }
+        media = { type: 'image', buf, label: 'Photo: ' + (displayName(book?.byId.get(cur.cand.itemId) || {}) || 'product') };
+      }
+      const sent = await deliver({ phone: cur.phone, text, kind: cur.kind, cand: { partyId: cur.partyId, name: cur.name }, key: cur.key, origin: cur.origin, media,
+        extra: cur.kind === 'sales' ? { tpl: cur.edited ? 'edited' : cur.cand.tpl || 'lapsed', ...(cur.cand.cat ? { cat: cur.cand.cat } : {}), ...(cur.cand.itemId ? { itemId: cur.cand.itemId } : {}) } : null });
+      if (sent && cur.cand.itemId) markShown(cur.partyId, [cur.cand.itemId]);
       if (sent && cur.scheduledId) { (st.schedSent ||= {})[cur.scheduledId] = now(); }
       if (!sent) { st.sendFails = st.sendFails || {}; const n = (st.sendFails[cur.key] = (st.sendFails[cur.key] || 0) + 1); if (n >= 2) cal.block(today, cur.key, 'sending failed twice — check the number', cur.name); }
       save(); cal.rebuild();
@@ -275,6 +287,134 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     await deliver({ phone: cand.phone, text: msg.text, kind: cand.kind, cand });
     nextSendAt = now() + nextGapMs(cfg, rnd);
     return { action: 'sent', to: cand.name, kind: cand.kind, source: msg.source };
+  }
+
+  // ── product photos
+  const photoCache = new Map();
+  async function photoBuf(url) {
+    if (photoCache.has(url)) return photoCache.get(url);
+    try {
+      const r = await fetch(url); if (!r.ok) throw new Error('HTTP ' + r.status);
+      const buf = Buffer.from(await r.arrayBuffer()); if (buf.length > 8000000) throw new Error('over 8 MB');
+      photoCache.set(url, buf); if (photoCache.size > 60) photoCache.delete(photoCache.keys().next().value);
+      return buf;
+    } catch (e) { event({ ts: now(), type: 'photo-failed', url: String(url).slice(0, 120), error: String(e.message || e) }); return null; }
+  }
+  function markShown(partyId, ids) { if (!partyId) return; const m = ((st.salesShown ||= {})[partyId] ||= {}); for (const id of ids) m[id] = ist(now()).ymd; }
+
+  // ── sales conversations: category → photos, "more", a product → closest match, "2" → categories, order → you
+  const salesCtx = phone => ({ categories: salesCfg.categories, items: book ? book.readyItems : [], lastCat: (st.salesConv?.[phone] || {}).cat || null });
+  async function sendCards({ phone, party, cand, test, items, lead, cat }) {
+    const today = ist(now()).ymd, prof = party && book ? book.profile(party) : null;
+    const cardsToday = st.log.filter(e => e.phone === phone && e.kind === 'card' && ist(e.ts).ymd === today).length;
+    const room = Math.max(0, 5 * cfg.maxCards - cardsToday), list = items.slice(0, Math.min(cfg.maxCards, room));
+    let n = 0;
+    for (const it of list) {
+      const buf = await photoBuf(it.photos[0]); if (!buf) continue;
+      const rate = lead ? null : book.rateFor(prof, it);
+      if (await deliver({ phone, text: book.cardText(it, rate), kind: 'card', cand, test, media: { type: 'image', buf, label: 'Photo: ' + displayName(it) }, extra: { cat: it.cat, itemId: it.id } })) n++;
+    }
+    markShown(party?.id, list.map(it => it.id));
+    return { n, sent: list, full: room < items.length };
+  }
+  async function salesReply(u, { phone, party, cand, test, lead, text }) {
+    const T = book.T, conv = ((st.salesConv ||= {})[phone] ||= { cat: null, shown: [] }), today = ist(now()).ymd, v = book.commonVars(today);
+    conv.ts = now();
+    const say = async (t, kind = 'reply') => { const can = canReply({ phone, now: now(), cfg, st, test }); if (can.ok) await deliver({ phone, text: t, kind, cand, test }); else event({ ts: now(), type: 'reply-blocked', name: party?.name || phone, reason: can.reason }); };
+    const who = party ? `${party.name} (+${phone})` : `New number +${phone}`;
+    if (u.kind === 'notNow') { await say(fillT(T.notNow, v)); return { intent: 'not_now' }; }
+    if (u.kind === 'categories' || (u.kind === 'more' && !(u.cat || conv.cat))) { await say(fillT(T.categoryList, v)); return { intent: 'categories' }; }
+    if (u.kind === 'order') {
+      await say(fillT(T.orderAck, v));
+      const what = u.items.length ? u.items.map(displayName).join(' / ') : u.cat || '';
+      const note = `🛒 Order from ${who}:\n"${text}"${what ? `\nLooks like: ${what}` : ''}${u.qty ? ` · qty ${u.qty}` : ''}`;
+      st.escalations.push({ ts: now(), partyId: party?.id, name: party?.name || '+' + phone, phone, text, note: note.split('\n')[0] + (what ? ' — ' + what : ''), done: false });
+      event({ ts: now(), type: 'escalation', partyId: party?.id, name: party?.name, phone, text, note: 'Order', intent: 'order' });
+      await notifyOwner(note); return { intent: 'order', escalated: true };
+    }
+    let cat = u.cat || conv.cat, items;
+    if (u.kind === 'product') items = u.items;
+    else {
+      if (cat !== conv.cat) conv.shown = [];
+      items = book.cardsIn(cat).filter(it => !conv.shown.includes(it.id));
+      if (!items.length) {
+        if (u.kind === 'more' || conv.shown.length) { await say(fillT(T.noMore, { ...v, category: cat })); return { intent: 'no_more' }; }
+        await say(fillT(T.notFound, v));
+        await notifyOwner(`📸 ${who} asked for ${cat} — no product card is ready in that category (WhatsApp Agent → Product cards).\n"${text}"`);
+        return { intent: 'no_cards', escalated: true };
+      }
+    }
+    conv.cat = cat;
+    const r = await sendCards({ phone, party, cand, test, items, lead, cat });
+    conv.shown = [...new Set([...conv.shown, ...r.sent.map(it => it.id)])].slice(-60);
+    if (!r.n) { await say(fillT(T.notFound, v)); await notifyOwner(`📸 ${who} asked: "${text}" — the photos could not be sent.`); return { intent: 'cards_failed', escalated: true }; }
+    const left = u.kind === 'product' ? 0 : book.cardsIn(cat).filter(it => !conv.shown.includes(it.id)).length;
+    const first = r.sent[0];
+    await say(fillT(T.afterCards, { ...v, category: cat, n: r.n, moreLine: left ? 'Aur dekhne ke liye *more* likhiye.\n' : '', example: displayName(first).split(' ').slice(0, 3).join(' '), sparesLine: cat === 'Gas Stove' ? T.sparesLine : '' }));
+    if (lead) { const L = st.leads?.[phone]; if (L && !L.rangeSent) { L.rangeSent = now(); await say(fillT(T.leadRange, v)); } }
+    return { intent: u.kind === 'product' ? 'product' : 'category', cards: r.n };
+  }
+  // a product we know but that has no photo yet
+  const knownButNoCard = text => { if (!book) return null; const m = matchProducts(text, (erp.state.items || []).filter(it => it.active !== false), salesCfg.categories); return m.length ? m[0].item : null; };
+
+  // ── new numbers (not in your parties, not saved in your phone): greet, wait, photos without rates, tell you
+  async function handleLead({ phone, text, ts, shownIn }) {
+    if (!cfg.leadReplies || !book) return { action: 'unknown-number' };
+    if (transport?.isSavedContact?.(phone)) return { action: 'saved-contact' };
+    const L = ((st.leads ||= {})[phone] ||= { phone, first: ts, texts: [], greeted: 0, alerts: 0 });
+    L.texts.push({ ts, text: String(shownIn).slice(0, 300) }); L.texts = L.texts.slice(-10); L.last = ts; L.done = false;
+    const safe = (transport?.savedCount?.() || 0) > 0;      // without your address book we can't tell friends from customers: only tell you
+    const today = ist(now()).ymd;
+    if (L.alertDay !== today) { L.alertDay = today; L.alerts = 0; }
+    const alert = async msg => { if (L.alerts < 5) { L.alerts++; await notifyOwner(msg); } };
+    if (!safe) { await alert(`🆕 +${phone} (not in your parties) wrote:\n"${shownIn}"\nThe agent did not reply (it doesn't have your phone's saved contacts yet).`); save(); return { action: 'lead-told-owner' }; }
+    const u = text ? understandSales(text, { ...salesCtx(phone), lastCat: (st.salesConv?.[phone] || {}).cat || null }) : null;
+    const can = canReply({ phone, now: now(), cfg, st });
+    if (!L.greeted || ts - L.greeted > 60 * 86400000) {
+      L.greeted = ts;
+      if (can.ok) await deliver({ phone, text: book.T.leadGreet, kind: 'reply', cand: { name: 'New +' + phone } });
+      await alert(`🆕 New number +${phone} wrote:\n"${shownIn}"\nThe agent said namaste and asked who they are. Reply yourself any time.`);
+      if (!u || !['category', 'product'].includes(u.kind)) { save(); return { action: 'lead-greeted' }; }
+    }
+    if (u && u.kind !== 'notNow') { const r = await salesReply(u, { phone, party: null, cand: { name: 'New +' + phone }, test: false, lead: true, text }); save(); return { action: 'lead-' + r.intent }; }
+    await alert(`🆕 +${phone} (new number) wrote:\n"${shownIn}"`);
+    save(); return { action: 'lead-told-owner' };
+  }
+
+  // replies the agent did not understand: listed in the app so you can teach it new words
+  function noteUnknown(party, phone, text) {
+    if (!text) return;
+    (st.learn ||= []).push({ ts: now(), phone, partyId: party?.id || null, name: party?.name || '+' + phone, text: String(text).slice(0, 200) });
+    if (st.learn.length > 60) st.learn.splice(0, st.learn.length - 60);
+  }
+
+  // ── what sales messages led to: a sale within 14 days, by message type and by category
+  const TPL_LABEL = { lapsed: 'No purchase in 30+ days', lighter: 'Lighter customers', cycle: 'Their usual order time', intro: 'Introduction (never bought)', winback: 'Win-back', recommend: 'Recommendation (photo)', newArrival: 'New arrival (photo)', edited: 'Your own words', photos: 'Photos they asked for' };
+  function salesReport(days = 28) {
+    if (!erp) return null;
+    const S = erp.state, nowTs = now(), sales = (S.sales || []).filter(s => s.type !== 'return' && s.partyId);
+    const msgs = [], seen = new Set();
+    for (const e of st.log) {
+      if (e.dir !== 'out' || e.mode !== cfg.mode || e.test || e.status === 'failed' || !e.partyId || nowTs - e.ts > days * 86400000) continue;
+      if (e.kind === 'sales') msgs.push({ ts: e.ts, partyId: e.partyId, tpl: e.tpl || 'lapsed', cat: e.cat || null });
+      else if (e.kind === 'card') { const k = e.partyId + '|' + ist(e.ts).ymd + '|' + e.cat; if (!seen.has(k)) { seen.add(k); msgs.push({ ts: e.ts, partyId: e.partyId, tpl: 'photos', cat: e.cat || null }); } }
+    }
+    const row = () => ({ sent: 0, ordered: 0, value: 0, waiting: 0 }), byTpl = {}, byCat = {}, tot = row();
+    for (const m of msgs) {
+      const d0 = ist(m.ts).ymd, d1 = addDays(d0, 14), hit = sales.filter(s => s.partyId === m.partyId && s.date >= d0 && s.date <= d1);
+      const done = d1 < ist(nowTs).ymd || hit.length;
+      for (const r of [tot, byTpl[m.tpl] ||= row(), ...(m.cat ? [byCat[m.cat] ||= row()] : [])]) { r.sent++; if (hit.length) { r.ordered++; r.value += hit.reduce((a, s) => a + (+s.total || 0), 0); } else if (!done) r.waiting++; }
+    }
+    const list = o => Object.entries(o).map(([k, r]) => ({ key: k, label: TPL_LABEL[k] || k, ...r, value: Math.round(r.value) })).sort((a, b) => b.sent - a.sent);
+    return { days, total: { ...tot, value: Math.round(tot.value) }, byTpl: list(byTpl), byCat: list(byCat) };
+  }
+  async function maybeWeeklyReport() {
+    const t = ist(now());
+    if (new Date(t.ymd + 'T00:00:00Z').getUTCDay() !== 1 || t.hour < 10 || st.lastReportYmd === t.ymd || !alertTo()) return;
+    st.lastReportYmd = t.ymd; save();
+    const r = salesReport(14); if (!r || !r.total.sent) return;
+    await notifyOwner(`📈 Sales follow-ups — last 2 weeks\n${r.total.sent} messages → ${r.total.ordered} ordered within 14 days (${inr(r.total.value)})${r.total.waiting ? `, ${r.total.waiting} still within 14 days` : ''}\n` +
+      r.byTpl.slice(0, 6).map(x => `• ${x.label}: ${x.ordered}/${x.sent}`).join('\n') + (r.byCat.length ? '\nBy category: ' + r.byCat.slice(0, 5).map(x => `${x.key} ${x.ordered}/${x.sent}`).join(', ') : ''));
   }
 
   const ownerCommand = async text => {
@@ -352,7 +492,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     const shownIn = media ? `[${media}]${text ? ' ' + text : ''}` : text;
     st.log.push({ ts, phone, kind: 'inbound', dir: 'in', mode: cfg.mode, text: shownIn, partyId: party?.id, ...(media ? { media } : {}) });
     event({ ts, type: 'message', dir: 'in', phone, name: party?.name, text: shownIn });
-    if (!party) { save(); return { action: 'unknown-number' }; }   // never reply to numbers that are not in your parties list
+    if (!party) { const r = await handleLead({ phone, text, ts, shownIn }); save(); return r; }   // not in your parties: the new-number flow (or nothing)
     st.unanswered[phone] = 0;
     pushConvo(st, phone, 'them', shownIn, ts);
     dirty = true;                                            // a fresh conversation re-plans their next reminder
@@ -376,6 +516,27 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
       save(); return { action: 'handled', intent: 'media', escalated: true };
     }
     const d = await brain.decideReply({ cand, history: st.convos[phone] || [], inbound: text, now: now() });
+    // sales talk ("gas stove", "more", "2", a model name, "10 pc order") — unless the message is about payment, a dispute, stop…
+    let su = book && text ? understandSales(text, salesCtx(phone)) : null;
+    const lo = st.lastOut[phone] || {};
+    if (!su && MENU.notNow.test(text) && (lo.sales || 0) > (lo.payment || 0) && now() - lo.sales < 14 * 86400000) su = { kind: 'notNow' };
+    const strong = d.optout || d.wrongNumber || (d.sends || []).length || d.ruleId === 'r-paid' || d.intent === 'paid_claim' || ['escalate', 'stop'].includes(d.ruleAction) || (d.promiseDate && cand.balance >= cfg.minBalance);
+    if (su && !strong) {
+      const r = await salesReply(su, { phone, party, cand, test: !!party.test, lead: false, text });
+      event({ ts: now(), type: 'decision', name: party.name, intent: 'sales: ' + r.intent, note: String(text).slice(0, 120) });
+      save(); return { action: 'handled', intent: r.intent, escalated: !!r.escalated, sales: true };
+    }
+    if (!strong && text && d.intent === 'other') {
+      const it = knownButNoCard(text);
+      if (it) {
+        const can = canReply({ phone, now: now(), cfg, st, test: !!party.test });
+        if (can.ok) await deliver({ phone, text: fillT(book.T.notFound, {}), kind: 'reply', cand, test: !!party.test });
+        await notifyOwner(`📸 ${party.name} (+${phone}) asked about *${displayName(it)}* — it has no product card yet (photo + description).\n"${text}"`);
+        st.escalations.push({ ts, partyId: party.id, name: party.name, phone, text, note: `Asked about ${displayName(it)} — no product card yet`, done: false });
+        save(); return { action: 'handled', intent: 'no_card', escalated: true };
+      }
+      noteUnknown(party, phone, text);
+    }
     event({ ts: now(), type: 'decision', name: party.name, intent: d.intent, rule: d.rule, promiseDate: d.promiseDate, escalate: d.escalate, note: d.note });
     if (d.optout && !st.optouts.includes(phone)) st.optouts.push(phone);
     if (d.wrongNumber) {
@@ -469,6 +630,8 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
         if (a.op === 'testSend') { if (await testSend(a.key)) n++; continue; }
         if (a.op === 'testReset') { if (testReset(a.key)) { await refreshTests(); n++; } continue; }
         if (a.op === 'handled') { let k = 0; for (const e of st.escalations) if (!e.done && e.phone === a.key) { e.done = true; k++; } if (k) { save(); cal.rebuild(); n++; } continue; }
+        if (a.op === 'learnDone') { const k = String(a.key || ''); const before = (st.learn || []).length; st.learn = (st.learn || []).filter(x => String(x.ts) !== k && k !== 'all'); if (st.learn.length !== before) { save(); n++; } continue; }
+        if (a.op === 'leadDone') { const L = st.leads?.[a.key]; if (L) { L.done = true; save(); n++; } continue; }
         if (a.op === 'resume') {
           const key = String(a.key || ''), pid = key.split(':')[1];
           if (key.startsWith('wrong:')) { if (st.wrongNumbers) delete st.wrongNumbers[pid]; }
@@ -483,6 +646,18 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
       }
       return n;
     });
+  }
+
+  // sales screens in the app: results, new numbers, replies to learn from, which products are slow / new
+  function salesView() {
+    const cut = now() - 30 * 86400000;
+    return {
+      salesReport: salesReport(28),
+      leads: Object.values(st.leads || {}).filter(L => !L.done && L.last > cut).sort((a, b) => b.last - a.last).slice(0, 40)
+        .map(L => ({ phone: L.phone, first: new Date(L.first).toISOString(), last: new Date(L.last).toISOString(), texts: L.texts.slice(-3).map(x => x.text) })),
+      learn: (st.learn || []).slice(-30).reverse().map(x => ({ ts: x.ts, name: x.name, text: x.text, at: new Date(x.ts).toISOString() })),
+      catalogue: book ? { ready: book.readyItems.length, slow: book.slowItems().map(it => it.id), fresh: book.newArrivals().map(it => it.id) } : null,
+    };
   }
 
   // what the app's Agent screen shows at the top
@@ -505,5 +680,5 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     event({ ts: now(), type: 'control', note: `${cmd} from the app` }); save();
   }
 
-  return { refresh, tick, tickStatus, handleInbound, applyPlanActions, publicPlan: () => { const p = cal.publicView(), tests = st.tests || [], calls = callList(); return p ? { ...p, tests, callList: calls } : tests.length || calls.length ? { v: 2, days: [], tests, callList: calls } : null; }, get calendar() { return cal; }, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
+  return { refresh, tick, tickStatus, handleInbound, applyPlanActions, publicPlan: () => { const p = cal.publicView(), tests = st.tests || [], extra = { tests, callList: callList(), ...salesView() }; return p ? { ...p, ...extra } : { v: 2, days: [], ...extra }; }, get calendar() { return cal; }, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
 }

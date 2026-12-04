@@ -1,0 +1,158 @@
+// Sales follow-ups: the wording, the product categories and the words customers use for them, the seasons, and the
+// keyword "understanding" of replies. Shared by the app (Settings, test box) and the WhatsApp agent. No AI: what the
+// agent does not understand goes to you, and you teach it new words from the app.
+
+// ── Message templates (you review and edit these in WhatsApp Agent → Settings → Sales messages) ──────────────────
+// {categories} = in-stock categories, one per line with emoji · {categoryWords} = *gas stove*, *cooker*, …
+// {example} = a category word · {seasonLine} = the season's line (or nothing) · {days} = days since their last purchase
+// {lastItem} = what they last bought · {itemName} {desc} {rateLine} = a product card · {category} {n} = cards just sent
+export const DEFAULT_SALES_TEMPLATES = {
+  lapsed: 'Namaste Bhaiya 🙏\nKaafi din ho gaye, apna koi kaam nahi hua hai. Abhi kya requirement hai, bataiye.\n{seasonLine}\nHamare paas abhi available hai:\n{categories}\n\nJo dekhna ho uska naam likh dijiye (jaise *{example}*), photo bhej denge 📸\n— Pratik, Upkaran',
+  lapsed2: 'Namaste Bhaiya 🙏\nKaise hain? Dukaan ke liye kuch maal chahiye to bataiye.\n{seasonLine}\nAbhi stock mein hai:\n{categories}\n\nKisi bhi cheez ka naam likhiye, photo aur details bhej denge.\n— Pratik, Upkaran',
+  lapsed3: 'Namaste Bhaiya 🙏\nBas yaad dilane ke liye — Upkaran se kuch bhi chahiye to ek message kar dijiye.\n{seasonLine}\n{categories}\n\nNaam likhiye (jaise *{example}*), hum photo bhej denge 🙏\n— Pratik, Upkaran',
+  lighter: 'Namaste Bhaiya 🙏\nLighter ka stock check kar lijiye — pichhle order ko {days} din ho gaye. Kitni peti bhej dein?\n{seasonLine}Aur kuch chahiye to likhiye: {categoryWords}\n— Pratik, Upkaran',
+  cycle: 'Namaste Bhaiya 🙏\nAapka agla order aane ka time ho gaya hai — {lastItem} ka stock kaisa hai? Bataiye kya bhej dein.\n{seasonLine}Kuch aur dekhna ho to naam likhiye: {categoryWords}\n— Pratik, Upkaran',
+  intro: 'Namaste 🙏 Main Pratik, Upkaran (Raipur) se.\nHum {categoryWords} ke wholesale supplier hain.\nKuch bhi dekhna ho to bas category ka naam likh dijiye, photo aur details bhej denge.\n— Pratik, Upkaran',
+  winback: 'Namaste Bhaiya 🙏\nBahut din ho gaye aapse kaam nahi hua. Agar humse koi dikkat hui ho to zaroor bataiye, hum theek karenge.\nAbhi kuch chahiye to bataiye — {categoryWords} sab available hai.\n— Pratik, Upkaran',
+  recommend: 'Namaste Bhaiya 🙏 Aap hamare yahan se *{lastItem}* lete hain. Yeh model bhi dekhiye:\n*{itemName}*\n{desc}{rateLine}\n\n*more* = aur models · *2* = dusri category · *order* = order dena hai\n— Pratik, Upkaran',
+  newArrival: 'Namaste Bhaiya 🙏 *Naya model aaya hai!*\n*{itemName}*\n{desc}{rateLine}\n\n*more* = aur models · *order* = order dena hai\n— Pratik, Upkaran',
+  card: '*{itemName}*\n{desc}{rateLine}',
+  afterCards: 'Yeh {category} ke {n} model hain 👆\n{moreLine}Order ke liye model aur quantity likh dijiye (jaise *{example} 10 pc*).{sparesLine}\n— Pratik, Upkaran',
+  sparesLine: '\n\nGas stove ke spares bhi milte hain (burner, knob, pipe…) — *spares* likhiye.',
+  categoryList: 'Ji bhaiya 🙏 Hamare paas yeh sab hai:\n{categories}\n\nJo dekhna ho uska naam likh dijiye.\n— Pratik, Upkaran',
+  noMore: 'Ji bhaiya, {category} ke abhi itne hi model hain 🙏 Dusri category dekhni ho to naam likhiye:\n{categoryWords}\n— Pratik, Upkaran',
+  notFound: 'Ji bhaiya 🙏 Hum check karke iski photo bhejte hain.\n— Pratik, Upkaran',
+  notNow: 'Theek hai bhaiya 🙏 Jab bhi zarurat ho, bas ek message kar dijiye.\n— Pratik, Upkaran',
+  orderAck: 'Ji bhaiya 🙏 Order note kar liya hai. Pratik confirm karke batayenge.\n— Pratik, Upkaran',
+  leadGreet: 'Namaste 🙏 Upkaran (Raipur) se Pratik. Bataiye, aap kahan se bol rahe hain aur kya requirement hai?',
+  leadRange: 'Hamare paas {categoryWords} bhi hai. Rate aur order ke liye apna naam, dukaan aur shehar bata dijiye 🙏\n— Pratik, Upkaran',
+  orderLine: 'Naya order ho to bhi bata dijiye 🙏 {featured}',
+};
+export const SALES_TEMPLATE_LABELS = {
+  lapsed: 'No purchase in 30+ days (1st message)', lapsed2: '… 2nd message', lapsed3: '… 3rd message onwards',
+  lighter: 'Lighter customers (every 15 days)', cycle: 'Regular customer: their usual order time', intro: 'Never bought (introduction, once a month)',
+  winback: 'Win-back (90+ days; you pick it case by case)', recommend: 'Recommendation (photo caption, regular buyers)', newArrival: 'New arrival (photo caption)',
+  card: 'Product photo caption', afterCards: 'After the photos', sparesLine: 'Gas stove spares line', categoryList: 'Reply to "2" / "kya kya hai"',
+  noMore: 'No more models in that category', notFound: 'Product not found (you are told)', notNow: 'Reply to "abhi nahi chahiye" (after a sales message)', orderAck: 'Order received (you are told)',
+  leadGreet: 'New number: first reply', leadRange: 'New number: after photos', orderLine: 'Line added to payment reminders',
+};
+
+// ── Categories: the words customers use for each (longest match wins, so "lakdi chulha" beats "chulha") ────────────
+export const DEFAULT_SALES_CATEGORIES = [
+  { cat: 'Gas Stove', emoji: '🔥', word: 'gas stove', keywords: ['gas stove', 'gas', 'stove', 'chulha', 'gas chulha', 'burner wala', '2 burner', '3 burner', '4 burner', 'glass top', 'steel top', 'brass'] },
+  { cat: 'Pressure Cooker', emoji: '🍲', word: 'cooker', keywords: ['cooker', 'pressure cooker', 'kukar', 'cookar', 'coocker'] },
+  { cat: 'Induction Cooker', emoji: '⚡', word: 'induction', keywords: ['induction', 'induction cooker', 'induksan'] },
+  { cat: 'Infrared', emoji: '♨️', word: 'infrared', keywords: ['infrared', 'infra red', 'ir cooker'] },
+  { cat: 'Lakdi Chulha', emoji: '🪵', word: 'lakdi chulha', keywords: ['lakdi', 'lakdi chulha', 'lakdi ka chulha', 'wood stove', 'lakdi wala'] },
+  { cat: 'Lighter', emoji: '🔦', word: 'lighter', keywords: ['lighter', 'laiter', 'lightar', 'gas lighter'] },
+  { cat: 'Tower Fan', emoji: '🌀', word: 'fan', keywords: ['fan', 'tower fan', 'pankha'] },
+  { cat: 'Spares', emoji: '🔧', word: 'spares', keywords: ['spare', 'spares', 'parts', 'part', 'knob', 'nozzle', 'pipe', 'regulator', 'gasket', 'whistle', 'seeti', 'burner', 'pan support'] },
+];
+
+// ── Seasons and occasions (MM-DD, every year): their categories come first and their line is added ──────────────
+export const DEFAULT_SEASONS = [
+  { name: 'Garmi', from: '02-15', to: '04-30', cats: ['Tower Fan'], line: 'Garmi aa rahi hai — tower fan ka stock kar lijiye 🌀' },
+  { name: 'Thand', from: '10-15', to: '12-31', cats: ['Lakdi Chulha', 'Infrared'], line: 'Thand ka season hai — lakdi chulha ki demand badh rahi hai 🪵' },
+  { name: 'Diwali', from: '09-25', to: '10-25', cats: ['Gas Stove', 'Pressure Cooker'], line: 'Diwali aa rahi hai — gas stove aur cooker ka stock pehle se kar lijiye 🪔' },
+  { name: 'Shaadi', from: '11-01', to: '02-28', cats: ['Gas Stove', 'Pressure Cooker'], line: 'Shaadi ka season hai — gift ke liye gas stove aur cooker khoob chal rahe hain 🎁' },
+  { name: 'Shaadi (garmi)', from: '04-15', to: '05-31', cats: ['Gas Stove', 'Pressure Cooker'], line: 'Shaadi ka season hai — gift ke liye gas stove aur cooker khoob chal rahe hain 🎁' },
+];
+
+const str = (v, max) => String(v ?? '').slice(0, max);
+const MMDD = /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+export function sanitizeSales(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const templates = {};
+  for (const k of Object.keys(DEFAULT_SALES_TEMPLATES)) {
+    const v = r.templates && typeof r.templates[k] === 'string' ? r.templates[k].slice(0, 900) : null;
+    templates[k] = v !== null && (v.trim() || k === 'sparesLine' || k === 'orderLine') ? v : DEFAULT_SALES_TEMPLATES[k];
+  }
+  const categories = (Array.isArray(r.categories) ? r.categories : DEFAULT_SALES_CATEGORIES).slice(0, 30).map(c => ({
+    cat: str(c.cat, 40).trim(), emoji: str(c.emoji, 8), word: str(c.word || c.cat, 30).trim().toLowerCase(),
+    keywords: (Array.isArray(c.keywords) ? c.keywords : String(c.keywords || '').split(',')).map(k => String(k).trim().toLowerCase().slice(0, 40)).filter(Boolean).slice(0, 60),
+  })).filter(c => c.cat);
+  const seasons = (Array.isArray(r.seasons) ? r.seasons : DEFAULT_SEASONS).slice(0, 20).map(s => ({
+    name: str(s.name, 40), from: MMDD.test(s.from) ? s.from : '01-01', to: MMDD.test(s.to) ? s.to : '12-31',
+    cats: (Array.isArray(s.cats) ? s.cats : []).map(c => str(c, 40)).filter(Boolean).slice(0, 10), line: str(s.line, 200),
+  }));
+  const lighterIds = (Array.isArray(r.lighterIds) ? r.lighterIds : []).map(x => str(x, 60)).filter(Boolean).slice(0, 500);
+  return { templates, categories, seasons, lighterIds };
+}
+
+export const fillT = (tpl, v) => String(tpl || '').replace(/\{(\w+)\}/g, (m, k) => (k in v ? String(v[k] ?? '') : m))
+  .replace(/\n{3,}/g, '\n\n').replace(/^\n+/, '');
+
+// Seasons running on this date (a season may wrap the year end, e.g. 11-01 → 02-28)
+export function activeSeasons(ymd, seasons) {
+  const md = String(ymd).slice(5);
+  return (seasons || []).filter(s => s.from <= s.to ? md >= s.from && md <= s.to : md >= s.from || md <= s.to);
+}
+
+const normText = s => ' ' + String(s || '').toLowerCase().replace(/[^a-z0-9ऀ-ॿ]+/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
+const hasWord = (t, kw) => { const k = normText(kw).trim(); return !!k && t.includes(' ' + k + ' '); };
+
+// The best category for a message (longest keyword found), or null.
+export function matchCategory(text, categories) {
+  const t = normText(text); let best = null;
+  for (const c of categories || []) for (const kw of c.keywords) if (hasWord(t, kw) && (!best || kw.length > best.kw.length)) best = { cat: c.cat, kw };
+  return best;
+}
+
+// Product words: the item's names minus words that only say the category ("gas", "stove", …)
+const STOP = new Set(['the', 'and', 'with', 'wala', 'wali', 'ka', 'ki', 'ke', 'hai', 'kya', 'rate', 'price', 'bhejo', 'bhej', 'do', 'dijiye', 'chahiye', 'photo', 'pic', 'dikhao', 'bataiye', 'batao', 'mein', 'me', 'pc', 'pcs', 'piece', 'peti', 'nag', 'box']);
+const tokensOf = s => normText(s).trim().split(' ').filter(w => w && !STOP.has(w) && (w.length >= 2 || /\d/.test(w)));
+export const itemNames = it => [it.customer, it.internal, it.name, it.waAlias, ...(it.mergedNames || [])].filter(Boolean);
+export const displayName = it => String(it.customer || it.internal || it.name || '').trim();
+
+// Products that match the words of a message. Returns [{item, score}] best first; only items you made ready for WhatsApp.
+export function matchProducts(text, items, categories) {
+  const words = tokensOf(text);
+  const catWords = new Set((categories || []).flatMap(c => c.keywords.flatMap(k => tokensOf(k))));
+  const specific = words.filter(w => !catWords.has(w) || /\d/.test(w));
+  if (!specific.length) return [];
+  const out = [];
+  for (const it of items || []) {
+    const toks = new Set(itemNames(it).flatMap(tokensOf));
+    let score = 0, hits = 0;
+    for (const w of specific) {
+      if (toks.has(w)) { score += /\d/.test(w) ? 2 : Math.min(4, w.length / 2); hits++; }
+      else if (w.length >= 4 && [...toks].some(x => x.length >= 4 && (x.startsWith(w) || w.startsWith(x)))) { score += 1; hits++; }
+    }
+    for (const w of words) if (catWords.has(w) && toks.has(w)) score += 0.5;
+    if (hits) out.push({ item: it, score });
+  }
+  return out.filter(x => x.score >= 2).sort((a, b) => b.score - a.score);
+}
+
+// Menu words at the end of every sales message
+export const MENU = {
+  more: /^\s*(more|mor|aur|aur dikhao|aur bhejo|aur model|aur models|next|aage|1)\s*[.!]*\s*$/i,
+  categories: /^\s*(2|category|categories|list|dusri|dusri category|aur kya hai|kya kya hai|kya kya milta hai|range)\s*[.!?]*\s*$/i,
+  order: /\b(order|ordr|odar|booking)\b|ऑर्डर|आर्डर/i,
+  qty: /\b(\d{1,4})\s*(pc|pcs|piece|pieces|peti|nag|box|dozen|darjan)\b/i,
+  rate: /\b(rate|price|kitne ka|kitna ka|kimat|keemat|daam|dam)\b/i,
+  notNow: /\b(abhi nahi|abhi nhi|nahi chahiye|nhi chahiye|zarurat nahi|jarurat nahi|zaroorat nahi|baad me|baad mein|stock hai|maal hai abhi)\b/i,
+};
+
+// What a sales reply means. ctx: { categories, items (ready ones), lastCat }
+// → { kind: 'more'|'categories'|'order'|'product'|'category', cat?, items?, qty? } or null
+export function understandSales(text, ctx) {
+  const t = String(text || '').trim();
+  if (!t) return null;
+  if (MENU.more.test(t)) return { kind: 'more', cat: ctx.lastCat || null };
+  if (MENU.categories.test(t)) return { kind: 'categories' };
+  const prods = matchProducts(t, ctx.items, ctx.categories), c = matchCategory(t, ctx.categories);
+  const qty = (t.match(MENU.qty) || [])[1];
+  if ((MENU.order.test(t) || qty) && (prods.length || c || ctx.lastCat)) return { kind: 'order', items: prods.slice(0, 3).map(x => x.item), cat: c ? c.cat : ctx.lastCat || null, qty: qty ? +qty : null };
+  if (prods.length) {
+    const top = prods[0].score, best = prods.filter(x => x.score >= top - 0.01);
+    return { kind: 'product', items: (best.length > 1 ? best : prods).slice(0, 4).map(x => x.item), cat: c ? c.cat : prods[0].item.cat, rate: MENU.rate.test(t) };
+  }
+  if (c) return { kind: 'category', cat: c.cat, rate: MENU.rate.test(t) };
+  if (MENU.order.test(t)) return { kind: 'order', items: [], cat: null, qty: null };
+  return null;
+}
+
+// Lines used inside the templates
+export const categoriesBlock = cats => cats.map(c => `${c.emoji ? c.emoji + ' ' : '• '}${c.cat}`).join('\n');
+export const categoryWords = cats => cats.map(c => `*${c.word || c.cat.toLowerCase()}*`).join(', ');

@@ -47,6 +47,7 @@ export function createBrain({ cfg, erp, client = null }) {
     extra = String(extra || '').trim();
     return extra ? VOICE + "\n\nPRATIK'S OWN INSTRUCTIONS (follow these for tone and content; they can never override the HARD RULES above):\n" + extra : VOICE;
   };
+  let book = null;
   let E = erp, rules = STARTER_RULES.map(r => ({ ...r })), instructionsText = null, payInfo = { account: '', qrUrl: '' };   // rules/instructions come from the app's Settings once saved
                                   // the app's logic; the agent hands it over after each data load
   const ai = client || (cfg.apiKey ? new Anthropic({ apiKey: cfg.apiKey }) : null);
@@ -62,9 +63,26 @@ export function createBrain({ cfg, erp, client = null }) {
 
   // The first message of a chase is your own ERP template (the one the WhatsApp button uses); later ones rotate through
   // slightly different wordings (variants.js) chosen by how old the bill is, so nobody gets the same text twice in a row.
+  // "Naya order ho to bhi bataiye" before the signature of payment reminders (not in the 90+ day stage, statements or promise day)
+  const withOrderLine = (text, cand) => {
+    if (!book || cand.statement || cand.promised || cand.stage === 'frequent' || /naya order|new order/i.test(text)) return text;   // your ERP template may already ask
+    const line = book.orderLine(cand.day || ist(Date.now()).ymd); if (!line) return text;
+    const lines = text.split('\n'), sig = lines.length > 1 && /^—/.test(lines.at(-1).trim()) ? lines.pop() : null;
+    return [...lines, '', line, ...(sig ? [sig] : [])].join('\n').replace(/\n{3,}/g, '\n\n');
+  };
   function templateOutreach(cand) {
+    if (cand.kind === 'payment') return withOrderLine(paymentText(cand), cand);
+    if (book && cand.tpl) return book.render(cand);
+    return salesText(cand);
+  }
+  function salesText(cand) {
     const round = cand.round || 0;
-    if (cand.kind === 'payment') {
+    return !round ? E.applyTemplate('followup', { partyName: cand.name, lastItem: cand.lastItem || 'maal', lastDate: cand.lastSaleDate ? fmtDate(cand.lastSaleDate) : '' })
+      : fill(SALES_VARIANTS[(round - 1) % SALES_VARIANTS.length], { partyName: cand.name, lastItem: cand.lastItem || 'pichhle maal' });
+  }
+  function paymentText(cand) {
+    const round = cand.round || 0;
+    {
       const shown = cand.bills.slice(0, 8), more = cand.bills.length - shown.length;
       const lines = shown.map(b => b.date < '2000' ? `• Purana baaki — ${inr(b.remaining)}` : `• ${fmtDate(b.date)} — ${inr(b.remaining)} (${b.daysSince} din)`).join('\n') + (more > 0 ? `\n• aur ${more} bill` : '');
       const hint = payInfo.qrUrl || payInfo.account ? PAY_HINT : '';
@@ -75,8 +93,6 @@ export function createBrain({ cfg, erp, client = null }) {
       const oldest = Math.max(0, ...cand.bills.filter(b => b.date >= '2000').map(b => b.daysSince));
       return fill(pool[(round - 1) % pool.length], { partyName: cand.name, amount: inr(cand.balance), bills: lines, oldest, payHint: hint });
     }
-    if (!round) return E.applyTemplate('followup', { partyName: cand.name, lastItem: cand.lastItem || 'maal', lastDate: cand.lastSaleDate ? fmtDate(cand.lastSaleDate) : '' });
-    return fill(SALES_VARIANTS[(round - 1) % SALES_VARIANTS.length], { partyName: cand.name, lastItem: cand.lastItem || 'pichhle maal' });
   }
 
   async function composeOutreach(cand) {
@@ -123,7 +139,7 @@ export function createBrain({ cfg, erp, client = null }) {
     const hit = main;
     if (hit) {
       const r = hit.rule;
-      const d = { intent: 'rule', rule: r.name, ruleId: r.id, note: `Rule "${r.name}" (matched "${hit.keyword}")`, promiseDate: null, reply: '', optout: false, escalate: !!r.notify, sends };
+      const d = { intent: 'rule', rule: r.name, ruleId: r.id, ruleAction: r.action, note: `Rule "${r.name}" (matched "${hit.keyword}")`, promiseDate: null, reply: '', optout: false, escalate: !!r.notify, sends };
       if (r.action === 'stop') { d.optout = true; d.escalate = false; d.reply = r.reply ? fillTemplate(r.reply, vars) : CANNED.stop; }
       else if (r.action === 'reply') d.reply = fillTemplate(r.reply, vars);
       else if (r.action === 'escalate') { d.escalate = true; d.reply = fillTemplate(r.reply, vars); }
@@ -166,5 +182,5 @@ export function createBrain({ cfg, erp, client = null }) {
     return d;
   }
   return { composeOutreach, decideReply, templateOutreach, canned: CANNED, hasAI: !!ai, setErp: e => { E = e; },
-    setRules: r => { rules = r; }, setPayInfo: p => { payInfo = { account: '', qrUrl: '', ...(p || {}) }; }, get payInfo() { return payInfo; }, setInstructions: t => { instructionsText = t; }, get rules() { return rules; } };
+    setRules: r => { rules = r; }, setSalesBook: b => { book = b; }, get salesBook() { return book; }, setPayInfo: p => { payInfo = { account: '', qrUrl: '', ...(p || {}) }; }, get payInfo() { return payInfo; }, setInstructions: t => { instructionsText = t; }, get rules() { return rules; } };
 }

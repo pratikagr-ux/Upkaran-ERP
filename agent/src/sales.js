@@ -1,0 +1,116 @@
+// What the agent knows for sales follow-ups, rebuilt after every ERP refresh:
+//   per customer — last purchase (old bills included), what they buy (items, categories, their last rate per item),
+//                  lighter customer or not, their own buying cycle, regular buyer or not;
+//   catalogue    — product cards ready for WhatsApp (photo + your approved description), new arrivals, slow stock,
+//                  in-stock categories in season order.
+// It also writes the sales messages from your templates (salesKit.mjs).
+import { displayName, itemNames, activeSeasons, categoriesBlock, categoryWords, fillT, DEFAULT_SALES_TEMPLATES } from '../../src/salesKit.mjs';
+import { inr } from './plan.js';
+import { daysBetween } from './time.js';
+
+const addDays = (ymd, n) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor((s.length - 1) / 2)] : null; };
+
+export function createSalesBook({ erp, cfg, sales, todayYmd }) {
+  const S = erp.state, T = { ...DEFAULT_SALES_TEMPLATES, ...(sales?.templates || {}) };
+  const catCfg = sales?.categories || [], seasons = sales?.seasons || [], lighterIds = new Set(sales?.lighterIds || []);
+  const items = (S.items || []).filter(it => it.active !== false);
+  const byId = new Map(items.map(it => [it.id, it]));
+  const byName = new Map(); for (const it of S.items || []) for (const n of itemNames(it)) byName.set(String(n).toLowerCase().trim(), it);
+  const lineItem = l => (l.itemId && byId.get(l.itemId)) || byName.get(String(l.itemName || '').toLowerCase().trim()) || byName.get(String(l.customerName || '').toLowerCase().trim()) || null;
+
+  // ── catalogue
+  const lastSold = {}, sold180 = {};
+  const from180 = addDays(todayYmd, -180);
+  for (const s of S.sales || []) {
+    if (s.type === 'return') continue;
+    for (const l of s.items || []) { const it = lineItem(l); if (!it) continue;
+      if (!lastSold[it.id] || s.date > lastSold[it.id]) lastSold[it.id] = s.date;
+      if (s.date >= from180) sold180[it.id] = (sold180[it.id] || 0) + (+l.qty || 1); }
+  }
+  const ready = it => !!(it.waOn && (it.photos || []).length && (it.stock || 0) > 0);
+  const isNew = it => !!(it.waNewUntil && it.waNewUntil >= todayYmd);
+  const isSlow = it => (it.stock || 0) >= Math.max(5, it.peti || 0) && !(lastSold[it.id] && daysBetween(lastSold[it.id], todayYmd) < cfg.slowDays)
+    && !(it.lastPurchDate && daysBetween(it.lastPurchDate, todayYmd) < cfg.slowDays);
+  const rank = it => (isNew(it) ? 2000 : 0) + (isSlow(it) ? 1000 : 0) + Math.min(999, sold180[it.id] || 0);
+  const readyItems = items.filter(ready);
+  const cardsIn = cat => readyItems.filter(it => it.cat === cat).sort((a, b) => rank(b) - rank(a) || displayName(a).localeCompare(displayName(b)));
+
+  // categories with stock, the season's first (on a given day)
+  const stockCats = new Set(items.filter(it => (it.stock || 0) > 0).map(it => it.cat));
+  const catsOn = ymd => {
+    const sc = new Set(activeSeasons(ymd, seasons).flatMap(s => s.cats));
+    const list = catCfg.filter(c => stockCats.has(c.cat));
+    return [...list.filter(c => sc.has(c.cat)), ...list.filter(c => !sc.has(c.cat))];
+  };
+  const seasonLine = ymd => { const s = activeSeasons(ymd, seasons).find(x => x.line && x.cats.some(c => stockCats.has(c))); return s ? s.line : ''; };
+
+  // ── customers
+  const profiles = new Map();
+  function profile(p) {
+    if (profiles.has(p.id)) return profiles.get(p.id);
+    const bills = erp.getPartyBills(p).filter(b => b.date >= '2000');
+    const dates = [...new Set(bills.map(b => b.date))].sort();
+    const catValue = {}, bought = new Set(), lastRate = {};
+    let lastItem = '', lastDate = '';
+    for (const s of S.sales || []) {
+      if (s.partyId !== p.id || s.type === 'return') continue;
+      for (const l of s.items || []) {
+        const it = lineItem(l); if (!it) continue;
+        bought.add(it.id); catValue[it.cat] = (catValue[it.cat] || 0) + (+l.amount || (+l.qty || 1) * (+l.rate || 0));
+        if (s.date >= lastDate) { lastDate = s.date; lastItem = displayName(it) || l.customerName || l.itemName; if (+l.rate > 0) lastRate[it.id] = +l.rate; }
+        else if (+l.rate > 0 && lastRate[it.id] === undefined) lastRate[it.id] = +l.rate;
+      }
+    }
+    for (const b of bills) if (typeof b.items === 'string') for (const part of b.items.split(',')) {     // old bills: names only
+      const it = byName.get(part.replace(/[×x]\s*\d+\s*$/i, '').trim().toLowerCase()); if (it) { bought.add(it.id); catValue[it.cat] = (catValue[it.cat] || 0) + 1; }
+    }
+    const total = Object.values(catValue).reduce((a, b) => a + b, 0);
+    const recent = dates.filter(d => d >= addDays(todayYmd, -365)), gaps = recent.slice(1).map((d, i) => daysBetween(recent[i], d)).filter(g => g > 0);
+    const last = dates.at(-1) || null, yearAgo = addDays(todayYmd, -365);
+    const pr = {
+      value365: bills.filter(b => b.date >= yearAgo).reduce((a, b) => a + (+(b.orig ?? b.total) || 0), 0),
+      last, count: dates.length, lastItem: lastItem || (last ? (bills.find(b => b.date === last)?.items || '').toString().split(',')[0].replace(/[×x]\s*\d+\s*$/i, '').trim() : ''),
+      cats: Object.entries(catValue).sort((a, b) => b[1] - a[1]).map(([c]) => c), bought, lastRate,
+      lighter: lighterIds.has(p.id) || (total > 0 && (catValue.Lighter || 0) / total > 0.5),
+      cycle: gaps.length >= 2 ? median(gaps) : null,
+      regular: dates.length >= 3 && !!last && daysBetween(last, todayYmd) <= 90,
+    };
+    profiles.set(p.id, pr); return pr;
+  }
+
+  const rateFor = (pr, it) => it.waRate === false ? null : (pr && pr.lastRate[it.id]) || (+it.sale > 0 ? +it.sale : null);
+  // what to show a regular buyer next: something in the categories they buy that they haven't bought, not shown lately;
+  // new arrivals and slow stock first; a gas stove buyer is offered spares every other time
+  function recommendFor(pr, avoid = new Set(), round = 0) {
+    const cats = [...pr.cats];
+    if (cats.includes('Gas Stove') && round % 2 === 1 && !cats.includes('Spares')) cats.unshift('Spares');
+    for (const c of cats) { const it = cardsIn(c).find(x => !pr.bought.has(x.id) && !avoid.has(x.id)); if (it) return it; }
+    return null;
+  }
+  const newArrivals = () => readyItems.filter(isNew);
+
+  // ── message text
+  const cardVars = (it, rate) => ({ itemName: displayName(it), desc: String(it.waDesc || '').trim(), rateLine: rate ? `\nRate: ${inr(rate)}` : '' });
+  const cardText = (it, rate) => fillT(T.card, cardVars(it, rate)).trim();
+  const commonVars = (ymd, extra = {}) => {
+    const cs = catsOn(ymd), sl = seasonLine(ymd);
+    return { categories: categoriesBlock(cs), categoryWords: categoryWords(cs.slice(0, 6)), example: (cs[0] || {}).word || 'gas stove', seasonLine: sl ? sl + '\n' : '', ...extra };
+  };
+  // cand: a sales item of the calendar — { tpl, round, day, daysSince, lastItem, itemId, rate }
+  function render(cand) {
+    const ymd = cand.day || todayYmd;
+    const v = commonVars(ymd, { days: cand.daysSince ?? '', lastItem: cand.lastItem || 'pichhla maal' });
+    if (cand.itemId && byId.get(cand.itemId)) Object.assign(v, cardVars(byId.get(cand.itemId), cand.rate));
+    let key = cand.tpl || 'lapsed';
+    if (key === 'lapsed') key = ['lapsed', 'lapsed2', 'lapsed3'][Math.min(2, cand.round || 0)];
+    return fillT(T[key] || T.lapsed, v).trim();
+  }
+  const orderLine = ymd => {
+    const sl = seasonLine(ymd), cs = catsOn(ymd).slice(0, 3).map(c => c.cat.toLowerCase());
+    return T.orderLine ? fillT(T.orderLine, { featured: sl || (cs.length ? cs.join(', ') + ' sab available hai.' : '') }).trim() : '';
+  };
+
+  return { profile, rateFor, recommendFor, newArrivals, cardsIn, catsOn, readyItems, byId, isNew, isSlow, render, cardText, orderLine, commonVars, T, catCfg,
+    slowItems: () => items.filter(isSlow), sold180, lastSold };
+}

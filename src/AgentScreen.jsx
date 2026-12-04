@@ -22,6 +22,7 @@ import { state, save } from './store.js';
 import { Btn, Badge, StatCard, Chip, SectionHead, useToast, useIsMobile } from './App.jsx';
 import AgentPosts from './AgentPosts.jsx';
 import AgentQueue from './AgentQueue.jsx';
+import { ProductCards, SalesSettings } from './AgentSales.jsx';
 import { ACTIONS, STARTER_RULES, DEFAULT_LIMITS, LIMIT_RANGES, sanitizeSettings, matchRule, fillTemplate, normPhone } from './agentRules.mjs';
 
 const pad = n => String(n).padStart(2, '0');
@@ -47,16 +48,18 @@ function StatusBadge({ e }) {
 const inp = { padding: '6px 9px', border: `1px solid ${C.bdr}`, borderRadius: 7, fontFamily: 'inherit', fontSize: 13, boxSizing: 'border-box' };
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const LIMIT_FIELDS = [
-  ['maxNewPerDay', 'Most new conversations a day', 'the daily ceiling'], ['rampStart', 'Day-1 limit', 'first sending day'], ['rampStep', 'Grow by (per day)', 'until it reaches the daily ceiling'],
+  ['maxNewPerDay', 'Most new conversations a day', 'the daily ceiling'], ['rampStart', 'Day-1 limit', 'first sending day'], ['rampHoldDays', 'Stay at the day-1 limit for (days)', '7 = a slow first week'], ['rampStep', 'Then grow by (per day)', 'until it reaches the daily ceiling'],
   ['maxPerHour', 'Most per hour', ''], ['gapSecondsMin', 'Shortest pause between messages (sec)', ''], ['gapSecondsMax', 'Longest pause (sec)', ''],
   ['paymentGapDays', 'Payment reminders every (days), while the oldest bill is young', 'first reminder goes when a bill is due'],
   ['payWeeklyFromDays', 'From this bill age (days since invoice)…', ''], ['payWeeklyGapDays', '…remind every (days)', 'weekly = 7'],
   ['payFrequentFromDays', 'From this bill age (days since invoice)…', ''], ['payFrequentGapDays', '…remind every (days)', '2 ≈ three times a week'],
   ['afterPaymentDays', 'No reminder within this many days of a payment', ''], ['chatQuietDays', 'After any chat with the customer, wait (days)', 'yours or theirs; 0 = don\'t wait'],
   ['thankYou', 'Thank the customer when a payment is recorded', '1 = yes, with the new balance'], ['goodPayerSlow', 'Gentler pace for customers who usually pay on time', '1 = yes'],
-  ['monthlyStatement', 'Balance statement on the 1st of every month', '1 = yes, to everyone with a balance'],
-  ['salesGapDays', 'Sales check-in to the same customer every (days)', ''],
-  ['salesCycleDays', 'Sales check-in this many days after the last purchase', ''], ['salesEvery', 'Every Nth message of a day is a sales check-in', '0 = payment first, sales last'], ['minBalance', 'Skip balances below (₹)', ''],
+  ['monthlyStatement', 'Balance statement on the 1st of every month', '1 = yes, to everyone with a balance (off by default)'],
+  ['salesGapDays', 'Sales message to the same customer every (days)', 'target: everyone every 15 days'],
+  ['salesCycleDays', 'First sales message this many days after the last purchase', ''], ['lighterGapDays', 'Lighter customers: every (days) after their last order', ''],
+  ['cycleNudge', 'Regular customers: message at their own usual order time', '1 = yes (e.g. orders every 20 days → day 18)'], ['introGapDays', 'Never bought: introduction every (days)', '0 = never'],
+  ['maxCards', 'Product photos per reply', ''], ['slowDays', 'Slow stock: no sale or purchase for (days)', ''], ['leadReplies', 'Answer new numbers (not in parties, not in your phone)', '1 = namaste + photos without rates'], ['salesSharePct', 'Sales share of each day\'s messages (%)', '40 = 2 of every 5; unused slots go to payment'], ['minBalance', 'Skip balances below (₹)', ''],
   ['maxUnansweredPayment', 'Stop after this many unanswered reminders', 'then it asks you to call'],
   ['maxPostsPerDay', 'Most Status posts a day', '0 turns Status posts off'], ['statusGapMinutes', 'Minutes between Status posts', ''], ['statusAnyTime', 'Post Status at any hour or day', '1 = always open, 0 = only in business hours'],
   ['autoApproveNext', 'A customer who joins an approved day is approved too', '1 = yes, 0 = it waits for your approval'],
@@ -160,6 +163,8 @@ function SettingsPanel({ control, toast, onSaved }) {
         style={{ width: 200, padding: '8px 10px', border: `1px solid ${C.bdr}`, borderRadius: 7, fontFamily: 'inherit', fontSize: 14 }} />
       {draft.alertPhone && !normPhone(draft.alertPhone) && <div style={{ fontSize: 12, color: C.red, marginTop: 4 }}>Not a valid Indian mobile number — it will be ignored</div>}
     </div>
+
+    <SalesSettings value={draft.sales} onChange={v => setDraft(d => ({ ...d, sales: v }))} />
 
     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', margin: '4px 0 4px' }}>
       <div style={{ fontWeight: 800 }}>Reply rules <span style={{ fontWeight: 500, color: C.sub, fontSize: 12 }}>— when a customer’s reply contains these words, do this. The first rule from the top that matches is used; rules that send your QR code, account details or bills are sent as well.</span></div>
@@ -411,6 +416,7 @@ export default function AgentModule() {
               {timeOf(e.at)} · {e.type === 'plan' ? `📋 List · ${e.name || 'ready'}` : e.type === 'status' ? `📸 Status post ${e.status === 'posted' ? 'posted' : e.status === 'would-post' ? 'would be posted (shadow mode)' : 'failed'}${e.data && e.data.viewers ? ` to ${e.data.viewers} people` : ''}${e.text ? ': ' + String(e.text).slice(0, 60) : ''}` : e.type === 'send-failed' ? 'A message failed to send' : e.type === 'draft-rejected' ? `A draft for ${e.name || 'a customer'} was blocked by a safety rule` : e.type === 'auto-paused' ? 'Agent paused itself after repeated failures' : e.type === 'mode-change' ? 'Mode changed' : 'Control'}{e.note ? ` — ${e.note}` : ''}
             </div>)}
       </div>
+      <ProductCards toast={toast} slowDays={sanitizeSettings(control?.settings || {}).limits.slowDays} />
       <AgentPosts shadow={shadow} />
 
       <div style={card}>

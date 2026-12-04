@@ -13,6 +13,7 @@ import { buildCandidates } from '../src/plan.js';
 import { normPhone } from '../src/phone.js';
 import { parsePromise } from '../src/promise.js';
 import { createCloud } from '../src/cloud.js';
+import { understandSales, matchCategory, sanitizeSales, activeSeasons, DEFAULT_SALES_CATEGORIES } from '../../src/salesKit.mjs';
 import { STARTER_RULES, matchRule, keywordMatches, normText, fillTemplate, sanitizeSettings, audienceParties, normPhone as sharedNormPhone, DEFAULT_AUDIENCE } from '../../src/agentRules.mjs';
 
 let pass = 0, fail = 0;
@@ -24,7 +25,7 @@ const ok = (c, m = 'condition') => { if (!c) throw new Error(m); };
 const realDay = off => new Date(Date.now() - off * 86400000).toISOString().slice(0, 10);
 const TUE_11 = Date.parse('2026-12-08T05:30:00Z');
 // the older tests were written for a flat 4-day payment gap; the staged pace (15 days → weekly → 3 a week) has its own tests below
-const OLD_PACE = { paymentGapDays: 4, maxUnansweredPayment: 3, payWeeklyFromDays: 5000, payFrequentFromDays: 6000, afterPaymentDays: 0, chatQuietDays: 0, thankYou: 0, goodPayerSlow: 0, monthlyStatement: 0 };
+const OLD_PACE = { paymentGapDays: 4, maxUnansweredPayment: 3, payWeeklyFromDays: 5000, payFrequentFromDays: 6000, afterPaymentDays: 0, chatQuietDays: 0, thankYou: 0, goodPayerSlow: 0, monthlyStatement: 0, introGapDays: 0, leadReplies: 0 };
 const cfgBase = (over = {}) => ({ ...loadConfig({}), dayPlan: false, mode: 'live', ownerPhone: '919000000001', model: 'x', apiKey: '', ...OLD_PACE, ...over });
 
 const rows = () => ({
@@ -99,7 +100,7 @@ await t('policy: per-customer gap, daily and hourly caps', () => {
   ok(canSendOutreach({ cand, now: TUE_11, cfg: cfgBase({ rampStart: 10, maxPerHour: 5 }), st: failedOnly }).ok, 'failed sends do not count');
 });
 await t('daily limit ramps up gradually', () => {
-  const c = cfgBase({ maxNewPerDay: 10, rampStart: 3, rampStep: 1 });
+  const c = cfgBase({ maxNewPerDay: 10, rampStart: 3, rampStep: 1, rampHoldDays: 0 });
   eq(dailyLimit(c, { firstOutreachYmd: null }, TUE_11), 3);
   eq(dailyLimit(c, { firstOutreachYmd: '2026-12-08' }, TUE_11), 3);
   eq(dailyLimit(c, { firstOutreachYmd: '2026-12-05' }, TUE_11), 6);
@@ -307,7 +308,7 @@ await t('keyword matching: whole words, phrases, prefix *, Hindi, punctuation', 
 await t('templates fill name, balance, overdue and date', () => { eq(fillTemplate('{name}: {balance} / {overdue} on {date}', { name: 'A', balance: 12000, overdue: 5000, date: '5 Dec' }), 'A: ₹12,000 / ₹5,000 on 5 Dec'); });
 await t('settings from the app are clamped to hard limits', () => {
   const s = sanitizeSettings({ limits: { maxNewPerDay: 999, hoursStart: 2, hoursEnd: 1, daysOn: [], gapSecondsMin: 5, rampStart: 80 }, rules: [{ name: 'x', action: 'bogus', keywords: 'a, b ,' }], instructions: 'y'.repeat(5000) });
-  eq(s.limits.maxNewPerDay, 40); eq(s.limits.hoursStart, 8); ok(s.limits.hoursEnd > s.limits.hoursStart); eq(s.limits.daysOn, [1, 2, 3, 4, 5, 6]); eq(s.limits.gapSecondsMin, 45);
+  eq(s.limits.maxNewPerDay, 60); eq(s.limits.hoursStart, 8); ok(s.limits.hoursEnd > s.limits.hoursStart); eq(s.limits.daysOn, [1, 2, 3, 4, 5, 6]); eq(s.limits.gapSecondsMin, 45);
   ok(s.limits.rampStart <= s.limits.maxNewPerDay); eq(s.rules[0].action, 'escalate'); eq(s.rules[0].keywords, ['a', 'b']); eq(s.instructions.length, 3000);
 });
 await t('rules drive replies without any AI: promise, paid, dispute, thanks, order, custom rule', async () => {
@@ -521,12 +522,12 @@ await t('calendar: days in the message are counted for the day it is sent', asyn
   ok(d0 >= 73, 'counted to the send day, not the real today: ' + d0); eq(d4, d0 + 4, 'four days later in the Friday message');
 });
 await t('calendar: more due than the day allows → the rest move to the next day', async () => {
-  const b = await planBuild({}, () => more(5));
+  const b = await planBuild({ rampHoldDays: 0 }, () => more(5));
   eq(names(b).length, 3); const tomorrow = calDay(b, '2026-12-09').items;
   ok(tomorrow.some(i => i.movedFrom), 'carried over'); ok(tomorrow.length === 4, 'limit grows by 1 a day: ' + tomorrow.length);
 });
 await t('calendar: payment and sales are mixed through the day', async () => {
-  const b = await planBuild({ rampStart: 8, salesEvery: 2 }, () => { const r = more(5); r['data:parties'].push(...[1, 2, 3].map(i => ({ id: 'S' + i, name: 'Shop ' + i, type: 'customer', phone: '98200000' + (10 + i), ob: 0, credit: 30 })));
+  const b = await planBuild({ rampStart: 8, salesSharePct: 50 }, () => { const r = more(5); r['data:parties'].push(...[1, 2, 3].map(i => ({ id: 'S' + i, name: 'Shop ' + i, type: 'customer', phone: '98200000' + (10 + i), ob: 0, credit: 30 })));
     r['data:sales'].push(...[1, 2, 3].map(i => ({ id: 'ss' + i, partyId: 'S' + i, date: realDay(40), total: 100, items: [{ itemName: 'X', qty: 1 }] })));
     r['data:payments'].push(...[1, 2, 3].map(i => ({ id: 'sp' + i, partyId: 'S' + i, date: realDay(39), amount: 100 }))); return r; });
   const kinds = calDay(b).items.map(i => i.kind); eq(kinds.slice(0, 4), ['payment', 'sales', 'payment', 'sales'], kinds.join(','));
@@ -551,7 +552,7 @@ await t('calendar: paid in full before sending → taken off with the reason, ne
   let paid = false; const rf = () => { const r = more(5); if (paid) r['data:payments'].push({ id: 'p9', partyId: 'A', date: realDay(0), amount: 12000 }); return r; };
   const b = await planBuild({}, rf); await act(b, 'approve');
   paid = true; b.clock.t += 20 * 60000; const r = await b.agent.tick();
-  const a = item(b, 'Alpha Traders'); eq(a.status, 'dropped'); eq(a.reason, 'paid in full'); ok(b.transport.sent.every(m => m.phone !== '919811111111'));
+  const a = [...calDay(b).items, ...calDay(b).skipped].find(i => i.key === 'payment:A'); eq(a.status, 'dropped'); eq(a.reason, 'paid in full'); ok(b.transport.sent.every(m => m.phone !== '919811111111'));
   eq(r.action, 'sent'); eq(names(b).length + 1, 3, 'a replacement filled the slot');
 });
 await t('calendar: part payment before sending → message shows the new balance and says why', async () => {
@@ -874,6 +875,142 @@ await t('alerts go to the number saved in Settings; commands work from it; it ca
   await b.agent.handleInbound({ phone: ph9, text: 'rate galat hai', ts: TUE_11 }); ok(b.transport.sent.some(m => m.phone === '919826129997' && /Xena Steel/.test(m.text)), 'alert to your number');
   await b.agent.handleInbound({ phone: '919826129997', text: 'status', ts: TUE_11 }); ok(/^Agent LIVE/.test(b.transport.sent.at(-1).text));
   eq(sanitizeSettings({ alertPhone: '12345' }).alertPhone, ''); eq(sanitizeSettings({}).alertPhone, '');
+});
+
+// ── sales follow-ups ──
+const SP = { ...NEW_PACE, introGapDays: 30, leadReplies: 1, maxNewPerDay: 40, rampStart: 40, daysOn: [0, 1, 2, 3, 4, 5, 6], salesEvery: 2, salesGapDays: 15, salesCycleDays: 30, lighterGapDays: 15, cycleNudge: 1, maxCards: 4, maxRepliesPerCustomerPerDay: 20 };
+const card = (id, cat, name, sale, extra = {}) => ({ id, cat, customer: name, internal: name, sale, purch: sale * 0.8, stock: 10, active: true, peti: 2, waOn: true, photos: ['https://img.example/' + id + '.jpg'], waDesc: name + ' — achha model', lastPurchDate: addDays(TODAY, -5), ...extra });
+const sl = (id, pid, ago, itemId, name, rate, qty = 2) => ({ id, partyId: pid, date: addDays(TODAY, -ago), total: rate * qty, items: [{ itemId, itemName: name, customerName: name, qty, rate, amount: rate * qty }] });
+const pay = (id, pid, ago, amount) => ({ id, partyId: pid, date: addDays(TODAY, -ago), amount });
+const sRows = (over = {}) => () => ({
+  'data:parties': [
+    { id: 'R', name: 'Regular Ramesh', type: 'customer', phone: '9811100001', ob: 0, credit: 30, city: 'Raipur' }, { id: 'K', name: 'Lighter Kamal', type: 'customer', phone: '9811100002', ob: 0, credit: 30 },
+    { id: 'N', name: 'New Naresh', type: 'customer', phone: '9811100003', ob: 0, credit: 30 }, { id: 'O', name: 'Old Om', type: 'customer', phone: '9811100004', ob: 0, credit: 30 },
+    { id: 'D', name: 'Due Dinesh', type: 'customer', phone: '9811100005', ob: 0, credit: 30 }, { id: 'W', name: 'Winback Wasim', type: 'customer', phone: '9811100006', ob: 0, credit: 30 }],
+  'data:items': [card('G1', 'Gas Stove', 'Butterfly 2B Glass Top', 2500), card('G2', 'Gas Stove', 'Prestige 3B Steel', 3200, over.g2 || {}), card('G3', 'Gas Stove', 'Sunflame 4B Brass', 4100, { waOn: false, photos: [] }),
+    card('C1', 'Pressure Cooker', 'Hawkins 5L Cooker', 1500), card('S1', 'Spares', 'Brass Burner Big', 120), card('L1', 'Lighter', 'Lighter', 2600, { waOn: false, photos: [] })],
+  'data:sales': [sl('r1', 'R', 80, 'G1', 'Butterfly 2B Glass Top', 2400), sl('r2', 'R', 50, 'G1', 'Butterfly 2B Glass Top', 2400), sl('r3', 'R', 20, 'G1', 'Butterfly 2B Glass Top', 2400),
+    sl('k1', 'K', 16, 'L1', 'Lighter', 2600), sl('o1', 'O', 40, 'C1', 'Hawkins 5L Cooker', 1500), sl('d1', 'D', 60, 'C1', 'Hawkins 5L Cooker', 1500), sl('w1', 'W', 120, 'C1', 'Hawkins 5L Cooker', 1500), ...(over.sales || [])],
+  'data:payments': [pay('pr', 'R', 2, 14400), pay('pk', 'K', 10, 5200), pay('po', 'O', 30, 3000), pay('pw', 'W', 100, 3000)], 'data:followups': [], 'data:txns': [],
+});
+const sBuild = (over = {}, rf = sRows()) => planBuild({ ...SP, ...over }, rf);
+const salesItems = (b, pid) => b.agent.calendar.view.days.flatMap(d => d.items.filter(i => i.partyId === pid && i.kind === 'sales').map(i => ({ ...i, day: d.day })));
+const toP = (b, ph) => b.transport.sent.filter(m => m.phone === ph);
+
+await t('sales kit: words → category (longest wins), menu words, product match, order', () => {
+  const cats = DEFAULT_SALES_CATEGORIES, items = sRows()()['data:items'];
+  eq(matchCategory('lakdi chulha chahiye', cats).cat, 'Lakdi Chulha'); eq(matchCategory('chulha dikhao', cats).cat, 'Gas Stove'); eq(matchCategory('gas lighter', cats).cat, 'Lighter'); eq(matchCategory('kaise ho', cats), null);
+  eq(understandSales('more', { categories: cats, items, lastCat: 'Gas Stove' }).kind, 'more'); eq(understandSales('2', { categories: cats, items }).kind, 'categories');
+  const p = understandSales('prestige 3b ka rate', { categories: cats, items }); eq(p.kind, 'product'); eq(p.items[0].id, 'G2'); ok(p.rate);
+  const o = understandSales('butterfly 2b 10 pc bhej do', { categories: cats, items }); eq(o.kind, 'order'); eq(o.qty, 10); eq(o.items[0].id, 'G1');
+  eq(understandSales('gas stove dikhao', { categories: cats, items }).kind, 'category');
+  eq(activeSeasons('2026-12-08', sanitizeSales(null).seasons).map(x => x.name), ['Thand', 'Shaadi']); eq(activeSeasons('2027-03-01', sanitizeSales(null).seasons).map(x => x.name), ['Garmi']);
+});
+await t('sales calendar: lighter every 15 days, regular buyer at their own cycle with a product they have not bought, lapsed, introduction; nothing while overdue', async () => {
+  const b = await fetchStub(() => sBuild());
+  const k = salesItems(b, 'K')[0]; eq(k.day, TODAY); eq(k.cand.tpl, 'lighter'); ok(/pichhle order ko 16 din/.test(k.text), k.text); ok(/Lighter customer/.test(k.originLabel));
+  const r = salesItems(b, 'R')[0]; eq(r.day, addDays(TODAY, 7), 'last order 20 days ago, usual gap 30 → day 27'); eq(r.cand.tpl, 'recommend'); eq(r.cand.itemId, 'G2'); eq(r.media, undefined); ok(r.cand.media.endsWith('G2.jpg'));
+  ok(/Aap hamare yahan se \*Butterfly 2B Glass Top\* lete hain/.test(r.text) && /\*Prestige 3B Steel\*/.test(r.text) && /Rate: ₹3,200/.test(r.text), r.text); ok(checkDraft(r.text, { ...r.cand, balance: 0, bills: [] }).ok, 'the rate is allowed');
+  const o = salesItems(b, 'O')[0]; eq(o.day, TODAY); eq(o.cand.tpl, 'lapsed'); ok(/Kaafi din ho gaye/.test(o.text) && /🔥 Gas Stove/.test(o.text) && /ka season hai/.test(o.text), o.text);
+  const n = salesItems(b, 'N')[0]; eq(n.cand.tpl, 'intro'); ok(/wholesale supplier/.test(n.text)); eq(salesItems(b, 'N').length, 1, 'once a month');
+  eq(salesItems(b, 'D').length, 0, 'overdue → no sales message'); const w = salesItems(b, 'W')[0]; ok(w.alts && /koi dikkat hui ho/.test(w.alts.winback), 'win-back offered');
+  const today = calDay(b).items.filter(i => i.kind === 'sales').map(i => i.partyId); ok(today.indexOf('N') > today.indexOf('O'), 'customers who bought before go ahead of introductions');
+  const pub = b.agent.publicPlan().days[0].items.find(i => i.partyId === 'K'); eq(pub.tpl, 'lighter');
+});
+await t('sales calendar: next message 15 days later; a payment reminder carries "naya order" (not in the 90+ stage)', async () => {
+  const b = await fetchStub(() => sBuild());
+  eq(salesItems(b, 'K').map(i => i.day), [TODAY, addDays(TODAY, 15)].filter(d => d <= addDays(TODAY, 13)));
+  const d = b.agent.calendar.view.days.flatMap(x => x.items).find(i => i.partyId === 'D' && i.kind === 'payment'); ok(/Naya order ho to bhi bata dijiye 🙏/.test(d.text) && /— Pratik, Upkaran$/.test(d.text), d.text);
+  ok(!/Naya order/.test(b.brain.templateOutreach({ ...d.cand, stage: 'frequent', round: 3 })), 'not when 90+ days overdue');
+});
+await t('sales: a new arrival goes (with its photo) to customers who buy that category, in place of their check-in', async () => {
+  const b = await fetchStub(() => sBuild({}, sRows({ g2: { waNewUntil: addDays(TODAY, 14) } })));
+  const r = salesItems(b, 'R'); eq(r[0].day, TODAY); eq(r[0].cand.tpl, 'newArrival'); ok(/Naya model aaya hai/.test(r[0].text)); eq(r[0].key, 'new:G2:R');
+  ok(!r.some(i => i.key === 'sales:R' && i.day < addDays(TODAY, 13)), 'their regular check-in moves after it');
+  ok(!salesItems(b, 'O').some(i => i.cand.tpl === 'newArrival'), 'only buyers of that category');
+  await act(b, 'approve', null, null, TODAY); await fetchStub(async () => { for (let i = 0; i < 8; i++) { await b.agent.tick(); b.clock.t += 6 * 60000; } });
+  const m = toP(b, '919811100001')[0]; ok(m && m.image && /Prestige 3B Steel/.test(m.text), JSON.stringify(m)); const e = b.store.st.log.find(x => x.key === 'new:G2:R'); eq(e.tpl, 'newArrival'); eq(e.cat, 'Gas Stove');
+  ok(b.store.st.salesShown.R.G2, 'remembered as shown');
+});
+await t('sales replies: category → photos with their rates (+ spares line), more, 2, product, no photo yet, order', async () => {
+  const b = await sBuild(); const ph = '919811100001', inb = text => fetchStub(() => b.agent.handleInbound({ phone: ph, text, ts: b.clock.t }));
+  let r = await inb('gas stove dikhao'); eq(r.intent, 'category'); let m = toP(b, ph);
+  eq(m.filter(x => x.image).length, 2, 'only ready cards (with photo)'); ok(/Rate: ₹2,400/.test(m[0].text) && /Butterfly/.test(m[0].text), 'their own last rate: ' + m[0].text); ok(/Rate: ₹3,200/.test(m[1].text));
+  ok(/Yeh Gas Stove ke 2 model hain/.test(m[2].text) && /spares/.test(m[2].text), m[2].text);
+  r = await inb('more'); eq(r.intent, 'no_more'); ok(/abhi itne hi model/.test(toP(b, ph).at(-1).text));
+  r = await inb('2'); eq(r.intent, 'categories'); ok(/Hamare paas yeh sab hai/.test(toP(b, ph).at(-1).text));
+  r = await inb('hawkins 5l'); eq(r.intent, 'product'); ok(/Hawkins 5L Cooker/.test(toP(b, ph).at(-2).text));
+  const n0 = b.store.st.escalations.length; r = await inb('sunflame 4b ka rate'); eq(r.intent, 'no_card'); ok(/no product card yet/.test(b.store.st.escalations.at(-1).note)); ok(/check karke iski photo/.test(toP(b, ph).at(-1).text));
+  r = await inb('butterfly 2b 10 pc bhej do'); eq(r.intent, 'order'); ok(/Order note kar liya/.test(toP(b, ph).at(-1).text)); ok(b.transport.sent.some(x => x.phone === b.cfg.ownerPhone && /🛒 Order from Regular Ramesh/.test(x.text) && /Butterfly 2B Glass Top/.test(x.text)));
+  eq(sentTodayCount(b.cfg, b.store.st, b.clock.t), 0, 'replies and photos do not use up the daily limit');
+});
+await t('sales replies: payment talk still wins; "kal" with no balance is not a payment promise; "abhi nahi" after a sales message', async () => {
+  const b = await sBuild();
+  let r = await fetchStub(() => b.agent.handleInbound({ phone: '919811100005', text: 'kal kar dunga payment', ts: b.clock.t })); ok(b.store.st.promises.D, 'D owes → promise');
+  r = await fetchStub(() => b.agent.handleInbound({ phone: '919811100004', text: 'kal gas stove dikhana', ts: b.clock.t })); eq(r.intent, 'category'); ok(!b.store.st.promises.O);
+  r = await b.agent.handleInbound({ phone: '919811100004', text: 'cooker ka rate galat laga tha', ts: b.clock.t }); ok(r.escalated && !r.sales, 'a dispute goes to you');
+  b.store.st.lastOut['919811100006'] = { sales: b.clock.t - 864e5 }; r = await b.agent.handleInbound({ phone: '919811100006', text: 'abhi nahi chahiye bhai', ts: b.clock.t }); eq(r.intent, 'not_now'); ok(/Jab bhi zarurat ho/.test(toP(b, '919811100006').at(-1).text));
+  r = await b.agent.handleInbound({ phone: '919811100003', text: 'aapka godown kahan hai', ts: b.clock.t }); ok(b.agent.publicPlan().learn.some(x => /godown/.test(x.text)), 'not understood → listed to learn from');
+  await b.agent.applyPlanActions([{ op: 'learnDone', key: String(b.store.st.learn.at(-1).ts) }]); ok(!b.agent.publicPlan().learn.some(x => /godown/.test(x.text)));
+});
+await t('new numbers: namaste first and you are told; then photos WITHOUT rates and the range; saved contacts and unknown address book are left alone', async () => {
+  const b = await sBuild(); const ph = '919822233344', inb = text => fetchStub(() => b.agent.handleInbound({ phone: ph, text, ts: b.clock.t }));
+  let r = await inb('hello'); eq(r.action, 'lead-greeted'); ok(/aap kahan se bol rahe hain/.test(toP(b, ph)[0].text)); ok(b.transport.sent.some(x => x.phone === b.cfg.ownerPhone && /New number \+919822233344/.test(x.text)));
+  r = await inb('gas stove ka rate'); eq(r.action, 'lead-category'); const imgs = toP(b, ph).filter(x => x.image); eq(imgs.length, 2); ok(imgs.every(x => !/Rate/.test(x.text)), 'no rates for new numbers');
+  ok(/apna naam, dukaan aur shehar/.test(toP(b, ph).at(-1).text)); eq(b.agent.publicPlan().leads[0].phone, ph);
+  r = await b.agent.handleInbound({ phone: '919800000000', text: 'bhai ghar kab aa rahe ho', ts: b.clock.t }); eq(r.action, 'saved-contact'); eq(toP(b, '919800000000').length, 0);
+  b.transport.saved.clear(); r = await b.agent.handleInbound({ phone: '919855555555', text: 'hi', ts: b.clock.t }); eq(r.action, 'lead-told-owner'); eq(toP(b, '919855555555').length, 0);
+});
+await t('sales results: messages that led to a sale within 14 days, by message type and category', async () => {
+  let extra = []; const rf = () => sRows({ sales: extra })(); const b = await fetchStub(() => sBuild({}, rf));
+  await act(b, 'approve', null, null, TODAY); await fetchStub(async () => { for (let i = 0; i < 10; i++) { await b.agent.tick(); b.clock.t += 6 * 60000; } });
+  ok(b.store.st.log.some(e => e.kind === 'sales' && e.partyId === 'K'), 'K got the lighter message');
+  extra = [sl('k2', 'K', -2, 'L1', 'Lighter', 2600, 3)]; await b.agent.refresh(true); b.clock.t += 3 * 864e5;
+  const rep = b.agent.publicPlan().salesReport; const lt = rep.byTpl.find(x => x.key === 'lighter'); eq(lt.ordered, 1); eq(lt.value, 7800); ok(rep.total.sent >= 2);
+});
+
+// ── slow first week, daily mix, priority order
+await t('slow first week: the day-1 limit holds for rampHoldDays, then grows by rampStep to the ceiling', async () => {
+  const cfg = cfgBase({ maxNewPerDay: 45, rampStart: 10, rampStep: 5, rampHoldDays: 7 }), st = { firstOutreachYmd: TODAY, log: [] };
+  eq([0, 3, 6, 7, 8, 12, 13, 20].map(n => dailyLimit(cfg, st, Date.parse(addDays(TODAY, n) + 'T05:30:00Z'))), [10, 10, 10, 15, 20, 40, 45, 45]);
+  eq(dailyLimit(cfg, { log: [] }, TUE_11), 10, 'nothing sent yet');
+  const p = await xProject(xRows(), xSt(), { maxNewPerDay: 45, rampStart: 10, rampStep: 5, rampHoldDays: 7 });
+  eq(p.days.slice(0, 9).map(d => d.limit), [10, 10, 10, 10, 10, 10, 10, 15, 20], 'the week counts from the first sending day');
+  eq(dailyLimit(cfgBase({ maxNewPerDay: 45, rampStart: 10, rampStep: 5, rampHoldDays: 0 }), st, Date.parse(addDays(TODAY, 1) + 'T05:30:00Z')), 15, 'no hold: grows from day 2');
+});
+const mixRows = (paidRecently = false) => () => {
+  const parties = [], sales = [], payments = [];
+  for (let i = 1; i <= 6; i++) {
+    parties.push({ id: 'P' + i, name: 'Pay ' + i, type: 'customer', phone: '98300000' + (10 + i), ob: 0, credit: 30 }); sales.push({ id: 'ps' + i, partyId: 'P' + i, date: addDays(TODAY, -40), total: 5000 + i * 1000, items: [{ itemName: 'W', qty: 1 }] });
+    parties.push({ id: 'S' + i, name: 'Shop ' + i, type: 'customer', phone: '98400000' + (10 + i), ob: 0, credit: 30 }); sales.push({ id: 'ss' + i, partyId: 'S' + i, date: addDays(TODAY, -40), total: 1000, items: [{ itemName: 'W', qty: 1 }] });
+    payments.push({ id: 'sp' + i, partyId: 'S' + i, date: addDays(TODAY, paidRecently && i === 1 ? -1 : -35), amount: 1000 });
+  }
+  return { 'data:parties': parties, 'data:sales': sales, 'data:payments': payments, 'data:followups': [], 'data:txns': [] };
+};
+await t('daily mix: 40% sales → payment, payment, sales, payment, sales; a side with nobody due gives its slots to the other', async () => {
+  const kinds = async over => (await xProject(mixRows(), xSt(), { maxNewPerDay: 10, rampStart: 10, ...over })).days[0].items.map(i => i.kind[0].toUpperCase()).join('');
+  eq(await kinds({ salesSharePct: 40 }), 'PPSPSPPSPS');
+  eq(await kinds({ salesSharePct: 0 }), 'PPPPPPSSSS', 'payment first, then sales fill what is left');
+  eq(await kinds({ salesSharePct: 50 }), 'PSPSPSPSPS');
+});
+await t('sales check-in waits 3 days after a payment (the thank-you goes first)', async () => {
+  const p = await xProject(mixRows(true), xSt(), { maxNewPerDay: 20, rampStart: 20, salesSharePct: 40 });
+  eq(placements(p, 'S1', 'sales')[0], addDays(TODAY, 2)); eq(placements(p, 'S2', 'sales')[0], TODAY);
+});
+await t('payment priority: promise day first; fresh overdue money before 90+ days; no-reply customers after those who answer', async () => {
+  const rf = () => ({
+    'data:parties': ['A', 'B', 'C', 'E'].map((id, i) => ({ id, name: { A: 'Fresh Arun', B: 'Old Bablu', C: 'Silent Chetan', E: 'Promise Elan' }[id], type: 'customer', phone: '98500000' + (10 + i), ob: 0, credit: 30 })),
+    'data:sales': [['A', 40, 10000], ['B', 120, 10000], ['C', 40, 10000], ['E', 40, 1000]].map(([pid, ago, total]) => ({ id: 's' + pid, partyId: pid, date: addDays(TODAY, -ago), total, items: [{ itemName: 'W', qty: 1 }] })),
+    'data:payments': [], 'data:followups': [], 'data:txns': [] });
+  const st = xSt({ unanswered: { '919850000012': 4 }, promises: { E: TODAY } });
+  const p = await xProject(rf, st, { maxNewPerDay: 4, rampStart: 4, salesSharePct: 0 });
+  eq(p.days[0].items.map(i => i.name), ['Promise Elan', 'Fresh Arun', 'Old Bablu', 'Silent Chetan']);
+  const p2 = await xProject(rf, st, { maxNewPerDay: 1, rampStart: 1, salesSharePct: 0 });
+  const firstDay = pid => placements(p2, pid)[0]; ok(firstDay('C') <= addDays(TODAY, 12), 'whoever waits climbs up: Silent Chetan gets a turn within 12 days, got ' + firstDay('C'));
+});
+await t('sales priority: lighter customers, then lapsed (under 90 days before 90+), introductions last', async () => {
+  const b = await sBuild({ maxNewPerDay: 4, rampStart: 4, salesSharePct: 100 });
+  eq(calDay(b).items.filter(i => i.kind === 'sales').map(i => i.name), ['Lighter Kamal', 'Old Om', 'Winback Wasim', 'New Naresh']);
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

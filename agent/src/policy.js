@@ -10,14 +10,16 @@ export function withinReplyHours(now, cfg) {
   const t = ist(now);
   return t.hour >= cfg.replyHoursStart && t.hour < cfg.replyHoursEnd;
 }
-const sentOut = (st, mode) => st.log.filter(e => e.dir === 'out' && e.mode === mode && e.kind !== 'owner' && e.kind !== 'thanks' && e.status !== 'failed' && !e.test);   // test-customer messages never use up the real limits
+// only messages WE start count towards the daily / hourly limits; replies to a customer (incl. product photos they asked for) don't
+const sentOut = (st, mode) => st.log.filter(e => e.dir === 'out' && e.mode === mode && (e.kind === 'payment' || e.kind === 'sales') && e.status !== 'failed' && !e.test);   // test-customer messages never use up the real limits
 
 // Can we START a conversation with this customer right now?
-// Daily limit: starts at rampStart on the first sending day and grows by rampStep per day, up to maxNewPerDay.
+// the daily limit `n` days after the first sending day: rampStart for the first `rampHoldDays`, then + rampStep a day
+export const rampLimit = (cfg, n) => Math.min(cfg.maxNewPerDay, cfg.rampStart + Math.max(0, n - (cfg.rampHoldDays || 0) + (cfg.rampHoldDays ? 1 : 0)) * cfg.rampStep);
+// Daily limit: rampStart from the first sending day (held for `rampHoldDays`), then grows by rampStep per day, up to maxNewPerDay.
 export function dailyLimit(cfg, st, now) {
   if (!st.firstOutreachYmd) return Math.min(cfg.rampStart, cfg.maxNewPerDay);
-  const days = Math.max(0, daysBetween(st.firstOutreachYmd, ist(now).ymd));
-  return Math.min(cfg.maxNewPerDay, cfg.rampStart + days * cfg.rampStep);
+  return rampLimit(cfg, Math.max(0, daysBetween(st.firstOutreachYmd, ist(now).ymd)));
 }
 
 export const sentTodayCount = (cfg, st, now) => sentOut(st, cfg.mode).filter(e => ist(e.ts).ymd === ist(now).ymd).length;
@@ -76,6 +78,7 @@ export function allowedAmounts(cand) {
   const add = v => { if (v > 0) { set.add(Math.round(v)); set.add(Math.round(v * 100) / 100); } };
   add(cand.balance); add(cand.overdueAmount);
   for (const b of cand.bills || []) add(b.remaining);
+  for (const r of cand.rates || []) add(r);                 // product rates on a sales message (from the ERP)
   return set;
 }
 // Any number written as an amount (₹/Rs prefix, or 3+ digits with commas) must be one we know. Dates/days are fine.

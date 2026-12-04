@@ -1,6 +1,7 @@
 // Shared by the app's Agent screen (to edit and test) and the agent on the Mac (to obey):
 // keyword rules for customers' replies, and the limits you can change from the app. No dependencies.
 
+import { sanitizeSales } from './salesKit.mjs';
 export const ACTIONS = {
   reply: 'Reply with my text',
   promise: 'Note the promised date',
@@ -22,7 +23,7 @@ export const STARTER_RULES = [
     keywords: ['mera nahi', 'mera nhi', 'hamara nahi', 'humara nahi', 'maine nahi mangaya', 'maine nahi manga', 'nahi mangaya', 'nhi mangaya', 'maine order nahi', 'wrong number', 'galat number', 'not mine', 'aap kaun', 'kaun ho', 'who are you', 'who is this', 'kiska bill', 'pehchana nahi'],
     reply: 'Ji, hum apni list check kar rahe hain 🙏 Asuvidha ke liye maafi.\n— Pratik, Upkaran' },
   { id: 'r-dispute', name: 'Dispute / complaint', enabled: true, action: 'escalate', notify: true,
-    keywords: ['galat', 'wrong', 'mismatch', 'difference', 'rate', 'discount', 'return', 'damage', 'damaged', 'kharab', 'defect', 'complaint', 'shikayat', 'not received', 'nahi mila', 'nahi aaya'],
+    keywords: ['galat', 'wrong', 'mismatch', 'difference', 'rate galat', 'rate zyada', 'rate jyada', 'rate kam', 'discount', 'return', 'damage', 'damaged', 'kharab', 'defect', 'complaint', 'shikayat', 'not received', 'nahi mila', 'nahi aaya'],
     reply: 'Dhanyawad bhaiya 🙏 Hum check karke aapko batate hain.\n— Pratik, Upkaran' },
   { id: 'r-where', name: 'Where to pay (kisme karna hai)', enabled: true, action: 'sendPayInfo', notify: false,
     keywords: ['kisme', 'kis me', 'kisme karna', 'kahan karna', 'kaha karna', 'kahan bheju', 'kaha bheju', 'kaise karna', 'kaise bheju', 'kidhar', 'payment detail*', 'details bhej*', 'detail bhej*'],
@@ -51,18 +52,19 @@ export const STARTER_RULES = [
 
 export const DEFAULT_LIMITS = {
   hoursStart: 10, hoursEnd: 18, daysOn: [1, 2, 3, 4, 5, 6],
-  maxNewPerDay: 10, rampStart: 3, rampStep: 1, maxPerHour: 4, gapSecondsMin: 90, gapSecondsMax: 240,
-  paymentGapDays: 15, salesGapDays: 21, salesCycleDays: 30, salesEvery: 4, minBalance: 500, maxUnansweredPayment: 6,
+  maxNewPerDay: 10, rampStart: 3, rampStep: 1, rampHoldDays: 7, maxPerHour: 4, gapSecondsMin: 90, gapSecondsMax: 240,
+  paymentGapDays: 15, salesGapDays: 21, salesCycleDays: 30, salesEvery: 4, salesSharePct: 40, minBalance: 500, maxUnansweredPayment: 6,
   payWeeklyFromDays: 60, payWeeklyGapDays: 7, payFrequentFromDays: 90, payFrequentGapDays: 2, afterPaymentDays: 15, chatQuietDays: 3,
-  thankYou: 1, goodPayerSlow: 1, monthlyStatement: 1,
+  thankYou: 1, goodPayerSlow: 1, monthlyStatement: 0,
+  lighterGapDays: 15, introGapDays: 30, cycleNudge: 1, leadReplies: 1, maxCards: 4, slowDays: 60,
   maxPostsPerDay: 10, statusGapMinutes: 30, statusAnyTime: 1, listReadyHour: 18, autoApproveNext: 1, sendRefreshMinutes: 15,
 };
 // Hard ceilings: whatever is typed in the app, the agent never goes outside these.
 export const LIMIT_RANGES = {
-  hoursStart: [8, 20], hoursEnd: [9, 21], maxNewPerDay: [1, 40], rampStart: [1, 40], rampStep: [0, 10], maxPerHour: [1, 12],
-  gapSecondsMin: [45, 600], gapSecondsMax: [60, 1200], paymentGapDays: [1, 30], salesGapDays: [3, 90], salesEvery: [0, 20],
+  hoursStart: [8, 20], hoursEnd: [9, 21], maxNewPerDay: [1, 60], rampStart: [1, 60], rampStep: [0, 10], rampHoldDays: [0, 30], maxPerHour: [1, 12],
+  gapSecondsMin: [45, 600], gapSecondsMax: [60, 1200], paymentGapDays: [1, 30], salesGapDays: [3, 90], salesEvery: [0, 20], salesSharePct: [0, 80],
   minBalance: [0, 1000000], maxUnansweredPayment: [1, 20],
-  payWeeklyFromDays: [30, 365], payWeeklyGapDays: [3, 30], payFrequentFromDays: [45, 365], payFrequentGapDays: [1, 7], afterPaymentDays: [0, 45], chatQuietDays: [0, 14], thankYou: [0, 1], goodPayerSlow: [0, 1], monthlyStatement: [0, 1], maxPostsPerDay: [0, 30], statusGapMinutes: [5, 240], salesCycleDays: [7, 180], statusAnyTime: [0, 1], listReadyHour: [12, 23], autoApproveNext: [0, 1], sendRefreshMinutes: [3, 120],
+  payWeeklyFromDays: [30, 365], payWeeklyGapDays: [3, 30], payFrequentFromDays: [45, 365], payFrequentGapDays: [1, 7], afterPaymentDays: [0, 45], chatQuietDays: [0, 14], thankYou: [0, 1], goodPayerSlow: [0, 1], monthlyStatement: [0, 1], lighterGapDays: [5, 60], introGapDays: [0, 120], cycleNudge: [0, 1], leadReplies: [0, 1], maxCards: [1, 8], slowDays: [30, 365], maxPostsPerDay: [0, 30], statusGapMinutes: [5, 240], salesCycleDays: [7, 180], statusAnyTime: [0, 1], listReadyHour: [12, 23], autoApproveNext: [0, 1], sendRefreshMinutes: [3, 120],
 };
 
 export const normText = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
@@ -121,7 +123,7 @@ export function sanitizeSettings(raw) {
   const payInfo = { account: String(pi.account || '').trim().slice(0, 600), qrUrl: /^https:\/\/\S+$/.test(String(pi.qrUrl || '')) ? String(pi.qrUrl) : '' };
   // where the agent's alerts and the evening summary go (your own WhatsApp); empty = the agent's own number
   const alertPhone = normPhone(r.alertPhone) || '';
-  return { limits: out, rules, instructions: String(r.instructions || '').slice(0, 3000), payInfo, alertPhone };
+  return { limits: out, rules, instructions: String(r.instructions || '').slice(0, 3000), payInfo, alertPhone, sales: sanitizeSales(r.sales) };
 }
 
 // ── Status posts: who can see them ──────────────────────────────────────────────────────────────────────

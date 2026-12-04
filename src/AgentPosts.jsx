@@ -21,7 +21,7 @@ const STATUS = {
 const itemName = it => it.customer || it.internal || '';
 
 // Shrink big phone photos before uploading (WhatsApp compresses anyway, and it keeps uploads quick).
-async function shrinkImage(file, maxPx = 1080, q = 0.8) {
+export async function shrinkImage(file, maxPx = 1080, q = 0.8) {
   try {
     const bmp = await createImageBitmap(file);
     const k = Math.min(1, maxPx / Math.max(bmp.width, bmp.height));

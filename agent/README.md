@@ -26,7 +26,7 @@ Follows up on **overdue payments** and **quiet customers** over WhatsApp, in Pra
 5. After the app (`../src`) changes, run `npm run build:core` again so the agent uses the same logic.
 
 ## Check / preview
-- `npm test` — 109 checks with pretend customers, pretend WhatsApp and a pretend AI.
+- `npm test` — 122 checks with pretend customers, pretend WhatsApp and a pretend AI.
 - `node src/cli.mjs plan <backup.json>` — who would be contacted and the message. Read-only.
 
 ## Not built yet
@@ -41,14 +41,32 @@ In the app: WhatsApp Agent → **📅 Follow-up calendar**. The agent lays out t
 - **Wording:** the first reminder is your own ERP template; later ones rotate through polite variations (agent/src/variants.js) that get a little more direct as the bill ages — never the same text twice in a row.
 - **Skip…** asks what next: move 1 / 2 / 3 / 4 weeks, a date of your choice, stop (for payment or sales separately), or just this day. Stopped customers, wrong numbers and "no reply to 6 reminders — call them" are listed under **⏸ On hold** with **Resume**.
 - **Scheduled WhatsApp:** when you set a follow-up date (party page or Sales follow-up) with **📲 Send a WhatsApp automatically on this date**, it is placed on exactly that day (or the next working day if that one is full or a day off), with your own words if you typed them.
-- **Daily volume** ramps from *start* (10) by *step* (3) a day up to the *max* (30); a day that is full pushes the rest to the next day. Every *Nth* message of a day is a sales check-in.
+- **Daily volume:** a slow first week — *start* (10) a day for *hold* (7) days from the first real send — then + *step* (5) a day up to the *max* (45). A day that is full pushes the rest to the next day.
+- **Daily mix:** *sales share* (40%) of each day's messages are sales — payment, payment, sales, payment, sales. A side with nobody due gives its slots to the other.
+- **Who goes first** when more are due than the day allows:
+  - *Payment* (to bring the most money in soonest): a promise / follow-up date first; then the overdue amount (square root, so small balances still get a turn) × how fresh the bills are (under 45 days ×1.3, 45–60 ×1.15, 60–90 ×1, 90+ ×0.7 — those already get a reminder every 2 days) × first reminder ×1.3 × does the customer answer (each unanswered reminder lowers them; replied in the last 60 days ×1.2; good payer ×1.2; 2+ broken promises ×0.8) × days waiting (+20% a day).
+  - *Sales* (most likely to order first): lighter customers, then their usual order time / a new arrival / a regular buyer's suggestion, then lapsed (under 90 days before 90+), introductions last; × how much they bought in the last year; × days waiting (+10% a day).
+  - A sales check-in waits 3 days after any recorded payment (the thank-you goes first).
 - **Always current:** before each message the agent re-reads the ERP. A payment, a sale or a new follow-up date moves people between days by itself, and the figures (amounts, "days overdue") are worked out for the day the message goes out. Someone taken off a day shows why ("paid in full", "moved to 14 Dec", "follow-up set for …").
 - Per message: **Skip** (the next one moves up), **Edit**, **Undo skip**. If you edited a message and the figures change, it is held for you ("Needs your look"). A customer who joins an already-approved day is approved too (setting; set 0 to approve each one yourself). **Withdraw approval** stops a day.
 - **Promise day:** when a customer names a date ("friday ko kar dunga"), they hear nothing until then; on that day they get a gentle "aapne aaj ki baat kahi thi" (unless they paid). The day after, the promise is recorded as kept (any payment since) or broken; broken promises show on the customer in the calendar.
 - **Good payers** (half or more of their bills in the last year cleared within credit + 10 days, at least 3, and nothing open beyond credit + 30): first reminder a week later and gaps 1.5× longer. Marked "good payer: gentler pace". Setting.
-- **Monthly statement:** from the 1st (until the 10th) everyone with a balance gets their hisaab once — total and the unpaid bills, "PDF chahiye to *bill* likh dijiye". It takes the place of that customer's reminder, so nobody gets two in a row. Setting. Starts from the month after it was switched on.
+- **Monthly statement** (off by default; switch on in Settings): from the 1st (until the 10th) everyone with a balance gets their hisaab once — total and the unpaid bills, "PDF chahiye to *bill* likh dijiye". It takes the place of that customer's reminder, so nobody gets two in a row. Setting. Starts from the month after it was switched on.
 - **📞 Call list:** customers with no reply to several reminders, or a broken promise in the last 60 days, grouped by city with a Call button and what they owe.
 - Switching shadow → live clears all approvals. Needs the `agent_plan` / `agent_plan_actions` tables (`supabase/agent_tables.sql`).
+
+## Sales follow-ups
+Sales messages share the calendar (and its daily limit) with payment reminders — 40% of each day's messages. Goal: every customer at least every 15 days. Never to a customer with anything overdue: their payment reminder carries "naya order ho to bhi bataiye" instead (except in the 90+ day stage).
+- **Who gets what:** lighter customers (mostly buy lighters, or ticked in Settings) every 15 days after their last order; regular customers at their own usual order time (orders every 20 days → day 18); everyone else 30 days after their last purchase, then every 15; never bought → an introduction once a month. 90+ days: you can switch the message to the win-back wording ("koi dikkat thi to bataiye") case by case.
+- **Regular buyers** get a photo of a product they haven't bought, in the categories they buy (gas stove buyers get spares every other time); new arrivals and slow stock first.
+- **New arrival:** WhatsApp Agent → Product cards → *Announce as new arrival* → for 14 days its photo goes to customers who buy that category (in place of their next check-in).
+- **Seasons** (Settings → Sales messages → Seasons): Garmi (fans), Thand (lakdi chulha), Diwali, Shaadi — their categories are listed first with a line. Change the Diwali dates every year.
+- **Replies:** a category word → up to 4 product photos (with the rate that customer last paid, or your sale rate) and the spares line for gas stoves; *more* → next ones; *2* → all categories; a model name → the closest match; "10 pc … bhej do" / *order* → "order note kar liya" and it comes to you; "abhi nahi chahiye" (after a sales message) → a polite line. A product without a card → "photo bhejte hain" and you are told.
+- **Product cards** (WhatsApp Agent → 🛍 Product cards): photo, your description, show rate yes/no, other names, *Ready*. Only ready cards with stock are sent. *Draft a Status post* makes a Status draft from a card.
+- **New numbers** (not in parties, not saved in your phone): "namaste, kahan se bol rahe hain?", then photos **without rates** and the range; you are told every time. Until the agent knows your phone's saved contacts it only tells you and does not reply.
+- **Teach the agent:** replies it didn't understand are listed; type the word and pick the category it means.
+- **Results:** which messages led to a sale within 14 days, by type and category (app card; and every Monday on WhatsApp).
+- Wording of every message: Settings → Sales messages.
 
 ## Customer replies handled automatically
 - "QR bhejo / scanner / UPI" → your QR code photo. "account number / bank / IFSC" → your account details. "kisme karna hai / kahan karna hai" → both. Save them in WhatsApp Agent → Settings → **Payment details**. If nothing is saved, you are told and the customer gets a polite "thodi der mein bhejte hain".

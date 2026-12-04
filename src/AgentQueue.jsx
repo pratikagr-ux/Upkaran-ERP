@@ -9,6 +9,7 @@ import { DB } from './db.js';
 import { supabase } from './supabaseClient.js';
 import { Btn, Badge, useToast } from './App.jsx';
 import { state } from './store.js';
+import { SalesResults, NewNumbers, LearnCard } from './AgentSales.jsx';
 
 const card = { background: C.surf, border: `1px solid ${C.bdr}`, borderRadius: 10, padding: 16, marginBottom: 14 };
 const inr = v => '₹' + Math.round(v || 0).toLocaleString('en-IN');
@@ -215,9 +216,10 @@ export default function AgentQueue({ shadow }) {
               <span style={{ fontSize: 11, color: C.sub, alignSelf: 'center' }}>Your own words are sent as written.</span>
             </div>
           </div>
-        : i.text ? <div style={{ margin: '6px 0 0 26px', padding: '8px 10px', background: C.bg, borderRadius: 7, fontSize: 13, whiteSpace: 'pre-wrap' }}>{i.text}</div> : null)}
+        : i.text ? <div style={{ margin: '6px 0 0 26px', padding: '8px 10px', background: C.bg, borderRadius: 7, fontSize: 13, whiteSpace: 'pre-wrap', display: 'flex', gap: 10, alignItems: 'flex-start' }}>{i.media && <img src={i.media} alt="product photo" style={{ width: 72, height: 72, objectFit: 'cover', borderRadius: 6, flexShrink: 0 }} />}<span>{i.text}</span></div> : null)}
       {!editing && !past && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', margin: `8px 0 0 ${ind}px` }}>
         {canAct && <Btn size="sm" variant="secondary" onClick={() => setEdit({ key: i.key, text: i.text })}>Edit message</Btn>}
+        {canAct && i.alts && i.alts.winback && <Btn size="sm" variant="secondary" onClick={async () => { if (await send('edit', i.key, i.alts.winback, day.day)) toast('Win-back message set for ' + i.name); }}>Use win-back message</Btn>}
         {canAct && <Btn size="sm" variant="secondary" onClick={() => setSkipFor(skipFor && skipFor.key === i.key ? null : { key: i.key, date: '' })}>Skip…</Btn>}
         {i.status === 'review' && <Btn size="sm" onClick={() => send('keep', i.key, null, day.day)}>Keep my message</Btn>}
         {i.status === 'review' && <Btn size="sm" variant="secondary" onClick={() => send('reset', i.key, null, day.day)}>Use updated message</Btn>}
@@ -291,6 +293,9 @@ export default function AgentQueue({ shadow }) {
     </div>}
   </div>
   <CallList list={plan.callList} />
+  <NewNumbers leads={plan.leads} send={send} toast={toast} />
+  <LearnCard learn={plan.learn} send={send} toast={toast} />
+  <SalesResults report={plan.salesReport} />
   {(plan.held || []).length > 0 && <div style={card}>
     <div style={{ fontWeight: 800, marginBottom: 2 }}>⏸ On hold <Badge v={plan.held.length} color="gray" /></div>
     <div style={{ fontSize: 12, color: C.sub, marginBottom: 6 }}>Customers the agent is not messaging right now, and why. Recent chats clear by themselves; the others wait for you.</div>
