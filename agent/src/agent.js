@@ -5,12 +5,18 @@ import { pushConvo } from './agentState.js';
 import { normPhone, jidOf } from './phone.js';
 import { sanitizeSettings, audienceParties, DEFAULT_AUDIENCE } from '../../src/agentRules.mjs';
 import { ist } from './time.js';
+import { createDayPlan } from './dayplan.js';
 
 export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, now = () => Date.now(), rnd = Math.random, log = () => {} }) {
   const { st, save, event } = store;
   st.promises ||= {};
-  let erp = null, cands = { payment: [], sales: [] }, refreshedAt = 0, nextSendAt = 0, failures = 0, lastTickAt = 0;
+  let erp = null, cands = { payment: [], sales: [] }, refreshedAt = 0, nextSendAt = 0, failures = 0, lastTickAt = 0, dirty = false;
   const startedAt = now();
+  const dp = createDayPlan({ cfg, st, save, event, brain, now, getErp: () => erp });
+  // everything that changes the day's list or sends a message runs one at a time
+  let chain = Promise.resolve(), tickRunning = false;
+  const serial = fn => { const p = chain.then(fn); chain = p.catch(() => {}); return p; };
+  const revalidateIfNew = async () => { if (dirty) { dirty = false; await dp.revalidate(); } };
 
   // switching shadow → live must not inherit "contacted 2 days ago" from pretend sends
   if (st.modeSeen && st.modeSeen !== cfg.mode) { st.lastOut = {}; st.unanswered = {}; st.firstOutreachYmd = null; event({ ts: now(), type: 'mode-change', from: st.modeSeen, to: cfg.mode }); }
@@ -24,12 +30,12 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
   }
   if (st.settings) applySettings(st.settings, false);
 
-  async function refresh(force = false) {
-    if (!force && erp && now() - refreshedAt < cfg.refreshMinutes * 60000) return;
+  async function refresh(force = false, maxAgeMs = cfg.refreshMinutes * 60000) {
+    if (!force && erp && now() - refreshedAt < maxAgeMs) return;
     erp = await loadErp(await loadRows());
     brain.setErp?.(erp);
     cands = buildCandidates(erp, cfg, now(), { promises: st.promises });
-    refreshedAt = now();
+    refreshedAt = now(); dirty = true;
     log(`refreshed: ${cands.payment.length} payment and ${cands.sales.length} sales candidates`);
   }
 
@@ -67,6 +73,46 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
   // One step of outreach: at most one message, and only when every rule allows it.
   async function tick() {
     if (cfg.mode === 'off') return { action: 'off' };
+    if (tickRunning) return { action: 'busy' };
+    tickRunning = true;
+    try { return await serial(() => cfg.dayPlan ? tickPlan() : tickDirect()); } finally { tickRunning = false; }
+  }
+
+  // The normal way: send from the day's list, but only what you approved, re-checked against the latest data.
+  async function tickPlan() {
+    lastTickAt = now();
+    await refresh(); await revalidateIfNew(); await dp.ensurePlan();
+    await maybeSummary();
+    if (now() < nextSendAt) return { action: 'waiting' };
+    const plan = st.plan, today = ist(now()).ymd;
+    if (!plan || plan.day !== today) return { action: 'idle', reason: plan ? `list is for ${plan.day}` : 'no list yet' };
+    if (!plan.approvedAt) return { action: 'idle', reason: 'waiting for your approval of the list' };
+    for (let guard = 0; guard < 12; guard++) {
+      const it = dp.nextItem(plan);
+      if (!it) return { action: 'idle', reason: 'list finished' };
+      const gate = canSendOutreach({ cand: dp.candOf(it), now: now(), cfg, st });
+      if (!gate.ok) {
+        if (dp.HARD.includes(gate.reason)) return { action: 'idle', reason: gate.reason };
+        dp.drop(it, gate.reason); const c = dp.candsFor(plan); if (c) await dp.fill(plan, c, true); save(); continue;
+      }
+      if (now() - refreshedAt > cfg.sendRefreshMinutes * 60000) {          // last look at the latest numbers before this message goes out
+        await refresh(true); await revalidateIfNew();
+        if (dp.nextItem(plan) !== it) continue;
+      }
+      const ok = dp.draftCheck(it, it.text);
+      if (!ok.ok) { event({ ts: now(), type: 'draft-rejected', name: it.name, reason: ok.reason }); it.status = 'review'; it.note = 'This message was held: ' + ok.reason; save(); continue; }
+      it.status = 'sending'; save();
+      const sent = await deliver({ phone: it.phone, text: it.text, kind: it.kind, cand: { partyId: it.partyId, name: it.name } });
+      if (sent) { it.status = 'sent'; it.sentAt = now(); it.sentMode = cfg.mode; it.tag = null; }
+      else { it.status = 'queued'; it.fails = (it.fails || 0) + 1; if (it.fails >= 2) { it.status = 'review'; it.note = 'Sending failed twice — check the number'; } }
+      save();
+      nextSendAt = now() + nextGapMs(cfg, rnd);
+      return sent ? { action: 'sent', to: it.name, kind: it.kind, source: it.edited ? 'edited by you' : it.source } : { action: 'failed', to: it.name };
+    }
+    return { action: 'idle', reason: 'nobody eligible' };
+  }
+
+  async function tickDirect() {
     lastTickAt = now();
     await refresh();
     await maybeSummary();
@@ -107,6 +153,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     const d = await brain.decideReply({ cand, history: st.convos[phone] || [], inbound: text, now: now() });
     event({ ts: now(), type: 'decision', name: party.name, intent: d.intent, rule: d.rule, promiseDate: d.promiseDate, escalate: d.escalate, note: d.note });
     if (d.optout && !st.optouts.includes(phone)) st.optouts.push(phone);
+    if (d.optout || d.promiseDate) dirty = true;           // takes them off today's list at the next check
     if (d.promiseDate) {
       st.promises[party.id] = d.promiseDate; st.notes.push({ ts, partyId: party.id, name: party.name, type: 'payment', response: text, followUpDate: d.promiseDate, status: 'open' });
       event({ ts: now(), type: 'promise', partyId: party.id, name: party.name, phone, response: text, followUpDate: d.promiseDate });
@@ -171,11 +218,23 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     return { action: 'posted', viewers: phones.length };
   }
 
+  // skip / edit / approve ... coming from the app's list
+  async function applyPlanActions(list) {
+    return serial(async () => {
+      let n = 0;
+      for (const a of list) {
+        if (a.op === 'refresh') { await refresh(true); await revalidateIfNew(); n++; continue; }
+        try { if (await dp.applyAction(a)) n++; } catch (e) { event({ ts: now(), type: 'plan', status: 'action-failed', note: String(e.message || e).slice(0, 120) }); }
+      }
+      return n;
+    });
+  }
+
   // what the app's Agent screen shows at the top
   function snapshot() {
     const today = ist(now()).ymd, mine = st.log.filter(e => e.mode === cfg.mode && ist(e.ts).ymd === today && e.status !== 'failed');
     return {
-      v: 1, mode: cfg.mode, paused: !!(st.paused || st.appPaused), pausedBy: st.appPaused ? 'app' : st.paused ? 'owner/auto' : null,
+      v: 1, mode: cfg.mode, plan: dp.summary(), paused: !!(st.paused || st.appPaused), pausedBy: st.appPaused ? 'app' : st.paused ? 'owner/auto' : null,
       startedAt: new Date(startedAt).toISOString(), lastTickAt: lastTickAt ? new Date(lastTickAt).toISOString() : null,
       candidates: { payment: cands.payment.filter(c => c.phone).length, sales: cands.sales.filter(c => c.phone).length },
       today: { payment: mine.filter(e => e.dir === 'out' && e.kind === 'payment').length, sales: mine.filter(e => e.dir === 'out' && e.kind === 'sales').length,
@@ -191,5 +250,5 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     event({ ts: now(), type: 'control', note: `${cmd} from the app` }); save();
   }
 
-  return { refresh, tick, tickStatus, handleInbound, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
+  return { refresh, tick, tickStatus, handleInbound, applyPlanActions, publicPlan: dp.publicPlan, get plan() { return st.plan; }, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
 }

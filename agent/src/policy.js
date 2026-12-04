@@ -20,20 +20,25 @@ export function dailyLimit(cfg, st, now) {
   return Math.min(cfg.maxNewPerDay, cfg.rampStart + days * cfg.rampStep);
 }
 
-export function canSendOutreach({ cand, now, cfg, st }) {
+export const sentTodayCount = (cfg, st, now) => sentOut(st, cfg.mode).filter(e => ist(e.ts).ymd === ist(now).ymd).length;
+
+// planning = building tomorrow's list: ignore pauses, hours and today's caps (they are checked again when the message is actually sent)
+export function canSendOutreach({ cand, now, cfg, st, planning = false }) {
   if (cfg.mode === 'off') return { ok: false, reason: 'agent is off' };
-  if (st.paused) return { ok: false, reason: 'paused by owner' };
-  if (st.appPaused) return { ok: false, reason: 'paused from the app' };
+  if (!planning && st.paused) return { ok: false, reason: 'paused by owner' };
+  if (!planning && st.appPaused) return { ok: false, reason: 'paused from the app' };
   if (!cand.phone) return { ok: false, reason: 'no valid phone number' };
   if (cfg.ownerPhone && cand.phone === cfg.ownerPhone) return { ok: false, reason: 'owner number' };
   if (st.optouts.includes(cand.phone)) return { ok: false, reason: 'customer opted out' };
-  if (!withinOutreachHours(now, cfg)) return { ok: false, reason: 'outside business hours' };
   const mode = cfg.mode;
   const out = sentOut(st, mode);
   const today = ist(now).ymd;
-  const todays = out.filter(e => ist(e.ts).ymd === today);
-  if (todays.length >= dailyLimit(cfg, st, now)) return { ok: false, reason: 'daily limit reached' };
-  if (out.filter(e => now - e.ts < 3600 * 1000).length >= cfg.maxPerHour) return { ok: false, reason: 'hourly limit reached' };
+  if (!planning) {
+    if (!withinOutreachHours(now, cfg)) return { ok: false, reason: 'outside business hours' };
+    const todays = out.filter(e => ist(e.ts).ymd === today);
+    if (todays.length >= dailyLimit(cfg, st, now)) return { ok: false, reason: 'daily limit reached' };
+    if (out.filter(e => now - e.ts < 3600 * 1000).length >= cfg.maxPerHour) return { ok: false, reason: 'hourly limit reached' };
+  }
   const last = (st.lastOut[cand.phone] || {})[cand.kind];
   const gap = cand.kind === 'payment' ? cfg.paymentGapDays : cfg.salesGapDays;
   if (last && daysBetween(ist(last).ymd, today) < gap) return { ok: false, reason: `contacted ${cand.kind === 'payment' ? 'about payment' : 'about sales'} recently` };

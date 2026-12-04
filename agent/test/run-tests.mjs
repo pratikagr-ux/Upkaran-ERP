@@ -20,7 +20,7 @@ const ok = (c, m = 'condition') => { if (!c) throw new Error(m); };
 // Tuesday 11:00 India time, relative to real "today" for the ERP's own day counting
 const realDay = off => new Date(Date.now() - off * 86400000).toISOString().slice(0, 10);
 const TUE_11 = Date.parse('2026-12-08T05:30:00Z');
-const cfgBase = (over = {}) => ({ ...loadConfig({}), mode: 'live', ownerPhone: '919000000001', model: 'x', apiKey: '', ...over });
+const cfgBase = (over = {}) => ({ ...loadConfig({}), dayPlan: false, mode: 'live', ownerPhone: '919000000001', model: 'x', apiKey: '', ...over });
 
 const rows = () => ({
   'data:parties': [
@@ -46,10 +46,10 @@ const rows = () => ({
 
 const fakeAI = () => { const c = { next: null, calls: [] }; c.messages = { create: async req => { c.calls.push(req); const v = typeof c.next === 'function' ? c.next(req) : c.next; if (v instanceof Error) throw v; return { content: [{ type: 'tool_use', input: v }] }; } }; return c; };
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'agent-test-'));
-async function build({ cfg = cfgBase(), ai = null, clock = { t: TUE_11 } } = {}) {
+async function build({ cfg = cfgBase(), ai = null, clock = { t: TUE_11 }, rowsFn = rows } = {}) {
   const store = openState(tmp()), transport = createFakeTransport();
-  const erpLoader = loadErp, brain = createBrain({ cfg, erp: await loadErp(rows()), client: ai });
-  const agent = createAgent({ cfg, loadRows: async () => rows(), loadErp: erpLoader, transport, brain, store, now: () => clock.t, rnd: () => 0.5 });
+  const erpLoader = loadErp, brain = createBrain({ cfg, erp: await loadErp(rowsFn()), client: ai });
+  const agent = createAgent({ cfg, loadRows: async () => rowsFn(), loadErp: erpLoader, transport, brain, store, now: () => clock.t, rnd: () => 0.5 });
   return { agent, store, transport, brain, clock, cfg };
 }
 
@@ -448,6 +448,126 @@ await t('promises and escalations are written to the outbox for the app', async 
   const b2 = await inboundSetup(null); await b2.agent.handleInbound({ phone: '919811111111', text: 'bill galat hai' });
   const ob2 = fs.readFileSync(path.join(b2.store.dir, 'outbox.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
   ok(ob2.some(e => e.type === 'escalation' && e.text === 'bill galat hai'));
+});
+
+
+// ── the day's list: review, approve, skip, edit, and stay in step with new payments ──
+const TODAY = '2026-12-08';
+const more = n => { const r = rows(); r['data:parties'].push(...Array.from({ length: n }, (_, i) => ({ id: 'P' + (i + 1), name: 'Pay ' + (i + 1), type: 'customer', phone: '98100000' + String(11 + i), ob: 0, credit: 30 })));
+  r['data:sales'].push(...Array.from({ length: n }, (_, i) => ({ id: 'ps' + (i + 1), partyId: 'P' + (i + 1), date: realDay(70), total: 1000 * (i + 5), items: [{ itemName: 'W', qty: 1 }] }))); return r; };
+const planBuild = async (over = {}, rowsFn = rows) => { const b = await build({ cfg: cfgBase({ dayPlan: true, ...over }), rowsFn }); await b.agent.tick(); return b; };
+const names = b => b.store.st.plan.items.filter(i => i.status === 'queued').map(i => i.name);
+const act = (b, op, key, text) => b.agent.applyPlanActions([{ op, key, text, day: TODAY }]);
+
+await t('list: built for today, nothing is sent until you approve', async () => {
+  const b = await planBuild();
+  eq(names(b), ['Alpha Traders', 'Eta Both', 'Zeta Quiet']);       // payment, payment, then the sales check-in
+  eq((await b.agent.tick()).action, 'idle'); eq(b.transport.sent.length, 0);
+  ok(!b.store.st.plan.approvedAt);
+});
+await t('list: approve → messages start going, in order, with gaps', async () => {
+  const b = await planBuild();
+  await act(b, 'approve');
+  const r = await b.agent.tick(); eq(r.action, 'sent'); eq(b.transport.sent[0].phone, '919811111111');
+  eq((await b.agent.tick()).action, 'waiting');
+  b.clock.t += 6 * 60000; await b.agent.tick(); eq(b.transport.sent[1].phone, '919866666666');
+  eq(b.store.st.plan.items.filter(i => i.status === 'sent').length, 2);
+});
+await t('list: skip a customer → the next one in line is brought up automatically', async () => {
+  const b = await planBuild({}, () => more(5));
+  eq(names(b).length, 3); const first = b.store.st.plan.items[0].key;
+  await act(b, 'skip', first);
+  const now = b.store.st.plan.items; eq(now.find(i => i.key === first).status, 'skipped');
+  eq(names(b).length, 3, 'still 3 lined up'); ok(!names(b).includes(now[0].name));
+  ok(now.find(i => i.tag === 'new'), 'replacement is tagged new');
+  await act(b, 'unskip', first); eq(b.store.st.plan.items.find(i => i.key === first).status, 'queued');
+});
+await t('list: skipped customer is never messaged', async () => {
+  const b = await planBuild(); const a = b.store.st.plan.items.find(i => i.name === 'Alpha Traders');
+  await act(b, 'skip', a.key); await act(b, 'approve');
+  await b.agent.tick(); ok(b.transport.sent.every(m => m.phone !== '919811111111'), 'Alpha not messaged'); eq(b.transport.sent[0].phone, '919866666666');
+});
+await t('list: your edited message goes out exactly as you wrote it', async () => {
+  const b = await planBuild(); const a = b.store.st.plan.items[0];
+  await act(b, 'edit', a.key, 'Namaste, bas ek chhota sa yaad dilana tha — kal tak ho jayega? 🙏'); await act(b, 'approve');
+  await b.agent.tick(); eq(b.transport.sent[0].text, 'Namaste, bas ek chhota sa yaad dilana tha — kal tak ho jayega? 🙏');
+  eq(b.store.st.plan.items[0].edited, true);
+});
+await t('list: an empty or over-long edit is refused', async () => {
+  const b = await planBuild(); const a = b.store.st.plan.items[0], before = a.text;
+  await act(b, 'edit', a.key, '   '); await act(b, 'edit', a.key, 'x'.repeat(1200)); eq(b.store.st.plan.items[0].text, before);
+});
+await t('list: paid in full before sending → taken off, next one brought up', async () => {
+  let paid = false; const rf = () => { const r = more(5); if (paid) r['data:payments'].push({ id: 'p9', partyId: 'A', date: realDay(0), amount: 12000 }); return r; };
+  const b = await planBuild({}, rf); await act(b, 'approve');
+  ok(names(b).includes('Alpha Traders')); paid = true; b.clock.t += 20 * 60000;     // data is older than the pre-send check
+  const r = await b.agent.tick(); const alpha = b.store.st.plan.items.find(i => i.name === 'Alpha Traders');
+  eq(alpha.status, 'dropped'); eq(alpha.reason, 'paid in full'); ok(b.transport.sent.every(m => m.phone !== '919811111111'));
+  eq(r.action, 'sent'); ok(b.store.st.plan.items.some(i => i.tag === 'new'), 'a replacement was brought up');
+});
+await t('list: part payment before sending → message shows the new balance', async () => {
+  let part = false; const rf = () => { const r = more(0); if (part) r['data:payments'].push({ id: 'p9', partyId: 'A', date: realDay(0), amount: 4000 }); return r; };
+  const b = await planBuild({}, rf); await act(b, 'approve');
+  ok(/12,000|12000/.test(b.store.st.plan.items[0].text)); part = true; b.clock.t += 20 * 60000;
+  await b.agent.tick(); const m = b.transport.sent[0]; eq(m.phone, '919811111111');
+  ok(/8,000|8000/.test(m.text) && !/12,000/.test(m.text), m.text);
+  ok(/Payment received/.test(b.store.st.plan.items[0].note || ''), 'note explains why it changed');
+});
+await t('list: part payment on a message you edited → held for you, not sent, not overwritten', async () => {
+  let part = false; const rf = () => { const r = more(3); if (part) r['data:payments'].push({ id: 'p9', partyId: 'A', date: realDay(0), amount: 4000 }); return r; };
+  const b = await planBuild({}, rf); const a = b.store.st.plan.items[0];
+  await act(b, 'edit', a.key, 'Alpha ji, 12000 ka hisaab bhej dein 🙏'); await act(b, 'approve');
+  part = true; b.clock.t += 20 * 60000; await b.agent.tick();
+  const it = b.store.st.plan.items.find(i => i.name === 'Alpha Traders'); eq(it.status, 'review'); eq(it.text, 'Alpha ji, 12000 ka hisaab bhej dein 🙏');
+  ok(b.transport.sent.every(m => m.phone !== '919811111111'), 'nothing sent to Alpha');
+  b.clock.t += 6 * 60000; await b.agent.tick(); ok(b.transport.sent.every(m => m.phone !== '919811111111'), 'still held');
+  await act(b, 'reset', it.key); const r = b.store.st.plan.items.find(i => i.name === 'Alpha Traders'); eq(r.status, 'queued'); ok(/8,000|8000/.test(r.text), r.text);
+});
+await t('list: a later follow-up date set in the app takes them off, with the reason', async () => {
+  let fu = false; const rf = () => { const r = more(5); if (fu) r['data:followups'].push({ id: 'fu7', partyId: 'G', partyName: 'Eta Both', date: realDay(0), response: 'pays on 13th', followUpDate: '2026-12-13', type: 'payment', status: 'open' }); return r; };
+  const b = await planBuild({}, rf); await act(b, 'approve'); fu = true; b.clock.t += 20 * 60000;
+  await b.agent.tick(); const g = b.store.st.plan.items.find(i => i.name === 'Eta Both');
+  eq(g.status, 'dropped'); eq(g.reason, 'follow-up set for 13 Dec'); ok(b.transport.sent.every(m => m.phone !== '919866666666'));
+});
+await t('list: "Refresh" action re-reads the data right away', async () => {
+  let paid = false; const rf = () => { const r = more(5); if (paid) r['data:payments'].push({ id: 'p9', partyId: 'A', date: realDay(0), amount: 12000 }); return r; };
+  const b = await planBuild({}, rf); paid = true;
+  await b.agent.applyPlanActions([{ op: 'refresh', day: TODAY }]);
+  eq(b.store.st.plan.items.find(i => i.name === 'Alpha Traders').status, 'dropped');
+});
+await t('list: a customer who replies "kal dunga" or opts out leaves today\'s list', async () => {
+  const b = await planBuild({}, () => more(5)); await act(b, 'approve');
+  await b.agent.handleInbound({ phone: '919811111111', text: '16 tareekh ko dunga', ts: b.clock.t });
+  await b.agent.handleInbound({ phone: '919866666666', text: 'please stop', ts: b.clock.t });
+  b.clock.t += 6 * 60000; await b.agent.tick();
+  const by = n => b.store.st.plan.items.find(i => i.name === n).status;
+  eq(by('Alpha Traders'), 'dropped'); eq(by('Eta Both'), 'dropped');
+});
+await t('list: actions for another day are ignored; unknown actions too', async () => {
+  const b = await planBuild(); const k = b.store.st.plan.items[0].key;
+  eq(await b.agent.applyPlanActions([{ op: 'skip', key: k, day: '2026-12-01' }, { op: 'explode', key: k, day: TODAY }]), 0);
+  eq(b.store.st.plan.items[0].status, 'queued');
+});
+await t('list: after the sending window the next day\'s list is built; Sunday is skipped', async () => {
+  const b = await build({ cfg: cfgBase({ dayPlan: true }), clock: { t: Date.parse('2026-12-12T13:00:00Z') } });   // Saturday 18:30 IST
+  await b.agent.tick(); eq(b.store.st.plan.day, '2026-12-14');                                                        // Monday
+});
+await t('list: built even while paused (nothing is sent)', async () => {
+  const b = await planBuild({}); b.store.st.paused = true; await act(b, 'approve');
+  eq((await b.agent.tick()).reason, 'paused by owner'); eq(b.transport.sent.length, 0);
+});
+await t('list: published without phone numbers; summary counts', async () => {
+  const b = await planBuild(); const p = b.agent.publicPlan();
+  ok(!JSON.stringify(p).includes('9811111111')); eq(p.items.length, 3); eq(b.agent.snapshot().plan.queued, 3);
+});
+await t('list: cloud actions are fetched and removed', async () => {
+  const calls = []; const fetchImpl = async (u, o) => { calls.push([o.method, u.replace(/^.*rest\/v1/, '')]); return { ok: true, text: async () => (o.method === 'GET' ? JSON.stringify([{ id: 4, op: 'skip', key: 'payment:A' }]) : '') }; };
+  const c = createCloud({ url: 'https://x.supabase.co', serviceKey: 'k', userId: 'u1', outboxFile: '/nope', fetchImpl });
+  eq((await c.takeActions()).length, 1); await c.deleteActions([4]); await c.publishPlan({ day: TODAY, items: [] });
+  ok(calls.some(x => x[0] === 'DELETE' && /id=in\.\(4\)/.test(x[1]))); ok(calls.some(x => x[0] === 'POST' && /agent_plan\?on_conflict/.test(x[1])));
+});
+await t('list: DAY_PLAN=0 keeps the old send-straight-away behaviour', async () => {
+  const b = await build({ cfg: cfgBase({ dayPlan: false }) }); eq((await b.agent.tick()).action, 'sent');
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

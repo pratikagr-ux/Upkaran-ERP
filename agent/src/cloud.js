@@ -87,5 +87,16 @@ export function createCloud({ url, serviceKey, userId = '', outboxFile, log = ()
     await api('PATCH', `/agent_posts?user_id=eq.${user_id}&status=eq.posting`, { status: 'failed', error: 'The agent restarted while posting — check WhatsApp before posting this again' }, 'return=minimal');
   }
 
-  return { flush, heartbeat, takeCommand, readSettings, duePosts, claimPost, finishPost, resetStuckPosts, get missingTables() { return missingTables; } };
+  // The day's list (written by the agent, read by the app) and your skip / edit / approve actions (written by the app).
+  async function publishPlan(plan) {
+    const user_id = await userIdOf();
+    await api('POST', '/agent_plan?on_conflict=user_id', [{ user_id, day: plan.day, plan, updated_at: new Date().toISOString() }], 'resolution=merge-duplicates,return=minimal');
+  }
+  async function takeActions() {
+    const user_id = await userIdOf();
+    return (await api('GET', `/agent_plan_actions?select=*&user_id=eq.${user_id}&order=id.asc&limit=50`)) || [];
+  }
+  const deleteActions = ids => ids.length ? api('DELETE', `/agent_plan_actions?id=in.(${ids.join(',')})`, undefined, 'return=minimal') : Promise.resolve();
+
+  return { publishPlan, takeActions, deleteActions, flush, heartbeat, takeCommand, readSettings, duePosts, claimPost, finishPost, resetStuckPosts, get missingTables() { return missingTables; } };
 }

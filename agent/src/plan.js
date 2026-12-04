@@ -14,19 +14,19 @@ export function buildCandidates(erp, cfg, now, extra = {}) {
     if (f.type !== 'payment' || f.status !== 'open') continue;
     if (!openFU[f.partyId] || f.date > openFU[f.partyId].date) openFU[f.partyId] = f;
   }
-  const owing = new Set();
+  const owing = new Set(), excluded = {};              // excluded: partyId → why they are NOT on the payment list
 
   for (const p of s.parties) {
     if (p.type === 'supplier' || p.type === 'transporter') continue;
     const bal = erp.getCustomerBal(p.id);
-    if (bal < cfg.minBalance) continue;
+    if (bal < cfg.minBalance) { excluded[p.id] = 'paid in full'; continue; }
     const bills = erp.getPartyBills(p).filter(b => b.remaining > 0.5);
     const overdue = bills.filter(b => b.overdue > 0);
-    if (!overdue.length) continue;                     // nothing past its credit period yet
+    if (!overdue.length) { excluded[p.id] = 'nothing overdue now'; continue; }      // nothing past its credit period yet
     owing.add(p.id);
     const fu = openFU[p.id];
-    if (fu && fu.followUpDate && fu.followUpDate > todayIst) continue;     // customer promised a later date — leave them alone until then
-    if ((extra.promises || {})[p.id] && extra.promises[p.id] > todayIst) continue;   // promise the agent itself recorded
+    if (fu && fu.followUpDate && fu.followUpDate > todayIst) { excluded[p.id] = 'follow-up set for ' + fmtDate(fu.followUpDate); continue; }     // customer promised a later date — leave them alone until then
+    if ((extra.promises || {})[p.id] && extra.promises[p.id] > todayIst) { excluded[p.id] = 'customer promised ' + fmtDate(extra.promises[p.id]); continue; }   // promise the agent itself recorded
     const phone = normPhone(p.phone);
     const overdueAmount = overdue.reduce((a, b) => a + b.remaining, 0);
     payment.push({
@@ -50,7 +50,7 @@ export function buildCandidates(erp, cfg, now, extra = {}) {
       dueFollowUp: c.dueFollowUp,
     });
   }
-  return { payment, sales, owingCount: owing.size };
+  return { payment, sales, owingCount: owing.size, owing, excluded };
 }
 
 // Next customer to contact. Payment reminders come first, but every `salesEvery`-th new conversation is a sales

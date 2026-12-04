@@ -83,3 +83,30 @@ create policy "own agent posts" on public.agent_posts for all to authenticated u
 grant select, insert, update, delete on public.agent_posts to authenticated;
 grant all on public.agent_posts to service_role;
 grant usage, select on all sequences in schema public to authenticated, service_role;
+
+-- The day's list of customers to message (written by the agent) and your skip / edit / approve actions (written by the app). Safe to run again.
+create table if not exists public.agent_plan (
+  user_id    uuid primary key references auth.users (id) on delete cascade,
+  day        text,
+  plan       jsonb,
+  updated_at timestamptz not null default now()
+);
+create table if not exists public.agent_plan_actions (
+  id         bigint generated always as identity primary key,
+  user_id    uuid not null references auth.users (id) on delete cascade,
+  day        text,
+  op         text not null,          -- approve | approveItem | skip | unskip | edit | reset | keep | refresh
+  key        text,
+  text       text,
+  created_at timestamptz not null default now()
+);
+create index if not exists agent_plan_actions_user on public.agent_plan_actions (user_id, id);
+alter table public.agent_plan         enable row level security;
+alter table public.agent_plan_actions enable row level security;
+drop policy if exists "own agent plan" on public.agent_plan;
+create policy "own agent plan"         on public.agent_plan         for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+drop policy if exists "own agent plan actions" on public.agent_plan_actions;
+create policy "own agent plan actions" on public.agent_plan_actions for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+grant select, insert, update, delete on public.agent_plan, public.agent_plan_actions to authenticated;
+grant all on public.agent_plan, public.agent_plan_actions to service_role;
+grant usage, select on all sequences in schema public to authenticated, service_role;

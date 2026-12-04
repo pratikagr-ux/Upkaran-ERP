@@ -2,6 +2,7 @@
 // Agent — what the WhatsApp agent is doing, in one place.
 //
 //  • Status      is it running, shadow or live, today's counts, pause / resume
+//  • List        the day's customers + messages: review, skip, edit, approve (AgentQueue.jsx)
 //  • Needs you   customers whose reply the agent would not handle (disputes, "already paid", ...)
 //  • Promises    dates customers gave; one tap adds them to Follow-ups
 //  • Activity    every message it sent / would send / received, by day
@@ -20,6 +21,7 @@ import { supabase } from './supabaseClient.js';
 import { state, save } from './store.js';
 import { Btn, Badge, StatCard, Chip, SectionHead, useToast, useIsMobile } from './App.jsx';
 import AgentPosts from './AgentPosts.jsx';
+import AgentQueue from './AgentQueue.jsx';
 import { ACTIONS, STARTER_RULES, DEFAULT_LIMITS, LIMIT_RANGES, sanitizeSettings, matchRule, fillTemplate } from './agentRules.mjs';
 
 const pad = n => String(n).padStart(2, '0');
@@ -51,6 +53,8 @@ const LIMIT_FIELDS = [
   ['salesEvery', 'Every Nth new conversation is a sales check-in', '0 = payment first, sales last'], ['minBalance', 'Skip balances below (₹)', ''],
   ['maxUnansweredPayment', 'Stop after this many unanswered reminders', 'then it asks you to call'],
   ['maxPostsPerDay', 'Most Status posts a day', '0 turns Status posts off'], ['statusGapMinutes', 'Minutes between Status posts', ''],
+  ['listReadyHour', 'Next day\'s list is ready from (hour, 24h)', 'e.g. 18 = 6 pm'], ['autoApproveNext', 'Send a brought-up replacement without asking', '1 = yes, 0 = it waits for your approval'],
+  ['sendRefreshMinutes', 'Re-read payments before sending if data is older than (min)', 'smaller = fresher, more data use'],
 ];
 const newRule = () => ({ id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: 'New rule', enabled: true, action: 'reply', notify: false, keywords: [], reply: '' });
 
@@ -257,7 +261,7 @@ export default function AgentModule() {
     if (filter === 'out') return e.type === 'message' && e.dir === 'out' && e.kind !== 'owner';
     if (filter === 'in') return e.type === 'message' && e.dir === 'in';
     if (filter === 'problems') return problems.includes(e);
-    return ['message', 'status', 'send-failed', 'draft-rejected', 'auto-paused', 'mode-change', 'control'].includes(e.type);
+    return ['message', 'status', 'plan', 'send-failed', 'draft-rejected', 'auto-paused', 'mode-change', 'control'].includes(e.type);
   });
 
   return <div>
@@ -296,6 +300,8 @@ export default function AgentModule() {
         {hb?.paused && <span style={{ fontSize: 12, color: C.sub }}>Paused {hb.pausedBy === 'app' ? 'from this screen' : 'on the Mac / by WhatsApp command'}.</span>}
         {!running && control?.heartbeat_at && <span style={{ fontSize: 12, color: C.red }}>The agent has not reported for a while — check that the Mac is awake and online.</span>}
       </div>
+
+      <AgentQueue shadow={shadow} />
 
       {esc.length > 0 && <div style={{ ...card, borderColor: C.red + '66' }}>
         <div style={{ fontWeight: 800, marginBottom: 10 }}>Needs you <Badge v={esc.length} color="red" /></div>
@@ -355,7 +361,7 @@ export default function AgentModule() {
                   ...(open[e.id] ? {} : { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }) }}>{e.text}</div>
             </div>
           : <div key={e.id} style={{ padding: '7px 0', borderTop: `1px solid ${C.bdr}`, fontSize: 12, color: e.type === 'auto-paused' || e.type === 'send-failed' || (e.type === 'status' && e.status === 'failed') ? C.red : C.sub }}>
-              {timeOf(e.at)} · {e.type === 'status' ? `📸 Status post ${e.status === 'posted' ? 'posted' : e.status === 'would-post' ? 'would be posted (shadow mode)' : 'failed'}${e.data && e.data.viewers ? ` to ${e.data.viewers} people` : ''}${e.text ? ': ' + String(e.text).slice(0, 60) : ''}` : e.type === 'send-failed' ? 'A message failed to send' : e.type === 'draft-rejected' ? `A draft for ${e.name || 'a customer'} was blocked by a safety rule` : e.type === 'auto-paused' ? 'Agent paused itself after repeated failures' : e.type === 'mode-change' ? 'Mode changed' : 'Control'}{e.note ? ` — ${e.note}` : ''}
+              {timeOf(e.at)} · {e.type === 'plan' ? `📋 List · ${e.name || 'ready'}` : e.type === 'status' ? `📸 Status post ${e.status === 'posted' ? 'posted' : e.status === 'would-post' ? 'would be posted (shadow mode)' : 'failed'}${e.data && e.data.viewers ? ` to ${e.data.viewers} people` : ''}${e.text ? ': ' + String(e.text).slice(0, 60) : ''}` : e.type === 'send-failed' ? 'A message failed to send' : e.type === 'draft-rejected' ? `A draft for ${e.name || 'a customer'} was blocked by a safety rule` : e.type === 'auto-paused' ? 'Agent paused itself after repeated failures' : e.type === 'mode-change' ? 'Mode changed' : 'Control'}{e.note ? ` — ${e.note}` : ''}
             </div>)}
       </div>
       <AgentPosts shadow={shadow} />

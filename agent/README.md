@@ -33,5 +33,13 @@ Follows up on **overdue payments** and **quiet customers** over WhatsApp, in Pra
 - Writing the agent's follow-up notes back into the app's Follow-ups screen (they are kept in `state/state.json` and sent to you in the daily summary).
 - Reading images/voice notes/PDFs sent by customers (text only).
 
+## The day's list (review → approve → send)
+In the app: WhatsApp Agent → **📋 Today's / Tomorrow's list**. After 6 pm (setting: *list ready from*) the agent builds the next working day's list — who it will message and the exact message — and you review it. **Nothing is sent until you press Approve.**
+- **Edit message** — your own words are sent exactly as written. **Skip** — the next customer in line is brought up automatically.
+- Before each message the agent re-reads your ERP data (if its copy is older than *Re-read payments before sending*, default 15 min; or press **Re-check with latest data**): a customer who paid in full or whose follow-up date is now in the future is taken off with the reason shown; one who paid part gets a message with the new balance.
+- If you had edited a message and the figures change, it is **held for you** ("Needs your look": keep mine / use updated) — never sent stale and never silently overwritten.
+- A replacement brought up after you approved is approved automatically (setting *Send a brought-up replacement without asking*; set 0 to approve each one yourself).
+- Needs the `agent_plan` and `agent_plan_actions` tables (run `supabase/agent_tables.sql` again) and an agent restart. `DAY_PLAN=0` in `.env` restores the old send-straight-away behaviour.
+
 ## Status posts (product photo + caption)
 In the app: WhatsApp Agent → **📸 Status posts**. Add a photo, write a caption, choose who may see it (only people in your ERP, filtered by role; or "everyone I can reach" — experimental), then **Approve & post**. The agent posts approved items one at a time, in business hours, within the daily cap (default 2) and a gap (default 30 min). In `shadow` mode they are only recorded as "Shadow: would post". Needs the `agent_posts` table (run `supabase/agent_tables.sql` again) and an agent restart. Uses the same unofficial linked-device connection as messaging: WhatsApp may restrict the number.

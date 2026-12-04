@@ -39,7 +39,7 @@ setInterval(loop, 30000);
 // Keep the app's "Agent" screen up to date: upload new activity, send a heartbeat, and obey pause/resume from the app.
 if (!cfg.exportFile && cfg.supabaseUrl && cfg.serviceKey) {
   const cloud = createCloud({ url: cfg.supabaseUrl, serviceKey: cfg.serviceKey, userId: cfg.ownerUserId, outboxFile: cfg.stateDir + 'outbox.jsonl', log });
-  let lastCloudErr = '', lastSettingsAt = '', settingsErrLogged = false, statusErrLogged = false;
+  let lastCloudErr = '', lastSettingsAt = '', settingsErrLogged = false, statusErrLogged = false, planErrLogged = false, lastPlanJson = '';
   cloud.resetStuckPosts().catch(() => {});
   const sync = async () => {
     try {
@@ -49,6 +49,13 @@ if (!cfg.exportFile && cfg.supabaseUrl && cfg.serviceKey) {
       if (cs && cs.settings_at !== lastSettingsAt) { settingsErrLogged = false; if (lastSettingsAt || JSON.stringify(cs.settings) !== JSON.stringify(store.st.settings || null)) { agent.applySettings(cs.settings); log('settings updated from the app'); } lastSettingsAt = cs.settings_at; }
       const next = await cloud.flush(store.st.cloudCursor || 0);
       if (next !== store.st.cloudCursor) { store.st.cloudCursor = next; store.save(); }
+      try {                                                  // the day's list: apply your skip / edit / approve actions, then publish the list
+        const acts = await cloud.takeActions();
+        if (acts.length) { const n = await agent.applyPlanActions(acts); await cloud.deleteActions(acts.map(a => a.id)); log(`list: applied ${n} change${n === 1 ? '' : 's'} from the app`); }
+        const pub = agent.publicPlan(), json = JSON.stringify(pub);
+        if (pub && json !== lastPlanJson) { await cloud.publishPlan(pub); lastPlanJson = json; }
+        planErrLogged = false;
+      } catch (e) { if (!planErrLogged) { log('list sync problem (the rest keeps working):', cloud.missingTables ? 'run the updated supabase/agent_tables.sql' : String(e.message || e).slice(0, 140)); planErrLogged = true; } }
       await cloud.heartbeat(agent.snapshot());
       try { const r = await agent.tickStatus(cloud); if (['posted', 'would-post', 'failed'].includes(r.action)) log(`status post: ${r.action}${r.viewers ? ' (' + r.viewers + ' people)' : ''}${r.error ? ' — ' + r.error : ''}`); }
       catch (e) { const m = String(e.message || e); if (!/agent_posts/.test(m) || !statusErrLogged) { log('status check problem (the rest keeps working):', m.slice(0, 140)); statusErrLogged = true; } }
