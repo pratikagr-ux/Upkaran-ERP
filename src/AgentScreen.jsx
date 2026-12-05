@@ -97,7 +97,22 @@ function PayInfoEditor({ value, onChange, toast }) {
   </div>;
 }
 
-function SettingsPanel({ control, toast, onSaved }) {
+// Settings sections (Settings tab) and which fields each one shows
+const SETTING_GROUPS = [
+  ['pace', 'Sending pace', ['maxNewPerDay', 'rampStart', 'rampHoldDays', 'rampStep', 'maxPerHour', 'gapSecondsMin', 'gapSecondsMax', 'salesSharePct', 'autoApproveNext', 'sendRefreshMinutes']],
+  ['payment', 'Payment reminders', ['paymentGapDays', 'payWeeklyFromDays', 'payWeeklyGapDays', 'payFrequentFromDays', 'payFrequentGapDays', 'afterPaymentDays', 'chatQuietDays', 'minBalance', 'smallLeftover', 'maxUnansweredPayment', 'goodPayerSlow', 'thankYou', 'monthlyStatement']],
+  ['sales', 'Sales follow-ups', ['salesGapDays', 'salesCycleDays', 'lighterGapDays', 'cycleNudge', 'introGapDays', 'maxCards', 'slowDays', 'leadReplies']],
+  ['orders', 'Orders & dispatch', ['dispatchMsg', 'receivedCheckDays']],
+  ['status', 'Status posts', ['maxPostsPerDay', 'statusGapMinutes', 'statusAnyTime']],
+  ['features', 'Polls, albums, labels', ['polls', 'albums', 'waLabels']],
+  ['contact', 'Payment details & alerts', []],
+  ['wording', 'Sales message wording', []],
+];
+const groupOf = k => (SETTING_GROUPS.find(g => g[2].includes(k)) || SETTING_GROUPS[0])[0];
+
+function SettingsPanel({ control, toast, onSaved, section = 'settings', onDirty = () => {} }) {
+  const [sub, setSub] = useState(() => { try { return localStorage.getItem('agentSettingsSub') || 'pace'; } catch { return 'pace'; } });
+  const pickSub = k => { setSub(k); try { localStorage.setItem('agentSettingsSub', k); } catch {} };
   const mobile = useIsMobile();
   const saved = useRef(null);
   const fromControl = () => sanitizeSettings(control?.settings || { limits: DEFAULT_LIMITS, rules: STARTER_RULES, instructions: '' });
@@ -142,22 +157,27 @@ function SettingsPanel({ control, toast, onSaved }) {
   })();
 
   const dirty = JSON.stringify(sanitizeSettings(withKeywords())) !== JSON.stringify(sanitizeSettings(control?.settings || { limits: DEFAULT_LIMITS, rules: STARTER_RULES, instructions: '' }));
+  useEffect(() => { onDirty(dirty); }, [dirty]);   // eslint-disable-line react-hooks/exhaustive-deps
   const L = draft.limits;
   const label = { fontSize: 12, color: C.sub, display: 'block', marginBottom: 3 };
+  const S = section === 'settings', fields = LIMIT_FIELDS.filter(([k]) => groupOf(k) === sub);
 
   return <div>
-    <div style={{ fontWeight: 800, margin: '4px 0 8px' }}>When and how much it sends</div>
-    <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'end', marginBottom: 10 }}>
+    {S && (mobile
+      ? <select aria-label="Settings section" value={sub} onChange={e => pickSub(e.target.value)} style={{ ...inp, width: '100%', marginBottom: 12, fontWeight: 700 }}>{SETTING_GROUPS.map(([k, name]) => <option key={k} value={k}>{name}</option>)}</select>
+      : <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>{SETTING_GROUPS.map(([k, name]) => <Chip key={k} v={name} active={sub === k} onClick={() => pickSub(k)} />)}</div>)}
+    {S && sub === 'pace' && <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'end', marginBottom: 10 }}>
       <label><span style={label}>From (hour, IST)</span><input type="number" min={LIMIT_RANGES.hoursStart[0]} max={LIMIT_RANGES.hoursStart[1]} value={L.hoursStart} onChange={e => setLimit('hoursStart', e.target.value)} style={{ ...inp, width: 70 }} /></label>
       <label><span style={label}>To (hour, IST)</span><input type="number" min={LIMIT_RANGES.hoursEnd[0]} max={LIMIT_RANGES.hoursEnd[1]} value={L.hoursEnd} onChange={e => setLimit('hoursEnd', e.target.value)} style={{ ...inp, width: 70 }} /></label>
-      <div><span style={label}>Working days</span><div style={{ display: 'flex', gap: 4 }}>{DAYS.map((d, i) => <Chip key={d} v={d} active={L.daysOn.includes(i)} onClick={() => toggleDay(i)} />)}</div></div>
-    </div>
-    <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : 'repeat(3, 1fr)', gap: 10, marginBottom: 6 }}>
-      {LIMIT_FIELDS.map(([k, name, hint]) => <label key={k}><span style={label}>{name}{hint ? <span style={{ color: C.sub }}> · {hint}</span> : null}</span>
+      <div><span style={label}>Working days</span><div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>{DAYS.map((d, i) => <Chip key={d} v={d} active={L.daysOn.includes(i)} onClick={() => toggleDay(i)} />)}</div></div>
+    </div>}
+    {S && fields.length > 0 && <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr' : 'repeat(3, 1fr)', gap: 10, marginBottom: 6 }}>
+      {fields.map(([k, name, hint]) => <label key={k}><span style={label}>{name}{hint ? <span style={{ color: C.sub }}> · {hint}</span> : null}</span>
         <input type="number" min={LIMIT_RANGES[k][0]} max={LIMIT_RANGES[k][1]} value={L[k]} onChange={e => setLimit(k, e.target.value)} style={{ ...inp, width: '100%' }} /></label>)}
-    </div>
-    <div style={{ fontSize: 11, color: C.sub, marginBottom: 14 }}>Whatever you type is kept inside safety ceilings (for example at most {LIMIT_RANGES.maxNewPerDay[1]} new conversations a day, hours between {LIMIT_RANGES.hoursStart[0]}:00 and {LIMIT_RANGES.hoursEnd[1]}:00).</div>
+    </div>}
+    {S && fields.length > 0 && <div style={{ fontSize: 11, color: C.sub, marginBottom: 14 }}>Whatever you type is kept inside safety ceilings (for example at most {LIMIT_RANGES.maxNewPerDay[1]} new conversations a day, hours between {LIMIT_RANGES.hoursStart[0]}:00 and {LIMIT_RANGES.hoursEnd[1]}:00).</div>}
 
+    {S && sub === 'contact' && <>
     <PayInfoEditor value={draft.payInfo || { account: '', qrUrl: '' }} onChange={v => setDraft(d => ({ ...d, payInfo: v }))} toast={toast} />
     <div style={{ border: `1px solid ${C.bdr}`, borderRadius: 9, padding: 12, marginBottom: 14 }}>
       <div style={{ fontWeight: 800, marginBottom: 2 }}>Send my alerts to</div>
@@ -166,8 +186,9 @@ function SettingsPanel({ control, toast, onSaved }) {
         style={{ width: 200, padding: '8px 10px', border: `1px solid ${C.bdr}`, borderRadius: 7, fontFamily: 'inherit', fontSize: 14 }} />
       {draft.alertPhone && !normPhone(draft.alertPhone) && <div style={{ fontSize: 12, color: C.red, marginTop: 4 }}>Not a valid Indian mobile number — it will be ignored</div>}
     </div>
+    </>}
 
-    {(() => { const oa = draft.orderAlerts || { on: true, groups: [], phones: [], photoCheck: true }, set = p => setDraft(d => ({ ...d, orderAlerts: { ...oa, ...p } })), txt = v => Array.isArray(v) ? v.join(', ') : v || '';
+    {S && sub === 'orders' && (() => { const oa = draft.orderAlerts || { on: true, groups: [], phones: [], photoCheck: true }, set = p => setDraft(d => ({ ...d, orderAlerts: { ...oa, ...p } })), txt = v => Array.isArray(v) ? v.join(', ') : v || '';
       const badPh = String(txt(oa.phones)).split(/[,\n]/).map(x => x.trim()).filter(x => x && !normPhone(x));
       return <div style={{ border: `1px solid ${C.bdr}`, borderRadius: 9, padding: 12, marginBottom: 14 }}>
         <div style={{ fontWeight: 800, marginBottom: 2 }}>New sales orders</div>
@@ -180,7 +201,9 @@ function SettingsPanel({ control, toast, onSaved }) {
         {badPh.length > 0 && <div style={{ fontSize: 12, color: C.red, marginTop: 4 }}>Not a valid mobile number: {badPh.join(', ')}</div>}
         <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13, marginTop: 8 }}><input type="checkbox" checked={oa.photoCheck !== false} onChange={e => set({ photoCheck: e.target.checked })} /> Remind me when the bill + bilty photos were not sent to the customer after a sale</label>
       </div>; })()}
-    <SalesSettings value={draft.sales} onChange={v => setDraft(d => ({ ...d, sales: v }))} />
+    {S && sub === 'wording' && <SalesSettings value={draft.sales} onChange={v => setDraft(d => ({ ...d, sales: v }))} />}
+
+    {section === 'rules' && <>
 
     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', margin: '4px 0 4px' }}>
       <div style={{ fontWeight: 800 }}>Reply rules <span style={{ fontWeight: 500, color: C.sub, fontSize: 12 }}>— when a customer’s reply contains these words, do this. The first rule from the top that matches is used; rules that send your QR code, account details or bills are sent as well.</span></div>
@@ -217,10 +240,11 @@ function SettingsPanel({ control, toast, onSaved }) {
     <div style={{ fontWeight: 800, margin: '4px 0 4px' }}>Instructions for the AI</div>
     <div style={{ fontSize: 11, color: C.sub, marginBottom: 6 }}>Tone and business notes. Used only once an Anthropic key is connected on the Mac. They can never switch off the safety rules.</div>
     <textarea rows={5} value={draft.instructions} onChange={e => setDraft(d => ({ ...d, instructions: e.target.value }))} style={{ ...inp, width: '100%', resize: 'vertical', marginBottom: 12 }} />
+    </>}
 
-    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', position: 'sticky', bottom: mobile ? 64 : 0, background: '#fff', padding: '10px 0', borderTop: `1px solid ${C.bdr}`, marginTop: 8, zIndex: 2 }}>
       <Btn onClick={save} disabled={busy || !dirty}>{busy ? 'Saving…' : 'Save settings'}</Btn>
-      {dirty ? <span style={{ fontSize: 12, color: C.amber }}>Unsaved changes</span> : <span style={{ fontSize: 12, color: C.sub }}>{control?.settings_at ? 'Saved ' + ago(control.settings_at) : 'Using the starter settings (nothing saved yet)'}</span>}
+      {dirty ? <span style={{ fontSize: 12, color: C.amber }}>Unsaved changes (Reply rules and Settings are saved together)</span> : <span style={{ fontSize: 12, color: C.sub }}>{control?.settings_at ? 'Saved ' + ago(control.settings_at) : 'Using the starter settings (nothing saved yet)'}</span>}
     </div>
   </div>;
 }
@@ -240,7 +264,9 @@ export default function AgentModule() {
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('all');
   const [open, setOpen] = useState({});
-  const [showSettings, setShowSettings] = useState(false);
+  const [tab, setTabState] = useState(() => { try { return localStorage.getItem('agentTab') || 'calendar'; } catch { return 'calendar'; } });
+  const setTab = k => { setTabState(k); try { localStorage.setItem('agentTab', k); } catch {} };
+  const [settingsDirty, setSettingsDirty] = useState(false);
   const [, tick] = useState(0);
   const maxId = useRef(0);
 
@@ -336,7 +362,6 @@ export default function AgentModule() {
     <TC />
     <SectionHead title="WhatsApp Agent" sub="What the agent is doing for payment and sales follow-ups"
       action={<div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-        <input type="date" value={day} max={localYmd()} onChange={e => e.target.value && setDay(e.target.value)} style={{ padding: '6px 10px', border: `1px solid ${C.bdr}`, borderRadius: 7, fontFamily: 'inherit', fontSize: 13 }} />
         <Btn size="sm" variant="secondary" onClick={loadAll}>{loading ? 'Loading…' : 'Refresh'}</Btn>
       </div>} />
 
@@ -350,18 +375,24 @@ export default function AgentModule() {
         <b>Shadow mode.</b> Nothing is being sent to customers. Lines marked <Badge v="Would send" color="amber" /> show what the agent <i>would</i> have sent — read them, and when you are happy, the agent is switched to live on the Mac.
       </div>}
 
-      <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr 1fr' : 'repeat(4, 1fr)', gap: 12, marginBottom: 14 }}>
+      {mobile ? <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10, fontSize: 12 }}>
+        {[[!control?.heartbeat_at ? 'Never seen' : running ? (hb?.paused ? '⏸ Paused' : '● Running') : '● Not running', !control?.heartbeat_at ? C.sub : !running ? C.red : hb?.paused ? C.amber : C.green],
+          [`Today ${hb ? `${hb.today.payment + hb.today.sales}/${hb.limitToday}` : '—'}`, C.blue], [`Needs you ${esc.length}`, esc.length ? C.red : C.green, () => setTab('inbox')],
+          [`Lined up ${hb ? hb.candidates.payment + hb.candidates.sales : '—'}`, C.purple]].map(([v, col, on], i) =>
+          <span key={i} onClick={on} style={{ padding: '5px 10px', borderRadius: 14, background: '#fff', border: `1px solid ${C.bdr}`, color: col, fontWeight: 700, cursor: on ? 'pointer' : 'default' }}>{v}</span>)}
+      </div>
+      : <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12, marginBottom: 14 }}>
         <StatCard label="Agent" value={!control?.heartbeat_at ? 'Never seen' : running ? (hb?.paused ? 'Paused' : 'Running') : 'Not running'}
           color={!control?.heartbeat_at ? C.sub : !running ? C.red : hb?.paused ? C.amber : C.green}
           sub={control?.heartbeat_at ? `${hb?.mode ? hb.mode.toUpperCase() + ' · ' : ''}seen ${ago(control.heartbeat_at)}` : 'start it on the Mac'} />
         <StatCard label="Today" value={hb ? `${hb.today.payment + hb.today.sales} / ${hb.limitToday}` : '—'} color={C.blue}
           sub={hb ? `${hb.today.payment} payment · ${hb.today.sales} sales · ${hb.today.replies} replies${hb.postLimit ? ` · ${hb.postsToday || 0}/${hb.postLimit} posts` : ''}` : 'new conversations / daily limit'} />
-        <StatCard label="Needs you" value={esc.length} color={esc.length ? C.red : C.green} sub={esc.length ? 'customer replies to handle' : 'nothing waiting'} />
+        <div onClick={() => setTab('inbox')} style={{ cursor: 'pointer' }} title="Open Inbox"><StatCard label="Needs you" value={esc.length} color={esc.length ? C.red : C.green} sub={esc.length ? 'customer replies to handle' : 'nothing waiting'} /></div>
         <StatCard label="Lined up" value={hb ? hb.candidates.payment + hb.candidates.sales : '—'} color={C.purple}
           sub={hb ? `${hb.candidates.payment} overdue · ${hb.candidates.sales} sales check-ins` : ''} />
-      </div>
+      </div>}
 
-      <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap', alignItems: 'center' }}>
+      <div style={{ display: 'flex', gap: 8, marginBottom: mobile ? 10 : 14, flexWrap: 'wrap', alignItems: 'center' }}>
         {running && (hb?.paused
           ? <Btn variant="success" onClick={() => sendCommand('resume')}>▶ Resume agent</Btn>
           : <Btn variant="amber" onClick={() => sendCommand('pause')}>⏸ Pause agent</Btn>)}
@@ -369,8 +400,19 @@ export default function AgentModule() {
         {!running && control?.heartbeat_at && <span style={{ fontSize: 12, color: C.red }}>The agent has not reported for a while — check that the Mac is awake and online.</span>}
       </div>
 
-      <AgentQueue shadow={shadow} />
+      <div role="tablist" style={{ display: mobile ? 'grid' : 'flex', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4, overflowX: mobile ? 'visible' : 'auto', whiteSpace: 'nowrap', position: 'sticky', top: 0, zIndex: 5, background: C.bg, padding: '6px 0', margin: '0 0 12px', borderBottom: `1px solid ${C.bdr}` }}>
+        {[['calendar', '📅 Calendar'], ['inbox', '💬 Inbox', esc.length + notes.length], ['status', '📸 Status'], ['products', '🛍 Product cards'], ['rules', '🧩 Reply rules'], ['settings', '⚙ Settings']].map(([k, name, n]) =>
+          <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} style={{ border: 'none', cursor: 'pointer', fontFamily: 'inherit', fontSize: 13, fontWeight: tab === k ? 800 : 600, padding: mobile ? '8px 4px' : '8px 12px', borderRadius: 8, ...(mobile ? { fontSize: 12, border: `1px solid ${tab === k ? C.blue : C.bdr}` } : {}),
+            background: tab === k ? C.blue : 'transparent', color: tab === k ? '#fff' : C.txt, flexShrink: 0 }}>
+            {name}{n ? <span style={{ marginLeft: 6, background: tab === k ? '#fff' : C.red, color: tab === k ? C.red : '#fff', borderRadius: 9, padding: '1px 6px', fontSize: 11 }}>{n}</span> : null}
+            {(k === 'rules' || k === 'settings') && settingsDirty ? <span title="Unsaved changes" style={{ color: tab === k ? '#fff' : C.amber, marginLeft: 4 }}>●</span> : null}
+          </button>)}
+      </div>
 
+      <div style={{ display: tab === 'calendar' ? 'block' : 'none' }}><AgentQueue shadow={shadow} /></div>
+
+      <div style={{ display: tab === 'inbox' ? 'block' : 'none' }}>
+      {!esc.length && !notes.length && <div style={{ ...card, color: C.sub, fontSize: 13 }}>✓ No customer is waiting for you.</div>}
       {esc.length > 0 && <div style={{ ...card, borderColor: C.red + '66' }}>
         <div style={{ fontWeight: 800, marginBottom: 10 }}>Needs you <Badge v={esc.length} color="red" /></div>
         {esc.map(e => <div key={e.id} style={{ padding: '10px 0', borderTop: `1px solid ${C.bdr}` }}>
@@ -405,7 +447,8 @@ export default function AgentModule() {
 
       <div style={card}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
-          <div style={{ fontWeight: 800 }}>Activity — {fmtD(day)}</div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}><span style={{ fontWeight: 800 }}>Activity — {fmtD(day)}</span>
+            <input type="date" aria-label="Activity day" value={day} max={localYmd()} onChange={e => e.target.value && setDay(e.target.value)} style={{ padding: '4px 8px', border: `1px solid ${C.bdr}`, borderRadius: 7, fontFamily: 'inherit', fontSize: 12 }} /></div>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <Chip v={`All`} active={filter === 'all'} onClick={() => setFilter('all')} />
             <Chip v={`To customers (${msgs.filter(e => e.dir === 'out' && e.kind !== 'owner').length})`} active={filter === 'out'} onClick={() => setFilter('out')} />
@@ -432,14 +475,12 @@ export default function AgentModule() {
               {timeOf(e.at)} · {e.type === 'plan' ? `📋 List · ${e.name || 'ready'}` : e.type === 'status' ? `📸 Status post ${e.status === 'posted' ? 'posted' : e.status === 'would-post' ? 'would be posted (shadow mode)' : 'failed'}${e.data && e.data.viewers ? ` to ${e.data.viewers} people` : ''}${e.text ? ': ' + String(e.text).slice(0, 60) : ''}` : e.type === 'send-failed' ? 'A message failed to send' : e.type === 'draft-rejected' ? `A draft for ${e.name || 'a customer'} was blocked by a safety rule` : e.type === 'auto-paused' ? 'Agent paused itself after repeated failures' : e.type === 'mode-change' ? 'Mode changed' : 'Control'}{e.note ? ` — ${e.note}` : ''}
             </div>)}
       </div>
-      <ProductCards toast={toast} slowDays={sanitizeSettings(control?.settings || {}).limits.slowDays} noRates={noRateCats(sanitizeSettings(control?.settings || {}).sales.categories)} />
-      <AgentPosts shadow={shadow} />
+      </div>
+      <div style={{ display: tab === 'products' ? 'block' : 'none' }}><ProductCards inTab toast={toast} slowDays={sanitizeSettings(control?.settings || {}).limits.slowDays} noRates={noRateCats(sanitizeSettings(control?.settings || {}).sales.categories)} /></div>
+      <div style={{ display: tab === 'status' ? 'block' : 'none' }}><AgentPosts inTab shadow={shadow} /></div>
 
-      <div style={card}>
-        <button onClick={() => setShowSettings(v => !v)} style={{ all: 'unset', boxSizing: 'border-box', width: '100%', fontWeight: 800, cursor: 'pointer', display: 'flex', justifyContent: 'space-between', fontFamily: 'inherit', fontSize: 14, color: C.txt }}>
-          <span>⚙ Settings &amp; reply rules</span><span style={{ color: C.sub }}>{showSettings ? '▲' : '▼'}</span>
-        </button>
-        {showSettings && <div style={{ marginTop: 12 }}><SettingsPanel control={control} toast={toast} onSaved={p => setControl(c => ({ ...(c || {}), ...p }))} /></div>}
+      <div style={{ ...card, display: tab === 'rules' || tab === 'settings' ? 'block' : 'none' }}>
+        <SettingsPanel section={tab === 'rules' ? 'rules' : 'settings'} onDirty={setSettingsDirty} control={control} toast={toast} onSaved={p => setControl(c => ({ ...(c || {}), ...p }))} />
       </div>
     </>}
   </div>;

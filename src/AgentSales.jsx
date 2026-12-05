@@ -37,9 +37,9 @@ const captionOf = (it, f) => fillT(DEFAULT_SALES_TEMPLATES.card, { itemName: f &
     : (f ? f.waRate : it.waRate !== false) && it.sale ? `\nRate: ${inr(it.sale)}` : '' }).trim();
 
 // ── Product cards ─────────────────────────────────────────────────────────────────────────────────────────────
-export function ProductCards({ toast, slowDays = 60, noRates = new Set() }) {
+export function ProductCards({ toast, slowDays = 60, noRates = new Set(), inTab = false }) {
   const mobile = useIsMobile();
-  const [open, setOpen] = useState(false), [cat, setCat] = useState(''), [edit, setEdit] = useState(null), [f, setF] = useState(null), [busy, setBusy] = useState(false), [q, setQ] = useState('');
+  const [open, setOpen] = useState(inTab), [cat, setCat] = useState(''), [edit, setEdit] = useState(null), [f, setF] = useState(null), [busy, setBusy] = useState(false), [q, setQ] = useState('');
   const [, bump] = useState(0);
   const items = (state.items || []).filter(it => it.active !== false), units = cardUnits(items);
   const groupNames = [...new Set(items.map(it => String(it.waGroup || '').trim()).filter(Boolean))];
@@ -76,9 +76,10 @@ export function ProductCards({ toast, slowDays = 60, noRates = new Set() }) {
   };
 
   return <div style={card}>
-    <button onClick={() => setOpen(v => !v)} style={{ all: 'unset', boxSizing: 'border-box', width: '100%', fontWeight: 800, cursor: 'pointer', display: 'flex', justifyContent: 'space-between', fontFamily: 'inherit', fontSize: 14, color: C.txt }}>
+    {inTab ? <div style={{ fontWeight: 800, fontSize: 14 }}>Product cards <Badge v={`${ready} ready`} color={ready ? 'green' : 'gray'} /></div>
+    : <button onClick={() => setOpen(v => !v)} style={{ all: 'unset', boxSizing: 'border-box', width: '100%', fontWeight: 800, cursor: 'pointer', display: 'flex', justifyContent: 'space-between', fontFamily: 'inherit', fontSize: 14, color: C.txt }}>
       <span>🛍 Product cards <Badge v={`${ready} ready`} color={ready ? 'green' : 'gray'} /></span><span style={{ color: C.sub }}>{open ? '▲' : '▼'}</span>
-    </button>
+    </button>}
     {open && <div style={{ marginTop: 10 }}>
       <div style={{ fontSize: 12, color: C.sub, marginBottom: 10 }}>What the agent sends when a customer asks for a category or a product, and in recommendations. Only cards marked <b>Ready</b>, with a photo and in stock, are sent. Rates: a customer sees the rate they last paid for that item (or your sale rate); new numbers never see rates.</div>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>

@@ -33,10 +33,10 @@ export async function shrinkImage(file, maxPx = 1080, q = 0.8) {
   } catch { return file; }
 }
 
-export default function AgentPosts({ shadow }) {
+export default function AgentPosts({ shadow, inTab = false }) {
   const mobile = useIsMobile();
   const { toast, TC } = useToast();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(inTab);
   const [posts, setPosts] = useState([]);
   const [f, setF] = useState(empty);
   const [busy, setBusy] = useState(false);
@@ -134,9 +134,10 @@ export default function AgentPosts({ shadow }) {
   return <div style={card}>
     <TC />
     {audEdit && <AudienceEditor which={audEdit} groups={groups} onClose={() => setAudEdit(null)} onSaved={c => setCtl(c)} />}
-    <button onClick={() => setOpen(o => !o)} style={{ all: 'unset', boxSizing: 'border-box', width: '100%', fontWeight: 800, cursor: 'pointer', display: 'flex', justifyContent: 'space-between', fontFamily: 'inherit', fontSize: 14, color: C.txt }}>
+    {inTab ? <div style={{ fontWeight: 800, fontSize: 14 }}>Status posts <span style={{ fontWeight: 500, color: C.sub, fontSize: 12 }}>— product photo + caption on WhatsApp Status</span></div>
+    : <button onClick={() => setOpen(o => !o)} style={{ all: 'unset', boxSizing: 'border-box', width: '100%', fontWeight: 800, cursor: 'pointer', display: 'flex', justifyContent: 'space-between', fontFamily: 'inherit', fontSize: 14, color: C.txt }}>
       <span>📸 Status posts <span style={{ fontWeight: 500, color: C.sub, fontSize: 12 }}>— product photo + caption on WhatsApp Status</span></span><span style={{ color: C.sub }}>{open ? '▲' : '▼'}</span>
-    </button>
+    </button>}
     {open && <div style={{ marginTop: 12 }}>
       {missing && <div style={{ padding: 12, background: C.amberSoft, border: `1px solid ${C.amber}`, borderRadius: 8, fontSize: 13 }}>
         <b>One-time setup needed.</b> Run the updated <code>supabase/agent_tables.sql</code> in the Supabase SQL Editor (it adds the Status posts table), then press Refresh below.
