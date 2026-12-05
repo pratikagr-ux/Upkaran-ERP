@@ -698,6 +698,13 @@ const xProject = async (rowsFn, st = xSt(), over = {}) => project({ erp: await l
 const placements = (p, pid = 'X', kind = 'payment') => p.days.filter(d => d.items.some(i => i.partyId === pid && i.kind === kind)).map(d => d.day);
 const ageAt = (d, age0 = 31) => age0 + Math.round((Date.parse(d) - Date.parse(TODAY)) / 864e5);
 
+await t('payment pace: a small old leftover (₹245 from 152 days) doesn\'t set the pace — the 42-day bill does', async () => {
+  const rows = xRows({ age: 152, sales: [{ id: 'x2', partyId: 'X', date: addDays(TODAY, -42), total: 34700, items: [{ itemName: 'Cooker', qty: 50 }] }], payments: [{ id: 'xp', partyId: 'X', date: addDays(TODAY, -100), amount: 9755 }] });
+  const gaps = ps => ps.slice(0, 3).map(d => Math.round((Date.parse(d) - Date.parse(TODAY)) / 864e5));
+  eq(gaps(placements(await xProject(rows, xSt(), { afterPaymentDays: 0 }))), [0, 15, 22], 'every 15 days, then weekly once the real bill is 60+ days old');
+  eq(gaps(placements(await xProject(rows, xSt(), { afterPaymentDays: 0, smallLeftover: 0 }))), [0, 2, 4], 'set to 0: the old bill sets the pace, as before');
+  eq(gaps(placements(await xProject(xRows({ age: 152, sales: [{ id: 'x2', partyId: 'X', date: addDays(TODAY, -42), total: 34700, items: [] }], payments: [{ id: 'xp', partyId: 'X', date: addDays(TODAY, -100), amount: 5000 }] }), xSt(), { afterPaymentDays: 0 }))), [0, 2, 4], '₹5,000 left from 152 days is not small');
+});
 await t('payment pace: due → every 15 days → weekly from 60 days → every 2 days from 90 days (ages from the invoice date)', async () => {
   const p = await xProject(xRows());
   eq(placements(p).slice(0, 12).map(d => ageAt(d)), [31, 46, 60, 67, 74, 81, 88, 90, 92, 94, 96, 98]);

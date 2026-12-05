@@ -4,7 +4,8 @@
 //
 // Rules, per customer:
 //   Payment  first reminder the day a bill passes its credit period. Then, by the age of the oldest unpaid bill:
-//            under 60 days every 15 days (`paymentGapDays`), from 60 days weekly, from 90 days every 2 days (3 a week).
+//            under 60 days every 15 days (`paymentGapDays`), from 60 days weekly, from 90 days every 2 days (3 a week);
+//            the age is the oldest bill that is not a small leftover (`smallLeftover`).
 //            Never sooner than 15 days after their last payment (`afterPaymentDays`).
 //   Sales    `salesCycleDays` after the last purchase, then every `salesGapDays`; never while they are overdue on payment.
 //   A follow-up date set in the ERP holds the customer back until that date (and the reminder goes ON that date).
@@ -68,10 +69,14 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
   for (const s of S.sales || []) if (s.type === 'return' && s.partyId && s.date) (credits[s.partyId] ||= []).push({ date: s.date, amount: Math.abs(+s.total || 0) });
   // Good payer: of the bills cleared in the last year (payments and returns applied oldest bill first, as the ERP does),
   // at least 3, and half or more cleared within credit + 10 days; and nothing open now beyond credit + 30 days.
+  // A small old leftover (e.g. ₹245 from July while the real money is a 40-day bill) doesn't set the pace: under
+  // `smallLeftover` rupees AND under 10% of what they owe. It still shows in the message's bill list.
+  const paceBills = bills => { const bal = bills.reduce((a, b) => a + b.remaining, 0), small = b => b.remaining < (cfg.smallLeftover || 0) && b.remaining < 0.1 * bal;
+    const big = bills.filter(b => !small(b)); return big.length ? big : bills; };
   const goodPayer = (p, credit) => {
     if (!cfg.goodPayerSlow) return false;
     const all = erp.getPartyBills(p), cr = (credits[p.id] || []).slice().sort((a, b) => a.date.localeCompare(b.date));
-    if (all.some(b => b.remaining > 0.5 && b.date >= '2000' && b.daysSince > credit + 30)) return false;
+    if (paceBills(all.filter(b => b.remaining > 0.5)).some(b => b.date >= '2000' && b.daysSince > credit + 30)) return false;
     const yearAgo = addDays(realToday, -365), took = [];
     let need = 0, paid = 0, j = 0;
     for (const b of all.slice().sort((a, b) => a.date.localeCompare(b.date))) {
@@ -155,7 +160,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
     else if (bills.length) {
       const good = goodPayer(p, credit), G = g => good ? Math.ceil(g * 1.5) : g;
       const k0 = Math.min(...bills.map(b => Math.max(0, credit - b.daysSince + 1))) + (good ? 7 : 0);
-      const ageOn = d => Math.max(...bills.map(b => b.daysSince)) + shift(d);
+      const pb = paceBills(bills), ageOn = d => Math.max(...pb.map(b => b.daysSince)) + shift(d);   // the pace: oldest bill that isn't a small leftover
       const gapAt = d => { const a = ageOn(d); return G(a >= cfg.payFrequentFromDays ? cfg.payFrequentGapDays : a >= cfg.payWeeklyFromDays ? cfg.payWeeklyGapDays : cfg.paymentGapDays); };
       // the next reminder after one on day d; when the bill crosses into a faster stage, the faster pace starts then
       const nextAfter = d => {

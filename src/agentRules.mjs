@@ -53,7 +53,7 @@ export const STARTER_RULES = [
 export const DEFAULT_LIMITS = {
   hoursStart: 10, hoursEnd: 18, daysOn: [1, 2, 3, 4, 5, 6],
   maxNewPerDay: 10, rampStart: 3, rampStep: 1, rampHoldDays: 1, maxPerHour: 4, gapSecondsMin: 90, gapSecondsMax: 240,
-  paymentGapDays: 15, salesGapDays: 21, salesCycleDays: 30, salesEvery: 4, salesSharePct: 40, minBalance: 500, maxUnansweredPayment: 6,
+  paymentGapDays: 15, salesGapDays: 21, salesCycleDays: 30, salesEvery: 4, salesSharePct: 40, minBalance: 500, smallLeftover: 2000, maxUnansweredPayment: 6,
   payWeeklyFromDays: 60, payWeeklyGapDays: 7, payFrequentFromDays: 90, payFrequentGapDays: 2, afterPaymentDays: 15, chatQuietDays: 3,
   thankYou: 1, goodPayerSlow: 1, monthlyStatement: 0,
   lighterGapDays: 15, introGapDays: 30, cycleNudge: 1, leadReplies: 1, maxCards: 4, slowDays: 60,
@@ -63,7 +63,7 @@ export const DEFAULT_LIMITS = {
 export const LIMIT_RANGES = {
   hoursStart: [8, 20], hoursEnd: [9, 21], maxNewPerDay: [1, 60], rampStart: [1, 60], rampStep: [0, 10], rampHoldDays: [0, 30], maxPerHour: [1, 12],
   gapSecondsMin: [45, 600], gapSecondsMax: [60, 1200], paymentGapDays: [1, 30], salesGapDays: [3, 90], salesEvery: [0, 20], salesSharePct: [0, 80],
-  minBalance: [0, 1000000], maxUnansweredPayment: [1, 20],
+  minBalance: [0, 1000000], smallLeftover: [0, 100000], maxUnansweredPayment: [1, 20],
   payWeeklyFromDays: [30, 365], payWeeklyGapDays: [3, 30], payFrequentFromDays: [45, 365], payFrequentGapDays: [1, 7], afterPaymentDays: [0, 45], chatQuietDays: [0, 14], thankYou: [0, 1], goodPayerSlow: [0, 1], monthlyStatement: [0, 1], lighterGapDays: [5, 60], introGapDays: [0, 120], cycleNudge: [0, 1], leadReplies: [0, 1], maxCards: [1, 8], slowDays: [30, 365], maxPostsPerDay: [0, 30], statusGapMinutes: [0, 240], salesCycleDays: [7, 180], statusAnyTime: [0, 1], listReadyHour: [12, 23], autoApproveNext: [0, 1], sendRefreshMinutes: [3, 120],
 };
 
