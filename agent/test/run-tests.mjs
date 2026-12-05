@@ -538,6 +538,12 @@ await t('calendar: more due than the day allows → the rest move to the next da
   eq(names(b).length, 3); const tomorrow = calDay(b, '2026-12-09').items;
   ok(tomorrow.some(i => i.movedFrom), 'carried over'); ok(tomorrow.length === 4, 'limit grows by 1 a day: ' + tomorrow.length);
 });
+await t('calendar: a limit changed in the app re-plans the calendar at the next check (no wait for the data refresh)', async () => {
+  const b = await planBuild({ rampHoldDays: 7 }, () => more(5));
+  eq(calDay(b, '2026-12-09').limit, 3, 'held at the day-1 limit');
+  b.agent.applySettings({ ...sanitizeSettings({}), limits: { ...sanitizeSettings({}).limits, maxNewPerDay: 10, rampStart: 3, rampStep: 1, rampHoldDays: 1 } });
+  await b.agent.tick(); eq(calDay(b, '2026-12-09').limit, 4, 'grows from day 2 right after the change');
+});
 await t('calendar: payment and sales are mixed through the day', async () => {
   const b = await planBuild({ rampStart: 8, salesSharePct: 50 }, () => { const r = more(5); r['data:parties'].push(...[1, 2, 3].map(i => ({ id: 'S' + i, name: 'Shop ' + i, type: 'customer', phone: '98200000' + (10 + i), ob: 0, credit: 30 })));
     r['data:sales'].push(...[1, 2, 3].map(i => ({ id: 'ss' + i, partyId: 'S' + i, date: realDay(40), total: 100, items: [{ itemName: 'X', qty: 1 }] })));
@@ -989,6 +995,7 @@ await t('slow first week: the day-1 limit holds for rampHoldDays, then grows by 
   const p = await xProject(xRows(), xSt(), { maxNewPerDay: 45, rampStart: 10, rampStep: 5, rampHoldDays: 7 });
   eq(p.days.slice(0, 9).map(d => d.limit), [10, 10, 10, 10, 10, 10, 10, 15, 20], 'the week counts from the first sending day');
   eq(dailyLimit(cfgBase({ maxNewPerDay: 45, rampStart: 10, rampStep: 5, rampHoldDays: 0 }), st, Date.parse(addDays(TODAY, 1) + 'T05:30:00Z')), 15, 'no hold: grows from day 2');
+  const one = cfgBase({ maxNewPerDay: 45, rampStart: 10, rampStep: 5, rampHoldDays: 1 }); eq([0, 1, 2, 6, 7, 20].map(d => dailyLimit(one, st, Date.parse(addDays(TODAY, d) + 'T05:30:00Z'))).join(','), '10,15,20,40,45,45', 'owner: 10 on day 1, then +5 a day to 45');
 });
 const mixRows = (paidRecently = false) => () => {
   const parties = [], sales = [], payments = [];

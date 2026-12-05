@@ -11,7 +11,7 @@ export function loadConfig(env = process.env) {
     replyHoursStart: n(env.REPLY_HOURS_START, 9), replyHoursEnd: n(env.REPLY_HOURS_END, 21),
     maxNewPerDay: n(env.MAX_NEW_PER_DAY, 10), maxPerHour: n(env.MAX_PER_HOUR, 4),
     // a brand-new automated sender looks suspicious: start small and grow by `rampStep` each day up to maxNewPerDay
-    rampStart: n(env.RAMP_START, 3), rampStep: n(env.RAMP_STEP, 1), rampHoldDays: n(env.RAMP_HOLD_DAYS, 7),   // hold rampStart for this many days first
+    rampStart: n(env.RAMP_START, 3), rampStep: n(env.RAMP_STEP, 1), rampHoldDays: n(env.RAMP_HOLD_DAYS, 1),   // hold rampStart for this many days first
     gapSecondsMin: n(env.GAP_SECONDS_MIN, 90), gapSecondsMax: n(env.GAP_SECONDS_MAX, 240),
     salesEvery: n(env.SALES_EVERY, 4),                      // old direct mode only: every 4th new conversation is a sales check-in
     salesSharePct: n(env.SALES_SHARE_PCT, 40),             // calendar: this % of each day's messages are sales (P P S P S); unused slots go to the other side

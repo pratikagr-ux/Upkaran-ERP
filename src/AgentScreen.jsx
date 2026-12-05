@@ -48,7 +48,7 @@ function StatusBadge({ e }) {
 const inp = { padding: '6px 9px', border: `1px solid ${C.bdr}`, borderRadius: 7, fontFamily: 'inherit', fontSize: 13, boxSizing: 'border-box' };
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const LIMIT_FIELDS = [
-  ['maxNewPerDay', 'Most new conversations a day', 'the daily ceiling'], ['rampStart', 'Day-1 limit', 'first sending day'], ['rampHoldDays', 'Stay at the day-1 limit for (days)', '7 = a slow first week'], ['rampStep', 'Then grow by (per day)', 'until it reaches the daily ceiling'],
+  ['maxNewPerDay', 'Most new conversations a day', 'the daily ceiling'], ['rampStart', 'Day-1 limit', 'first sending day'], ['rampHoldDays', 'Stay at the day-1 limit for (days)', '1 = grow from day 2'], ['rampStep', 'Then grow by (per day)', 'until it reaches the daily ceiling'],
   ['maxPerHour', 'Most per hour', ''], ['gapSecondsMin', 'Shortest pause between messages (sec)', ''], ['gapSecondsMax', 'Longest pause (sec)', ''],
   ['paymentGapDays', 'Payment reminders every (days), while the oldest bill is young', 'first reminder goes when a bill is due'],
   ['payWeeklyFromDays', 'From this bill age (days since invoice)…', ''], ['payWeeklyGapDays', '…remind every (days)', 'weekly = 7'],

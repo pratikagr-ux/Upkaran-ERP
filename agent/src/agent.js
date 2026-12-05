@@ -77,7 +77,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
   function applySettings(raw, announce = true) {
     const s = sanitizeSettings(raw);
     Object.assign(cfg, s.limits); cfg.alertPhone = s.alertPhone || ''; salesCfg = s.sales; if (erp) { book = createSalesBook({ erp, cfg, sales: salesCfg, todayYmd: ist(now()).ymd }); brain.setSalesBook?.(book); } brain.setRules?.(s.rules); brain.setInstructions?.(s.instructions); brain.setPayInfo?.(s.payInfo);
-    st.settings = raw; if (announce) { event({ ts: now(), type: 'settings', note: 'settings updated from the app' }); save(); }
+    st.settings = raw; if (announce) { dirty = true; event({ ts: now(), type: 'settings', note: 'settings updated from the app' }); save(); }   // limits may change the calendar: re-plan at the next check
   }
   if (st.settings) applySettings(st.settings, false);
 

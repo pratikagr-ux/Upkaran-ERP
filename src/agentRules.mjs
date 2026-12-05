@@ -52,7 +52,7 @@ export const STARTER_RULES = [
 
 export const DEFAULT_LIMITS = {
   hoursStart: 10, hoursEnd: 18, daysOn: [1, 2, 3, 4, 5, 6],
-  maxNewPerDay: 10, rampStart: 3, rampStep: 1, rampHoldDays: 7, maxPerHour: 4, gapSecondsMin: 90, gapSecondsMax: 240,
+  maxNewPerDay: 10, rampStart: 3, rampStep: 1, rampHoldDays: 1, maxPerHour: 4, gapSecondsMin: 90, gapSecondsMax: 240,
   paymentGapDays: 15, salesGapDays: 21, salesCycleDays: 30, salesEvery: 4, salesSharePct: 40, minBalance: 500, maxUnansweredPayment: 6,
   payWeeklyFromDays: 60, payWeeklyGapDays: 7, payFrequentFromDays: 90, payFrequentGapDays: 2, afterPaymentDays: 15, chatQuietDays: 3,
   thankYou: 1, goodPayerSlow: 1, monthlyStatement: 0,
