@@ -68,6 +68,7 @@ export default function AppLockPanel() {
         style={{ padding: '6px 9px', border: `1px solid ${C.bdr}`, borderRadius: 7, fontFamily: 'inherit', fontSize: 13 }}>
         {RELOCK_CHOICES.map(([m, label]) => <option key={m} value={m}>{label}</option>)}
       </select>
+      <div style={{ fontSize: 11, color: C.sub, marginTop: 6 }}>Refreshing the page doesn't lock it again; opening the app in a new tab or window does.</div>
       <div style={{ fontSize: 11, color: C.sub, marginTop: 10 }}>Forgot the sequence? On the Sudoku screen open ⋯ → About → “Account help” and sign in with your email and password; that turns the lock off so you can set a new one.</div>
     </>}
 

@@ -31,8 +31,25 @@ function AccountHelp({ onDone, onCancel }) {
   </div>;
 }
 
+// A page refresh is not "opening the app": this tab remembers (sessionStorage — kept across reloads, gone when the tab or
+// app is closed) that it was unlocked and when it was last on screen. A reload then stays unlocked unless the chosen
+// "lock after … away" time has passed; "only when the app is opened" never re-locks on a reload. A new tab / reopened app locks.
+const OPEN = '__lockOpen';
+const markOpen = h => { try { if (h) sessionStorage.setItem(OPEN, JSON.stringify({ h, t: Date.now() })); } catch {} };
+const clearOpen = () => { try { sessionStorage.removeItem(OPEN); } catch {} };
+export function startsLocked(now = Date.now()) {
+  if (!isLockEnabled()) return false;
+  try {
+    const m = JSON.parse(sessionStorage.getItem(OPEN) || 'null'), v = readVerifier();
+    if (!m || !v || m.h !== v.hash) return true;
+    const mins = getPrefs().relockMin;
+    if (mins < 0) return false;
+    return now - m.t >= Math.max(mins * 60000, 30000);
+  } catch { return true; }
+}
+
 export default function LockGate({ children }) {
-  const [locked, setLocked] = useState(isLockEnabled);              // locked at every start, if a lock is set
+  const [locked, setLocked] = useState(startsLocked);              // locked when the app is opened (not on a refresh), if a lock is set
   const [help, setHelp] = useState(false);
   const [verifier, setVerifier] = useState(readVerifier);
   const hiddenAt = useRef(0);
@@ -52,6 +69,18 @@ export default function LockGate({ children }) {
     document.addEventListener('visibilitychange', vis);
     return () => { window.removeEventListener('upkaran-lock', lock); window.removeEventListener('upkaran-lock-changed', refresh); window.removeEventListener('storage', refresh); document.removeEventListener('visibilitychange', vis); };
   }, []);
+
+  // remember "unlocked in this tab" (and when it was last on screen) so a refresh doesn't lock; forget it once locked
+  useEffect(() => {
+    if (locked || !isLockEnabled()) { clearOpen(); return; }
+    const h = verifier && verifier.hash;
+    const stamp = () => markOpen(h);
+    stamp();
+    const beat = setInterval(() => { if (document.visibilityState === 'visible') stamp(); }, 20000);
+    const onVis = () => { if (document.visibilityState === 'hidden') stamp(); };
+    document.addEventListener('visibilitychange', onVis); window.addEventListener('pagehide', stamp);
+    return () => { clearInterval(beat); document.removeEventListener('visibilitychange', onVis); window.removeEventListener('pagehide', stamp); };
+  }, [locked, verifier && verifier.hash]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   // while locked: look like a Sudoku page (tab title), and stop the page behind from scrolling
   useEffect(() => {
