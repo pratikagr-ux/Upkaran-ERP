@@ -6,7 +6,7 @@
 //  • Results         which sales messages led to a sale within 14 days.
 //  • New numbers     people not in your parties who wrote in.
 //  • Teach the agent replies it did not understand → add the word to a category in one tap.
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { C } from './constants.js';
 import { DB } from './db.js';
 import { supabase } from './supabaseClient.js';
@@ -41,6 +41,10 @@ export function ProductCards({ toast, slowDays = 60, noRates = new Set(), inTab 
   const mobile = useIsMobile();
   const [open, setOpen] = useState(inTab), [cat, setCat] = useState(''), [edit, setEdit] = useState(null), [f, setF] = useState(null), [busy, setBusy] = useState(false), [q, setQ] = useState('');
   const [, bump] = useState(0);
+  const [wa, setWa] = useState(null);                            // the WhatsApp catalogue as the agent last synced it
+  useEffect(() => { if (!open || !supabase) return; let live = true;
+    supabase.from('agent_plan').select('wa:plan->catalogue->wa').maybeSingle().then(({ data }) => { if (live && data && data.wa) setWa(data.wa); }).catch(() => {});
+    return () => { live = false; }; }, [open]);
   const items = (state.items || []).filter(it => it.active !== false), units = cardUnits(items);
   const groupNames = [...new Set(items.map(it => String(it.waGroup || '').trim()).filter(Boolean))];
   const last = useMemo(lastSoldMap, [state.sales.length]);     // eslint-disable-line react-hooks/exhaustive-deps
@@ -82,6 +86,15 @@ export function ProductCards({ toast, slowDays = 60, noRates = new Set(), inTab 
     </button>}
     {open && <div style={{ marginTop: 10 }}>
       <div style={{ fontSize: 12, color: C.sub, marginBottom: 10 }}>What the agent sends when a customer asks for a category or a product, and in recommendations. Only cards marked <b>Ready</b>, with a photo and in stock, are sent. Rates: a customer sees the rate they last paid for that item (or your sale rate); new numbers never see rates.</div>
+      {wa && <div style={{ fontSize: 12, background: C.bg, borderRadius: 8, padding: '8px 10px', marginBottom: 10, lineHeight: 1.5 }}>
+        <b>🛍 WhatsApp catalogue</b>{' '}
+        {!wa.on ? <span style={{ color: C.sub }}>switched off (Settings → Polls, albums, labels, catalogue)</span>
+          : <>{wa.count} product{wa.count === 1 ? '' : 's'}{wa.pending ? ` · ${wa.pending} still to add or update` : ' · up to date'}{wa.at ? ` · checked ${new Date(wa.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}` : ''}
+            {wa.link && <> · <a href={wa.link} target="_blank" rel="noreferrer">{wa.link.replace('https://', '')}</a> <button onClick={() => { try { navigator.clipboard.writeText(wa.link); toast('Catalogue link copied'); } catch { } }} style={{ border: `1px solid ${C.bdr}`, background: '#fff', borderRadius: 6, fontSize: 11, cursor: 'pointer', padding: '1px 6px' }}>Copy</button></>}
+            {wa.err && <div style={{ color: C.red }}>Last try failed: {wa.err} (tries again in a few minutes)</div>}
+            {wa.notApproved && wa.notApproved.length > 0 && <div style={{ color: C.red }}>Not approved by WhatsApp: {wa.notApproved.map(id => displayName(units.find(u => u.id === id) || { name: id })).join(', ')}</div>}
+            <div style={{ color: C.sub, fontSize: 11 }}>Every Ready card is in your WhatsApp Business catalogue (photo, name, description and models; <b>no rates</b>). Sold-out or switched-off cards are taken out. A product deleted on your phone is added back — switch its card off here instead. Wording: Settings → Sales message wording → "WhatsApp catalogue".</div></>}
+      </div>}
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
         {cats.map(c => { const n = units.filter(it => (it.cat || 'Other') === c), r = n.filter(isReady).length;
           return <button key={c} onClick={() => { setCat(c); setEdit(null); }} style={{ padding: '5px 10px', borderRadius: 14, border: `1px solid ${c === shownCat ? C.blue : C.bdr}`, background: c === shownCat ? C.blueSoft : '#fff', color: c === shownCat ? C.blue : C.txt, fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>{c} <span style={{ color: C.sub }}>{r}/{n.length}</span></button>; })}

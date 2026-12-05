@@ -103,6 +103,16 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
           if (option) onInbound({ phone, text: '', ts, fromMe: false, media: null, id: m.key.id || null, poll: { id: pid, option } });
           continue;
         }
+        if (msg.orderMessage) {                                      // a cart sent from your WhatsApp catalogue
+          if (fromMe) continue;
+          const o = msg.orderMessage, base = { phone, text: String(o.message || '').trim(), ts, fromMe: false, media: null, id: m.key.id || null };
+          const cart = { orderId: o.orderId || null, count: +o.itemCount || 0, items: [] };
+          Promise.resolve(o.orderId && o.token ? sock.getOrderDetails(o.orderId, o.token) : null)
+            .then(d => { cart.items = ((d && d.products) || []).map(p => ({ productId: p.id, name: p.name, qty: +p.quantity || 1 })); })
+            .catch(e => log('could not read the catalogue order', e.message))
+            .finally(() => onInbound({ ...base, cart }));
+          continue;
+        }
         const kindKey = Object.keys(MEDIA).find(k => msg[k]);
         const media = kindKey ? MEDIA[kindKey] : null;
         if (kindKey && !media) continue;                             // stickers
@@ -173,6 +183,23 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
     async labelChat(phone, labelId, on = true) {
       if (!sock || !ready) throw new Error('WhatsApp is not connected');
       const jid = jidOf(phone); on ? await sock.addChatLabel(jid, labelId) : await sock.removeChatLabel(jid, labelId);
+    },
+    // WhatsApp Business catalogue: list, add / change (photo, name, description; no price), remove products
+    async catalogList() {
+      if (!sock || !ready) throw new Error('WhatsApp is not connected');
+      const all = []; let cursor;
+      for (let i = 0; i < 20; i++) { const r = await sock.getCatalog({ limit: 50, cursor }); all.push(...(r.products || [])); cursor = r.nextPageCursor; if (!cursor || !(r.products || []).length) break; }
+      return all.map(p => ({ id: p.id, retailerId: p.retailerId || '', name: p.name, hidden: !!p.isHidden, review: p.reviewStatus?.whatsapp || '' }));
+    },
+    async catalogSave({ productId = null, name, description, retailerId, image }) {
+      if (!sock || !ready) throw new Error('WhatsApp is not connected');
+      const base = { name, description, retailerId, images: [image], isHidden: false };
+      const p = productId ? await sock.productUpdate(productId, base) : await sock.productCreate({ ...base, originCountryCode: undefined });
+      return { id: p.id || productId, review: p.reviewStatus?.whatsapp || '' };
+    },
+    async catalogDelete(ids) {
+      if (!sock || !ready) throw new Error('WhatsApp is not connected');
+      return ids.length ? (await sock.productDelete(ids)).deleted : 0;
     },
     // Post a Status (photo + caption) visible only to `jids` (plus yourself). Unofficial feature of the linked-device connection.
     async sendStatus({ image, caption, jids }) {

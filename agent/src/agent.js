@@ -8,7 +8,8 @@ import { ist } from './time.js';
 import { createCalendar, addDays } from './calendar.js';
 import { THANKS_VARIANT, fill } from './variants.js';
 import { createSalesBook } from './sales.js';
-import { sanitizeSales, understandSales, matchProducts, matchCategory, fillT, displayName, isNotNow, variantLabel } from '../../src/salesKit.mjs';
+import { sanitizeSales, understandSales, matchProducts, matchCategory, fillT, displayName, isNotNow, variantLabel, variantLines } from '../../src/salesKit.mjs';
+import { createHash } from 'node:crypto';
 import { normText } from '../../src/agentRules.mjs';
 import { parseOrderText, describeParsed, orderReady, matchParty } from '../../src/orderText.mjs';
 import { parseCommand } from './selfCommands.js';
@@ -185,6 +186,47 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     } catch (e) { labelsAt = now() - 15 * 60000; event({ ts: now(), type: 'send-failed', error: 'labels: ' + String(e.message || e) }); }   // e.g. not connected yet: try again in 5 minutes
     save(); return { action: 'labels', changes: done };
   }
+
+  // ── WhatsApp Business catalogue: every ready product card is a catalogue product (photo, name, description — no
+  //    rates, they differ by customer). Cards that stop being ready (out of stock, switched off) are taken out; a
+  //    product of ours deleted on the phone is added again (switch the card off to keep it out). A few changes at a time.
+  let catalogAt = 0;
+  function wantedCatalog() {
+    const selling = new Set((salesCfg.categories || []).map(c => c.cat));
+    const desc = it => fillT(book.T.catalogDesc || '{desc}{modelsLine}', { desc: String(it.waDesc || '').trim(),
+      modelsLine: it.group && it.variants.length ? '\n\nModels:\n' + variantLines(null, it) : '' }).trim().slice(0, 4900);
+    return (book ? book.readyItems : []).filter(it => !selling.size || selling.has(it.cat)).map(it => {
+      const w = { id: it.id, name: displayName(it).slice(0, 190), description: desc(it), photo: it.photos[0] };
+      return { ...w, sig: createHash('sha1').update([w.name, w.description, w.photo].join('\n')).digest('hex').slice(0, 16) };
+    });
+  }
+  async function syncCatalog(max = 6) {
+    if (!cfg.catalog || cfg.mode !== 'live' || !book || !transport.catalogSave || now() - catalogAt < 15 * 60000) return { action: 'skip' };
+    catalogAt = now();
+    const C = (st.catalog ||= { items: {} }), want = wantedCatalog(), wantIds = new Set(want.map(w => w.id));
+    let done = 0;
+    try {
+      const live = await transport.catalogList(), liveIds = new Set(live.map(p => p.id));
+      for (const [id, m] of Object.entries(C.items)) if (!liveIds.has(m.pid)) delete C.items[id];
+      for (const p of live) if (wantIds.has(p.retailerId) && !C.items[p.retailerId]) C.items[p.retailerId] = { pid: p.id, sig: '' };
+      for (const p of live) { const m = C.items[p.retailerId]; if (m && m.pid === p.id) m.review = p.review || m.review || ''; }
+      const gone = Object.entries(C.items).filter(([id]) => !wantIds.has(id));
+      if (gone.length) { await transport.catalogDelete(gone.map(([, m]) => m.pid)); for (const [id] of gone) delete C.items[id]; done += gone.length; save(); }
+      for (const w of want) {
+        if (done >= max) break;
+        const m = C.items[w.id]; if (m && m.sig === w.sig) continue;
+        const image = await photoBuf(w.photo); if (!image) continue;
+        const r = await transport.catalogSave({ productId: m ? m.pid : null, name: w.name, description: w.description, retailerId: w.id, image });
+        C.items[w.id] = { pid: r.id, sig: w.sig, review: r.review || (m && m.review) || '', at: now() }; done++; save();
+      }
+      C.at = now(); C.err = null;
+    } catch (e) { catalogAt = now() - 10 * 60000; C.err = String(e.message || e).slice(0, 200); event({ ts: now(), type: 'send-failed', error: 'catalogue: ' + C.err }); }   // try again in 5 minutes
+    C.pending = want.filter(w => !C.items[w.id] || C.items[w.id].sig !== w.sig).length;
+    save(); return { action: 'catalog', changes: done, pending: C.pending };
+  }
+  const catalogView = () => { const C = st.catalog || { items: {} }, link = cfg.ownerPhone ? 'https://wa.me/c/' + cfg.ownerPhone : '';
+    return { on: !!cfg.catalog, count: Object.keys(C.items).length, pending: C.pending ?? null, at: C.at ? new Date(C.at).toISOString() : null, err: C.err || null, link,
+      notApproved: Object.entries(C.items).filter(([, m]) => /REJECT/i.test(m.review || '')).map(([id]) => id) }; };
 
   // Alerts go to the number saved in Settings (your own WhatsApp), else to the agent's own number ("message yourself").
   const alertTo = () => cfg.alertPhone || cfg.ownerPhone;
@@ -616,7 +658,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     if (cfg.mode === 'off') return { action: 'off' };
     if (tickRunning) return { action: 'busy' };
     tickRunning = true;
-    try { return await serial(async () => { await refresh(); await sendThanks(); await sendDispatch(); await sendOrderAlerts(); await checkPhotos(); await syncLabels(); return cfg.dayPlan ? tickPlan() : tickDirect(); }); } finally { tickRunning = false; }
+    try { return await serial(async () => { await refresh(); await sendThanks(); await sendDispatch(); await sendOrderAlerts(); await checkPhotos(); await syncLabels(); await syncCatalog(); return cfg.dayPlan ? tickPlan() : tickDirect(); }); } finally { tickRunning = false; }
   }
 
   // The normal way: send today's approved part of the calendar, re-checked against the latest data just before each message.
@@ -960,8 +1002,15 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     'dhanyawad', 'dhanyavad', 'dhanyawaad', 'shukriya', 'accha', 'achha', 'acha', 'achchha', 'bhaiya', 'bhai', 'sir', 'namaste', 'namaskar', 'jai', 'shree', 'shri', 'ram', 'radhe', 'sure', 'done', 'ठीक', 'है', 'जी', 'हाँ', 'हां', 'धन्यवाद', 'ओके', 'नमस्ते', 'राम']);
   const isAck = t => { const n = normText(t); if (!n) return true; const w = n.split(' '); return w.length <= 5 && w.every(x => ACK.has(x)) && !(w.length === 1 && ['hai', 'he', 'you', 'है', 'done'].includes(w[0])); };
 
-  async function handleInbound({ phone, text = '', ts = now(), fromMe = false, media = null, statusReply = null, quoted = null, selfChat = false, id = null, poll = null }) {
-    let tapped = null;
+  async function handleInbound({ phone, text = '', ts = now(), fromMe = false, media = null, statusReply = null, quoted = null, selfChat = false, id = null, poll = null, cart = null }) {
+    let tapped = null, cartCards = null;
+    if (cart) {                                                     // a cart from your WhatsApp catalogue: an order, in words
+      const byPid = new Map(Object.entries(st.catalog?.items || {}).map(([cid, m]) => [m.pid, cid]));
+      const lines = (cart.items || []).map(x => { const c = book && byPid.has(x.productId) ? book.byId.get(byPid.get(x.productId)) : null; return { c, name: c ? displayName(c) : x.name || 'item', qty: x.qty || 1 }; });
+      cartCards = lines.map(l => l.c).filter(Boolean);
+      const what = lines.length ? lines.map(l => `${l.name} × ${l.qty}`).join(', ') : `${cart.count || ''} item(s) — open the chat to see them`;
+      text = `🛍 Catalogue order: ${what}${text ? `\n"${text}"` : ''}`;
+    }
     if (poll) {                                                     // a tap on one of our polls = the words behind that option
       const P = st.polls?.[poll.id], said = P && P.map[poll.option];
       if (!said || P.phone !== phone) { event({ ts: now(), type: 'decision', name: '+' + phone, intent: 'poll-unknown', note: `Tapped "${poll.option}" on a poll the agent does not know` }); return { action: 'poll-unknown' }; }
@@ -993,6 +1042,11 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       if (it) { setCtxItem(phone, it); about = `${statusReply ? 'Replied to your Status' : 'Replied to the photo'} of *${displayName(it)}*`; }
       else if (statusReply) about = 'Replied to your Status' + (statusReply.caption ? `: "${String(statusReply.caption).replace(/\s+/g, ' ').slice(0, 80)}"` : '');
     }
+    if (!party && cart) {                                     // a catalogue order from a number not in your parties: always told to you
+      st.escalations.push({ ts, partyId: null, name: '+' + phone, phone, text, kind: 'order', note: '🛍 Catalogue order (not in your parties)', done: false });
+      event({ ts: now(), type: 'escalation', name: '+' + phone, phone, text, note: 'Catalogue order', intent: 'order' });
+      await notifyOwner(`🛒 Order from +${phone} (not in your parties):\n${text}\nPlease reply to them yourself.`); save(); return { action: 'lead-catalogue-order' };
+    }
     if (!party) { const r = await handleLead({ phone, text, ts, shownIn, about }); save(); return r; }   // not in your parties: tell you (or the new-number flow)
     if (!media && receivedReply(phone, party, text)) return quiet('received');
     st.unanswered[phone] = 0;
@@ -1000,6 +1054,11 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     dirty = true;                                            // a fresh conversation re-plans their next reminder
     const cand = [...cands.payment, ...cands.sales].find(c => c.partyId === party.id) ||
       { kind: 'payment', partyId: party.id, name: party.name, phone, balance: Math.max(0, erp.getCustomerBal(party.id)), overdueAmount: 0, bills: [] };
+    if (cart) {                                               // order from the catalogue: "order noted" to them, the details to you
+      const r = await salesReply({ kind: 'order', items: cartCards || [], qty: null, about: 'Sent from your WhatsApp catalogue', cat: (cartCards && cartCards[0] && cartCards[0].cat) || null }, { phone, party, cand, test: !!party.test, lead: false, text });
+      event({ ts: now(), type: 'decision', name: party.name, intent: 'sales: catalogue order', note: String(text).slice(0, 120) });
+      save(); return { action: 'handled', intent: r.intent, escalated: !!r.escalated, sales: true };
+    }
     if (media && !text && (media === 'photo' || media === 'document')) {   // most often a payment screenshot: already recorded → confirm it
       const conf = confirmRecentPayment(party);
       if (conf) {
@@ -1196,7 +1255,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       leads: Object.values(st.leads || {}).filter(L => !L.done && L.last > cut).sort((a, b) => b.last - a.last).slice(0, 40)
         .map(L => ({ phone: L.phone, first: new Date(L.first).toISOString(), last: new Date(L.last).toISOString(), texts: L.texts.slice(-3).map(x => x.text) })),
       learn: (st.learn || []).slice(-30).reverse().map(x => ({ ts: x.ts, name: x.name, text: x.text, at: new Date(x.ts).toISOString() })),
-      catalogue: book ? { ready: book.readyItems.length, slow: book.slowItems().map(it => it.id), fresh: book.newArrivals().map(it => it.id) } : null,
+      catalogue: book ? { ready: book.readyItems.length, slow: book.slowItems().map(it => it.id), fresh: book.newArrivals().map(it => it.id), wa: catalogView() } : null,
     };
   }
 
@@ -1220,5 +1279,5 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     event({ ts: now(), type: 'control', note: `${cmd} from the app` }); save();
   }
 
-  return { refresh, tick, tickStatus, handleInbound, syncLabels, ordersChanged, applyPlanActions, publicPlan: () => { const p = cal.publicView(), tests = st.tests || [], extra = { tests, callList: callList(), parties: partyFollow(), ...salesView() }; return p ? { ...p, ...extra } : { v: 2, days: [], ...extra }; }, get calendar() { return cal; }, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
+  return { refresh, tick, tickStatus, handleInbound, syncLabels, syncCatalog, ordersChanged, applyPlanActions, publicPlan: () => { const p = cal.publicView(), tests = st.tests || [], extra = { tests, callList: callList(), parties: partyFollow(), ...salesView() }; return p ? { ...p, ...extra } : { v: 2, days: [], ...extra }; }, get calendar() { return cal; }, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
 }

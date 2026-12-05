@@ -44,8 +44,11 @@ export function createSalesBook({ erp, cfg, sales, todayYmd }) {
   const cardsIn = cat => readyItems.filter(it => it.cat === cat).sort((a, b) => priceOf(a) - priceOf(b) || displayName(a).localeCompare(displayName(b)));
   const rankedIn = cat => readyItems.filter(it => it.cat === cat).sort((a, b) => rank(b) - rank(a) || displayName(a).localeCompare(displayName(b)));
 
-  // categories with stock, the season's first (on a given day)
-  const stockCats = new Set(items.filter(it => (it.stock || 0) > 0).map(it => it.cat));
+  // categories we can show photos of (a ready product card in stock), the season's first (on a given day) — a category
+  // with stock but no ready card (e.g. Spares) is not offered, since writing its name would get no photos back.
+  // (With no ready cards at all yet, categories with stock are listed, as before cards existed.)
+  const readyCats = new Set(readyItems.map(it => it.cat));
+  const stockCats = readyCats.size ? readyCats : new Set(items.filter(it => (it.stock || 0) > 0).map(it => it.cat));
   const catsOn = ymd => {
     const sc = new Set(activeSeasons(ymd, seasons).flatMap(s => s.cats));
     const list = catCfg.filter(c => stockCats.has(c.cat));

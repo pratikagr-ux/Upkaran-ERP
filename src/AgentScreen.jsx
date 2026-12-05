@@ -104,7 +104,7 @@ const SETTING_GROUPS = [
   ['sales', 'Sales follow-ups', ['salesGapDays', 'salesCycleDays', 'lighterGapDays', 'cycleNudge', 'introGapDays', 'maxCards', 'slowDays', 'leadReplies']],
   ['orders', 'Orders & dispatch', ['dispatchMsg', 'receivedCheckDays']],
   ['status', 'Status posts', ['maxPostsPerDay', 'statusGapMinutes', 'statusAnyTime']],
-  ['features', 'Polls, albums, labels', ['polls', 'albums', 'waLabels']],
+  ['features', 'Polls, albums, labels, catalogue', ['polls', 'albums', 'waLabels', 'catalog']],
   ['contact', 'Payment details & alerts', []],
   ['wording', 'Sales message wording', []],
 ];

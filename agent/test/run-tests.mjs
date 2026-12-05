@@ -1209,6 +1209,38 @@ await t('photos in price order (cheapest first); you typing "Showing all models 
   eq(b.store.st.log.filter(e => e.kind === 'card').length, n, 'nothing sent');
   await fetchStub(() => b.agent.handleInbound({ phone: '919811100004', text: '#cooker', ts: b.clock.t, fromMe: true })); eq(b.store.st.log.filter(e => e.phone === '919811100004' && e.kind === 'card').map(e => e.itemId), ['C1']);
 });
+await t('categories offered = categories with a ready product card (Spares with stock but no card is not offered)', async () => {
+  const rf = () => { const r = sRows()(); r['data:items'].find(i => i.id === 'S1').waOn = false; return r; };
+  const b = await fetchStub(() => sBuild({}, rf));
+  await fetchStub(() => b.agent.handleInbound({ phone: '919811100001', text: 'kya kya hai', ts: b.clock.t }));
+  const m = toP(b, '919811100001').at(-1).text; ok(/Hamare paas yeh sab hai/.test(m) && /cooker/i.test(m) && /gas stove/i.test(m), m); ok(!/spares/i.test(m), 'no Spares: ' + m);
+});
+await t('WhatsApp catalogue: ready cards become products (no rates), changes update, not-ready cards are removed; a cart from the catalogue is an order', async () => {
+  let R = sRows()(); const b = await fetchStub(() => sBuild({}, () => structuredClone(R)));
+  let r;   // the first tick already synced
+  eq(b.transport.catalogOps.map(o => o.op).join(), 'create,create,create,create'); eq(b.transport.catalog.map(p => p.retailerId).sort(), ['C1', 'G1', 'G2', 'S1']);
+  const g1 = b.transport.catalog.find(p => p.retailerId === 'G1'); eq(g1.name, 'Butterfly 2B Glass Top'); ok(/achha model/.test(g1.description) && /Rate aur order ke liye/.test(g1.description) && !/₹|2,?500/.test(g1.description), g1.description); ok(g1.image);
+  eq((await b.agent.syncCatalog()).action, 'skip', 'not again within 15 minutes');
+  b.clock.t += 16 * 60000; r = await fetchStub(() => b.agent.syncCatalog()); eq(r.changes, 0, 'nothing changed → nothing sent');
+  // a description changes → that product is updated; G1 sold out → removed
+  R['data:items'].find(i => i.id === 'G2').waDesc = 'Naya steel body'; R['data:items'].find(i => i.id === 'G1').stock = 0; await b.agent.refresh(true);
+  const nOps = b.transport.catalogOps.length; b.clock.t += 16 * 60000; await fetchStub(() => b.agent.syncCatalog());
+  eq(b.transport.catalogOps.slice(nOps).map(o => o.op + ':' + (o.retailerId || o.ids.length)), ['delete:1', 'update:G2']); ok(!b.transport.catalog.some(p => p.retailerId === 'G1'));
+  // a product deleted on the phone comes back; the app sees the count and the link
+  b.transport.catalog = b.transport.catalog.filter(p => p.retailerId !== 'C1'); b.clock.t += 16 * 60000; await fetchStub(() => b.agent.syncCatalog());
+  ok(b.transport.catalog.some(p => p.retailerId === 'C1'), 'C1 added again');
+  const v = b.agent.publicPlan().catalogue.wa; eq([v.on, v.count, v.pending, v.err], [true, 3, 0, null]); ok(/^https:\/\/wa\.me\/c\/\d+$/.test(v.link), v.link);
+  // a cart sent from the catalogue: "order noted" to them, the order (with quantities) to you
+  const pid = b.transport.catalog.find(p => p.retailerId === 'C1').id;
+  r = await b.agent.handleInbound({ phone: '919811100004', text: 'jaldi bhejna', ts: b.clock.t, cart: { orderId: 'O1', count: 3, items: [{ productId: pid, name: 'x', qty: 3 }] } });
+  eq(r.intent, 'order', JSON.stringify(r)); ok(/Order note kar liya/.test(toP(b, '919811100004').at(-1).text));
+  const e = b.store.st.escalations.at(-1); ok(e.kind === 'order' && /Hawkins 5L Cooker × 3/.test(e.text) && /jaldi bhejna/.test(e.text), JSON.stringify(e));
+  ok(b.transport.sent.some(m => m.phone === b.cfg.ownerPhone && /Hawkins 5L Cooker × 3/.test(m.text)), 'you are told');
+  r = await b.agent.handleInbound({ phone: '919899999999', text: '', ts: b.clock.t + 1000, cart: { orderId: 'O2', count: 2, items: [] } });
+  eq(r.action, 'lead-catalogue-order'); ok(b.transport.sent.some(m => /\+919899999999 \(not in your parties\)/.test(m.text) && /2 item/.test(m.text)));
+  // switched off in Settings → no sync
+  const off = await fetchStub(() => sBuild({ catalog: 0 })); off.clock.t += 16 * 60000; eq((await off.agent.syncCatalog()).action, 'skip');
+});
 await t('polls: a payment reminder is followed by a tap-to-answer poll and a tap works like typing; photos go as one album + "Aage kya karein?"; chats get WhatsApp Business labels', async () => {
   const b = await fetchStub(() => sBuild());
   await act(b, 'approve', null, null, TODAY);
