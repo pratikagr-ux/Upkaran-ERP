@@ -1133,6 +1133,44 @@ await t('order via WhatsApp "message yourself": read back, "ok" saves it in the 
   r = await me('order xyz unknown\nblah 2'); eq(r.action, 'self-order-unclear'); ok(/Not clear yet/.test(b.transport.sent.at(-1).text));
   await me('help'); ok(/Agent commands/.test(b.transport.sent.at(-1).text));
 });
+const { parseCommand, parseWhen } = await import('../src/selfCommands.js');
+await t('"message yourself" words: follow-up / photos / payment / note / balance / hold, dates forward (kal = tomorrow) and back for money (kal = yesterday)', () => {
+  const T = '2026-12-06', P = s => parseCommand(s, { todayYmd: T });
+  eq(P('follow up Mahaveer Balod 10 dec'), { cmd: 'followup', type: 'payment', ymd: '2026-12-10', partyText: 'Mahaveer Balod', note: '' });
+  eq(P('sales follow up Dev Emporium monday: new range').ymd, '2026-12-07'); eq(P('sales follow up Dev monday: new range').note, 'new range'); eq(P('Ratan ka follow up 3 din baad').ymd, '2026-12-09');
+  eq(P('send gas stove photos to Mahaveer'), { cmd: 'photos', whatText: 'gas stove', partyText: 'mahaveer' }); eq(P('Mahaveer ko cooker ki photo bhejo').whatText, 'cooker');
+  eq(P('mm 5000'), { cmd: 'pay', account: 'mm', amount: 5000, ymd: null, partyText: '' }); eq(P('upkaran 12,000 Shiv Shakti kal').ymd, '2026-12-05'); eq(P('received 5000 from Mahaveer in mm on 5 dec').ymd, '2026-12-05'); eq(P('cash 2.5k vivek').amount, 2500);
+  eq(P('note Mahaveer: diwali ke baad dega'), { cmd: 'note', partyText: 'Mahaveer', note: 'diwali ke baad dega' }); eq(P('note to self: call CA'), null);
+  eq(P('balance Mahaveer').cmd, 'balance'); eq(P('mahaveer kitna baaki').partyText, 'mahaveer'); eq(P('hold mahaveer till 15 dec').ymd, '2026-12-15'); eq(P('stop mahaveer').cmd, 'stopParty'); eq(P('stop agent'), null); eq(P('kal bank jana hai'), null);
+  eq(parseWhen('15th', T).ymd, '2026-12-15'); eq(parseWhen('5th', T).ymd, '2027-01-05'); eq(parseWhen('5th', T, { past: true }).ymd, '2026-12-05'); eq(parseWhen('10/1', T).ymd, '2027-01-10'); eq(parseWhen('on 2026-12-09', T).ymd, '2026-12-09');
+});
+await t('"message yourself": follow-up and note go into the ERP; payment is read back, "ok" records it (linking a matching bank credit); photos sent; balance; hold', async () => {
+  const rows = sRows()(); rows['data:txns'] = [{ id: 'TB1', date: TODAY, type: 'receipt', account: 'mm', amount: 7000, importDesc: 'UPI/RAMESH TRADERS/123', createdAt: 'x' }];
+  const writes = []; const erpWriter = { update: async (key, change) => { const next = change(rows[key] || []); if (!next) return false; rows[key] = next; writes.push(key); return true; }, addOrder: async () => true };
+  const b = await fetchStub(() => build({ cfg: cfgBase({ ...SP, dayPlan: true }), rowsFn: () => rows, erpWriter }));
+  await fetchStub(() => b.agent.tick());
+  const own = b.cfg.ownerPhone, me = text => fetchStub(() => b.agent.handleInbound({ phone: own, text, ts: b.clock.t, fromMe: true, selfChat: true })), last = () => b.transport.sent.at(-1).text;
+  let r = await me('follow up Regular Ramesh'); eq(r.action, 'self-unclear', 'no date: asked'); ok(/On which date/.test(b.transport.sent.at(-1).text));
+  r = await me('follow up ramesh 3 din baad: bill bheja'); eq(r.action, 'self-followup');
+  const fu = rows['data:followups'][0]; eq([fu.partyId, fu.followUpDate, fu.wa, fu.type, fu.response], ['R', addDays(TODAY, 3), true, 'payment', 'bill bheja']); ok(/follow-up set: \*Regular Ramesh\*/.test(last()), last());
+  r = await me('follow up Zzz Nobody kal'); eq(r.action, 'self-unclear'); ok(/No party called/.test(last()), last());
+  r = await me('follow up Ramesh Kamal kal'); eq(r.action, 'self-unclear'); ok(/\*1\* — /.test(last()), last()); r = await me('1'); eq(r.action, 'self-followup', 'a number picks the party');
+  r = await me('note old om: diwali ke baad'); eq(r.action, 'self-note'); eq([rows['data:followups'][0].partyId, rows['data:followups'][0].tags[0]], ['O', 'note']);
+  // payment: "mm 7000" after Ramesh's screenshot → matches the unlinked MM bank credit → linked, not added twice
+  b.store.st.payTold.pr = b.clock.t; await b.agent.handleInbound({ phone: '919811100001', text: '', media: 'photo', ts: b.clock.t }); ok(/\*mm <amount>\*/.test(b.transport.sent.filter(m => m.phone === (b.cfg.alertPhone || own)).at(-1).text), 'the screenshot alert says how to record it');
+  const nTx = rows['data:txns'].length;
+  r = await me('mm 7000'); eq(r.action, 'self-pay-check'); ok(/Regular Ramesh/.test(last()) && /linked/.test(last()) && /Reply \*ok\*/.test(last()), last()); eq(writes.filter(k => k === 'data:txns').length, 0, 'nothing written before ok');
+  r = await me('ok'); eq(r.action, 'self-pay-saved'); eq(rows['data:txns'].length, nTx, 'linked, not added');
+  const tb = rows['data:txns'].find(t => t.id === 'TB1'); eq([tb.type, tb.partyId], ['party_payment', 'R']); const pm = rows['data:payments'][0]; eq([pm.txnId, pm.partyId, pm.amount, pm.account], ['TB1', 'R', 7000, 'mm']); ok(/Recorded: \*₹7,000\*/.test(last()), last());
+  r = await me('upkaran 1500 old om kal'); eq(r.action, 'self-pay-check'); r = await me('cancel'); eq(r.action, 'self-cancel'); eq(rows['data:payments'].length, 5, 'cancel saves nothing');
+  r = await me('cash 1500 old om kal'); r = await me('ok'); eq(r.action, 'self-pay-saved'); const t2 = rows['data:txns'][0]; eq([t2.type, t2.account, t2.amount, t2.partyId, t2.date], ['party_payment', 'cash', 1500, 'O', addDays(TODAY, -1)]); eq(rows['data:payments'][0].txnId, t2.id);
+  // photos, balance, hold
+  r = await me('send gas stove photos to regular ramesh'); eq(r.action, 'self-photos'); ok(r.n >= 2, JSON.stringify(r)); ok(b.transport.sent.filter(m => m.phone === '919811100001' && m.image).length >= 2 || b.store.st.log.filter(e => e.phone === '919811100001' && e.kind === 'card').length >= 2, 'cards to Ramesh');
+  r = await me('balance old om'); eq(r.action, 'self-balance'); ok(/Old Om/.test(last()) && /Balance/.test(last()) && /Last payment: ₹1,500/.test(last()), last());
+  r = await me('hold old om till ' + '15 ' + ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'][+addDays(TODAY, 20).slice(5, 7) - 1]); eq(r.action, 'self-hold'); ok(b.store.st.holds['payment:O'].until && b.store.st.holds['sales:O'].until);
+  r = await me('stop old om'); ok(b.store.st.holds['payment:O'].stop); r = await me('unhold old om'); ok(!b.store.st.holds['payment:O']);
+  r = await me('help'); ok(/follow up/.test(last()) && /mm 5000/.test(last()), last());
+});
 await t('a Sales Order made in the app goes to the dispatch group once; existing orders are not re-sent; a missing group is reported to you', async () => {
   let orders = [{ id: 'O0', date: TODAY, partyId: 'R', partyName: 'Regular Ramesh', items: [{ itemId: 'G1', itemName: 'Butterfly', qty: 1, rate: 2400 }], total: 2400, status: 'pending', createdAt: new Date(TUE_11 - 3600e3).toISOString() }];
   const b = await build({ cfg: cfgBase({ ...SP, dayPlan: true }), rowsFn: orderRows(() => orders) }); await b.agent.tick();

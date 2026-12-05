@@ -8,9 +8,10 @@ import { ist } from './time.js';
 import { createCalendar, addDays } from './calendar.js';
 import { THANKS_VARIANT, fill } from './variants.js';
 import { createSalesBook } from './sales.js';
-import { sanitizeSales, understandSales, matchProducts, fillT, displayName, isNotNow, variantLabel } from '../../src/salesKit.mjs';
+import { sanitizeSales, understandSales, matchProducts, matchCategory, fillT, displayName, isNotNow, variantLabel } from '../../src/salesKit.mjs';
 import { normText } from '../../src/agentRules.mjs';
-import { parseOrderText, describeParsed, orderReady } from '../../src/orderText.mjs';
+import { parseOrderText, describeParsed, orderReady, matchParty } from '../../src/orderText.mjs';
+import { parseCommand } from './selfCommands.js';
 import { billsPdf } from './billsPdf.js';
 
 export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, erpWriter = null, now = () => Date.now(), rnd = Math.random, log = () => {} }) {
@@ -296,7 +297,15 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
   }
 
   // ── WhatsApp "message yourself": order … / ok / cancel / status / pause / resume / help
-  const HELP = 'Agent commands (type here, in "message yourself"):\n• *order* — first line the party, then one item per line:\n  order Mahaveer Balod\n  TNT plating 4\n  commander brass 2 peti @1025\n  I read it back; reply *ok* to save it as a Sales Order (it then goes to the dispatch group), *cancel* to drop it.\n• *status* — today\'s numbers\n• *pause* / *resume* — stop / restart all customer messages\n• *help* — this list';
+  const HELP = ['Agent commands — type them here, in "message yourself" (anything else here is left alone):',
+    '🧾 *order* — first line the party, then one item per line:\n  order Mahaveer Balod\n  TNT plating 4\n  commander brass 2 peti @1025\n  → I read it back; *ok* saves it (and sends it to the dispatch group), *cancel* drops it',
+    '💰 *mm 5000* / *upkaran 5000* / *cash 5000* — record a payment (right after a screenshot alert: that customer; else add the name: *mm 5000 Mahaveer kal*) → read back, then *ok*',
+    '📅 *follow up Mahaveer 10 dec* — payment WhatsApp on that day (kal / monday / 5 din baad work too); *sales follow up …* for a sales check-in; add *: note* at the end',
+    '📸 *send gas stove photos to Mahaveer* / *Mahaveer ko cooker ki photo bhejo* — product cards with their rates, sent now',
+    '📝 *note Mahaveer: diwali ke baad dega* — saved in the party\'s follow-up history',
+    '📒 *balance Mahaveer* — balance, unpaid bills, last payment, notes',
+    '⏸ *hold Mahaveer 7 din* (or *till 15 dec*) · *stop Mahaveer* · *unhold Mahaveer* — their reminders and check-ins',
+    '⚙️ *status* · *pause* / *resume* (all customer messages) · *help*'].join('\n\n');
   async function handleSelfChat({ phone, text }) {
     const t = String(text || '').trim(), lo = t.toLowerCase();
     const say = msg => deliver({ phone, text: msg, kind: 'owner' });
@@ -306,8 +315,10 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     if (/^(pause|stop agent|rok do)$/.test(lo)) { st.paused = true; save(); await say('⏸ Agent paused. Send "resume" to start again.'); return { action: 'self-pause' }; }
     if (/^(resume|start agent|chalu)$/.test(lo)) { st.paused = false; failures = 0; save(); await say('▶️ Agent resumed.'); return { action: 'self-resume' }; }
     const P = st.pendingOrder && now() - st.pendingOrder.ts < 60 * 60000 ? st.pendingOrder : null;
-    if (P && /^(ok|okay|haan|han|yes|save|confirm|done|theek|thik)\b/.test(lo)) return saveOrder(P, say);
-    if (P && /^(cancel|no|nahi|nhi|chhodo|drop)\b/.test(lo)) { st.pendingOrder = null; save(); await say('❌ Dropped. Nothing was saved.'); return { action: 'self-cancel' }; }
+    const Q = st.pendingPay && now() - st.pendingPay.ts < 60 * 60000 ? st.pendingPay : null;
+    const latest = P && Q ? (Q.ts > P.ts ? 'pay' : 'order') : Q ? 'pay' : P ? 'order' : null;   // "ok" answers the last read-back
+    if (latest && /^(ok|okay|haan|han|yes|save|confirm|done|theek|thik)\b/.test(lo)) return latest === 'pay' ? savePay(Q, say) : saveOrder(P, say);
+    if (latest && /^(cancel|no|nahi|nhi|chhodo|drop)\b/.test(lo)) { if (latest === 'pay') st.pendingPay = null; else st.pendingOrder = null; save(); await say('❌ Dropped. Nothing was saved.'); return { action: 'self-cancel' }; }
     if (/^(order|sales order|so)\b/i.test(t)) {
       await refresh(true);
       const S = erp.state, freq = {};
@@ -321,6 +332,10 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       await say(`🧾 Sales order — please check:\n${describeParsed(r, inr)}\n\nReply *ok* to save it${to.length && oa.on !== false ? ' and send it to ' + to.join(', ') : ''}, or *cancel*.`);
       return { action: 'self-order-check' };
     }
+    const pick = st.pendingPick && now() - st.pendingPick.ts < 30 * 60000 && /^[1-4]$/.test(lo) ? st.pendingPick : null;   // "2" = the 2nd party of "which party?"
+    if (pick) { await refresh(true); const party = erp.state.parties.find(p => p.id === pick.ids[+lo - 1]); if (party) return runCommand(pick.c, say, party); }
+    const c = parseCommand(t, { todayYmd: ist(now()).ymd });
+    if (c) return runCommand(c, say);
     return { action: 'self' };                                   // your own notes: left alone
   }
   async function saveOrder(P, say) {
@@ -343,6 +358,150 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     await say(`✅ Saved: Sales Order for *${party.name}* — ${inr(total)}${transportName ? ' · ' + transportName : ''}. It is in the ERP under Orders (pending).`);
     await refresh(true); await sendOrderAlerts();
     return { action: 'self-order-saved', orderId: order.id };
+  }
+
+  // ── the other "message yourself" commands (see selfCommands.js): follow-up, photos, payment, note, balance, hold
+  const ACC_NAME = { upkaran: 'Upkaran A/c', mm: 'MM (Mahamaya)', cash: 'Cash', ashi: 'Ashi ICICI' };
+  const dayName = ymd => new Date(ymd + 'T00:00:00Z').toLocaleDateString('en-IN', { weekday: 'short', timeZone: 'UTC' }) + ' ' + fmtDate(ymd);
+  const newId = p => p + now().toString(36).toUpperCase();
+  const customers = () => erp.state.parties.filter(p => p.type !== 'supplier' && p.type !== 'transporter');
+  function findParty(text) {
+    const r = matchParty(text, customers());
+    if (r.party) return { party: r.party };
+    const alts = r.alts.slice(0, 4), label = p => p.name + (p.city && !String(p.name).toLowerCase().includes(String(p.city).toLowerCase()) ? ', ' + p.city : '');
+    return { alts, msg: !text ? '❓ Which party? Add the party name.' : alts.length
+      ? `❓ Which party is "${text}"?\n${alts.map((p, i) => `*${i + 1}* — ${label(p)}`).join('\n')}\nReply with the number, or send it again with the full name.`
+      : `❓ No party called "${text}" in the ERP. Send it again with the name as in the ERP.` };
+  }
+  async function writeErp(key, change, say) {
+    if (!erpWriter) { await say('The agent cannot write to the ERP here (no cloud connection). Please do it in the app.'); return false; }
+    try { return await erpWriter.update(key, change); }
+    catch (e) { await say('⚠️ Could not save: ' + (e.message || e) + '\nNothing was saved.'); return false; }
+  }
+  async function runCommand(c, say, forced = null) {
+    await refresh(true);
+    const today = ist(now()).ymd;
+    if (c.cmd === 'pay' && !c.partyText) {                           // "mm 5000" right after a screenshot alert: that customer
+      const L = st.lastShot && now() - st.lastShot.ts < 2 * 86400000 ? st.lastShot : null;
+      const party = L && erp.state.parties.find(p => p.id === L.partyId);
+      if (!party) { await say('❓ Whose payment? Add the party: e.g. *mm 5000 Mahaveer Balod*'); return { action: 'self-unclear' }; }
+      return askPay({ ...c, ymd: c.ymd || L.ymd }, party, say);
+    }
+    if (c.cmd === 'photos' && (c.unclear || !c.whatText || !c.partyText)) { await say('❓ Write it like: *send gas stove photos to Mahaveer Balod* or *Mahaveer ko cooker ki photo bhejo*'); return { action: 'self-unclear' }; }
+    const f = forced ? { party: forced } : findParty(c.partyText);
+    if (!f.party) { st.pendingPick = f.alts && f.alts.length ? { ts: now(), c, ids: f.alts.map(p => p.id) } : null; save(); await say(f.msg); return { action: 'self-unclear' }; }
+    st.pendingPick = null;
+    const party = f.party;
+    if (c.cmd === 'pay') return askPay(c, party, say);
+    if (c.cmd === 'followup') {
+      if (!c.ymd) { await say(`❓ On which date? e.g. *follow up ${party.name} 10 dec* (or kal / monday / 5 din baad)`); return { action: 'self-unclear' }; }
+      if (c.ymd < today) { await say(`❓ ${fmtDate(c.ymd)} has gone — pick today or a later date.`); return { action: 'self-unclear' }; }
+      if (!normPhone(party.phone)) { await say(`⚠️ ${party.name} has no phone number in the ERP — the follow-up WhatsApp could not go. Add the number first.`); return { action: 'self-unclear' }; }
+      const fu = { id: newId('FU'), partyId: party.id, partyName: party.name, date: today, response: c.note || (c.type === 'sales' ? 'Sales follow-up scheduled' : 'Payment follow-up scheduled'),
+        tags: [c.type === 'sales' ? 'sales-followup' : 'promise'], followUpDate: c.ymd, label: c.type === 'sales' ? 'Sales follow-up' : 'Payment follow-up', type: c.type, status: 'open', wa: true, waText: null, via: 'whatsapp' };
+      if (!await writeErp('data:followups', list => [fu, ...(Array.isArray(list) ? list : [])], say)) return { action: 'self-failed' };
+      event({ ts: now(), type: 'decision', name: party.name, intent: 'followup', note: `Follow-up set from WhatsApp for ${fmtDate(c.ymd)}` });
+      await refresh(true); dirty = true;
+      await say(`✅ ${c.type === 'sales' ? 'Sales' : 'Payment'} follow-up set: *${party.name}* on *${dayName(c.ymd)}*${c.note ? '\nNote: ' + c.note : ''}\nThe WhatsApp is in that day's list for your OK.`);
+      return { action: 'self-followup', id: fu.id };
+    }
+    if (c.cmd === 'note') {
+      if (!c.note) { await say(`❓ Write the note after a colon: *note ${party.name}: diwali ke baad dega*`); return { action: 'self-unclear' }; }
+      const fu = { id: newId('FU'), partyId: party.id, partyName: party.name, date: today, response: c.note, tags: ['note'], followUpDate: null, label: 'Note', type: 'payment', status: 'open', via: 'whatsapp' };
+      if (!await writeErp('data:followups', list => [fu, ...(Array.isArray(list) ? list : [])], say)) return { action: 'self-failed' };
+      await say(`📝 Noted for *${party.name}*: "${c.note}"\n(In the ERP under the party's follow-up history.)`);
+      return { action: 'self-note', id: fu.id };
+    }
+    if (c.cmd === 'balance') { await say(balanceText(party)); return { action: 'self-balance' }; }
+    if (c.cmd === 'hold' || c.cmd === 'stopParty' || c.cmd === 'unhold') {
+      const keys = ['payment:' + party.id, 'sales:' + party.id]; st.holds ||= {};
+      if (c.cmd === 'unhold') { for (const k of keys) delete st.holds[k]; dirty = true; save(); await say(`▶️ ${party.name}: reminders and check-ins are back on their normal days.`); return { action: 'self-unhold' }; }
+      if (c.cmd === 'stopParty') { for (const k of keys) st.holds[k] = { stop: true, at: now(), why: 'Stopped by you on WhatsApp' }; dirty = true; save(); await say(`⏹ ${party.name}: no payment reminders or sales check-ins until you send *unhold ${party.name}*.`); return { action: 'self-stop' }; }
+      const until = c.ymd && c.ymd > today ? c.ymd : addDays(today, 7);
+      for (const k of keys) st.holds[k] = { until, at: now(), why: 'Held by you on WhatsApp' };
+      dirty = true; save();
+      await say(`⏸ ${party.name}: nothing goes to them until *${dayName(until)}*${c.ymd ? '' : ' (7 days — add a date to change it)'}.`);
+      return { action: 'self-hold' };
+    }
+    if (c.cmd === 'photos') {
+      const phone = normPhone(party.phone);
+      if (!phone) { await say(`⚠️ ${party.name} has no phone number in the ERP.`); return { action: 'self-unclear' }; }
+      if (!book) { await say('Product cards are not loaded yet — try again in a minute.'); return { action: 'self-failed' }; }
+      const cat = matchCategory(c.whatText, salesCfg.categories);
+      let items = cat ? book.cardsIn(cat.cat) : [];
+      if (!items.length) { const m = matchProducts(c.whatText, book.cards, salesCfg.categories); items = m.filter(x => x.score >= m[0].score - 1).slice(0, 6).map(x => x.item); }
+      if (!items.length) { await say(`❓ No product card matches "${c.whatText}". Cards that are ready: WhatsApp Agent → Product cards.`); return { action: 'self-unclear' }; }
+      const cand = { kind: 'sales', partyId: party.id, name: party.name, phone };
+      const r = await sendCards({ phone, party, cand, test: !!party.test, items, max: 10 });
+      const conv = ((st.salesConv ||= {})[phone] ||= { cat: null, shown: [] });
+      conv.cat = cat ? cat.cat : (items[0].cat || conv.cat); conv.shown = [...new Set([...(conv.shown || []), ...r.sent.map(it => it.id)])].slice(-60); conv.ts = now(); save();
+      event({ ts: now(), type: 'decision', name: party.name, intent: 'photos', note: `Sent ${r.n} photo(s) on your command: ${c.whatText}` });
+      await say(r.n ? `📸 Sent ${r.n} photo${r.n === 1 ? '' : 's'} to *${party.name}*: ${r.sent.slice(0, r.n).map(displayName).join(', ')}${items.length > r.sent.length ? `\n(${items.length - r.sent.length} more not sent — today's limit for one chat)` : ''}${cfg.mode !== 'live' ? '\n(Agent is not live: nothing actually went.)' : ''}` : `⚠️ The photos could not be sent to ${party.name}.`);
+      return { action: 'self-photos', n: r.n };
+    }
+    return { action: 'self' };
+  }
+  function balanceText(party) {
+    const bal = erp.getCustomerBal(party.id), bills = erp.getPartyBills(party).filter(b => b.remaining > 0.5).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    const pays = (erp.state.payments || []).filter(x => x.partyId === party.id && x.amount > 0).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    const lastSale = (erp.state.sales || []).filter(x => x.partyId === party.id).sort((a, b) => String(b.date).localeCompare(String(a.date)))[0];
+    const fus = (erp.state.followups || []).filter(x => x.partyId === party.id).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    const nextFu = fus.find(x => x.status === 'open' && x.followUpDate && x.followUpDate >= ist(now()).ymd), lastNote = fus.find(x => x.response);
+    const h = (st.holds || {})['payment:' + party.id];
+    const L = [`📒 *${party.name}*${party.city && !String(party.name).includes(party.city) ? ', ' + party.city : ''}`, `Balance: *${inr(Math.max(0, bal))}*${bal < -0.5 ? ` (advance ${inr(-bal)})` : ''}`];
+    if (bills.length) L.push(`Unpaid bills (${bills.length}):\n` + bills.slice(0, 6).map(b => `• ${fmtDate(b.date)} — ${inr(b.remaining)} (${b.daysSince} din)`).join('\n') + (bills.length > 6 ? `\n• … ${bills.length - 6} more` : ''));
+    if (pays[0]) L.push(`Last payment: ${inr(pays[0].amount)} on ${fmtDate(pays[0].date)}`);
+    if (lastSale) L.push(`Last sale: ${inr(lastSale.total || 0)} on ${fmtDate(lastSale.date)}`);
+    if (nextFu) L.push(`Follow-up: ${fmtDate(nextFu.followUpDate)}`);
+    if (lastNote) L.push(`Last note (${fmtDate(lastNote.date)}): ${String(lastNote.response).slice(0, 120)}`);
+    if (h) L.push(h.stop ? 'Reminders: stopped by you' : `Reminders held till ${fmtDate(h.until)}`);
+    if (!normPhone(party.phone)) L.push('⚠️ No phone number in the ERP');
+    return L.join('\n');
+  }
+  // a payment: read back first (money in the books can't be deleted by the agent), then *ok*
+  async function askPay(c, party, say) {
+    const today = ist(now()).ymd, ymd = c.ymd || today;
+    if (ymd > today) { await say(`❓ ${fmtDate(ymd)} is in the future — a received payment needs today's or an earlier date.`); return { action: 'self-unclear' }; }
+    const near = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) <= 3 * 86400000;
+    const credit = (erp.state.txns || []).find(t => t.type === 'receipt' && !t.partyId && t.account === c.account && Math.abs(t.amount - c.amount) < 0.5 && near(t.date, ymd));
+    const dup = (erp.state.payments || []).find(x => x.partyId === party.id && Math.abs(x.amount - c.amount) < 0.5 && near(x.date, ymd));
+    const bal = erp.getCustomerBal(party.id);
+    st.pendingPay = { ts: now(), partyId: party.id, account: c.account, amount: c.amount, ymd, linkTxnId: credit ? credit.id : null }; save();
+    await say(`💰 Record payment — please check:\nParty: *${party.name}*\n*${inr(c.amount)}* into *${ACC_NAME[c.account]}* on ${dayName(credit ? credit.date : ymd)}\nBalance now ${inr(Math.max(0, bal))} → after ${bal - c.amount < -0.5 ? 'advance ' + inr(c.amount - bal) : inr(bal - c.amount)}` +
+      (credit ? `\n\nThis matches a bank credit already in the books (${fmtDate(credit.date)}${credit.importDesc ? ' — ' + String(credit.importDesc).slice(0, 50) : ''}): it will be *linked* to ${party.name}, not added twice.` : '') +
+      (dup ? `\n\n⚠️ ${inr(dup.amount)} from them on ${fmtDate(dup.date)} is already recorded (${ACC_NAME[dup.account] || dup.account}). Is this a second payment?` : '') +
+      `\n\nReply *ok* to save it, or *cancel*.`);
+    return { action: 'self-pay-check' };
+  }
+  async function savePay(Q, say) {
+    await refresh(true);
+    const party = erp.state.parties.find(p => p.id === Q.partyId);
+    if (!party) { st.pendingPay = null; save(); await say('That party is no longer in the ERP — nothing saved.'); return { action: 'self-pay-failed' }; }
+    const stamp = new Date(now()).toISOString(), note = 'Recorded from WhatsApp';
+    let txnId = null, date = Q.ymd, account = Q.account, amount = Q.amount;
+    if (Q.linkTxnId) {
+      let gone = false;
+      const ok = await writeErp('data:txns', list => { const i = list.findIndex(t => t.id === Q.linkTxnId); if (i < 0 || list[i].partyId) { gone = true; return null; }
+        const t = list[i]; date = t.date; account = t.account; amount = t.amount; txnId = t.id;
+        const next = list.slice(); next[i] = { ...t, type: 'party_payment', partyId: party.id, partyName: party.name, payee: party.name, notes: t.notes || note }; return next; }, say);
+      if (!ok) { if (gone) { st.pendingPay = null; save(); await say('That bank credit was linked or changed meanwhile (in the app?) — nothing saved. Check it in Accounts.'); } return { action: 'self-pay-failed' }; }
+    } else {
+      txnId = newId('TXN');
+      const t = { id: txnId, date, type: 'party_payment', account, amount, payee: party.name, partyId: party.id, partyName: party.name, notes: note, createdAt: stamp, via: 'whatsapp' };
+      if (!await writeErp('data:txns', list => [t, ...(Array.isArray(list) ? list : [])], say)) return { action: 'self-pay-failed' };
+    }
+    const pmt = { id: newId('PMT'), txnId, date, partyId: party.id, partyName: party.name, amount, account, notes: note };
+    if (!await writeErp('data:payments', list => [pmt, ...(Array.isArray(list) ? list : [])], say)) {
+      st.pendingPay = null; save();
+      await say(`⚠️ The Accounts entry was saved but the customer payment record was not — open Accounts in the app and fix ${party.name}'s ${inr(amount)}.`);
+      return { action: 'self-pay-failed' };
+    }
+    st.pendingPay = null; save();
+    event({ ts: now(), type: 'decision', name: party.name, intent: 'payment-recorded', note: `${inr(amount)} into ${ACC_NAME[account]} recorded from WhatsApp` });
+    await refresh(true);
+    const bal = Math.max(0, erp.getCustomerBal(party.id));
+    await say(`✅ Recorded: *${inr(amount)}* from *${party.name}* into ${ACC_NAME[account]} (${fmtDate(date)}). Balance now *${inr(bal)}*.${date >= addDays(ist(now()).ymd, -3) ? '\nThey get the thank-you with the new balance in about 20 minutes.' : ''}`);
+    return { action: 'self-pay-saved', txnId };
   }
 
   // "mil gaya", "sab sahi hai" after a dispatch / "maal mil gaya?" message (4 days): noted, nothing to answer or tell you
@@ -502,10 +661,10 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     return m.length && m[0].score >= 5 && (m.length === 1 || m[0].score > m[1].score) ? m[0].item : null;   // a clear winner only
   }
   const statusItem = sr => { const rec = st.statusMsgs?.[sr.id]; return cardOfItem(rec && rec.itemId) || productIn(sr.caption || (rec && rec.caption)); };
-  async function sendCards({ phone, party, cand, test, items, lead, cat }) {
+  async function sendCards({ phone, party, cand, test, items, lead, cat, max = 0 }) {
     const today = ist(now()).ymd, prof = party && book ? book.profile(party) : null;
     const cardsToday = st.log.filter(e => e.phone === phone && e.kind === 'card' && ist(e.ts).ymd === today).length;
-    const room = Math.max(0, 5 * cfg.maxCards - cardsToday), list = items.slice(0, Math.min(cfg.maxCards, room));
+    const room = Math.max(0, 5 * cfg.maxCards - cardsToday), list = items.slice(0, Math.min(max || cfg.maxCards, room));
     let n = 0;
     for (const it of list) {
       const buf = await photoBuf(it.photos[0]); if (!buf) continue;
@@ -739,7 +898,8 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     if (media && !text) {                                     // a photo / PDF / voice note: most often a payment screenshot — for you to check (no reply)
       st.escalations.push({ ts, partyId: party.id, name: party.name, phone, text: shownIn, note: `Sent a ${media} — maybe a payment screenshot; please check`, done: false });
       event({ ts: now(), type: 'escalation', partyId: party.id, name: party.name, phone, text: shownIn, note: `Sent a ${media} — maybe a payment screenshot; please check`, intent: 'media' });
-      await notifyOwner(`📎 ${party.name} (+${phone}) sent a ${media}. Please check WhatsApp.${about ? '\n' + about : ''}${cand.balance ? `\nOutstanding: ${inr(cand.balance)}` : ''}${media === 'photo' || media === 'document' ? '\n\n' + bankHint(party) : ''}`);
+      if (media === 'photo' || media === 'document') st.lastShot = { partyId: party.id, ts: now(), ymd: ist(ts).ymd };
+      await notifyOwner(`📎 ${party.name} (+${phone}) sent a ${media}. Please check WhatsApp.${about ? '\n' + about : ''}${cand.balance ? `\nOutstanding: ${inr(cand.balance)}` : ''}${media === 'photo' || media === 'document' ? '\n\n' + bankHint(party) + (erpWriter ? `\n\nIf it is a payment, record it here in "message yourself": *upkaran <amount>* or *mm <amount>* (cash / ashi too) — e.g. *mm 5000*` : '') : ''}`);
       save(); return { action: 'handled', intent: 'media', escalated: true };
     }
     const d = await brain.decideReply({ cand, history: st.convos[phone] || [], inbound: text, now: now() });
