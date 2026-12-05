@@ -415,6 +415,12 @@ await t('status: cloud helpers claim atomically and fetch due posts', async () =
   eq(await cloud.claimPost({ id: 7 }), true); await cloud.duePosts(); await cloud.finishPost(7, { status: 'posted' }); await cloud.resetStuckPosts();
   ok(calls[0] === 'PATCH /agent_posts?id=eq.7&status=eq.approved', calls[0]); ok(/status=eq.approved&order=created_at.asc/.test(calls[1]), calls[1]); ok(/status=eq.posting/.test(calls[3]));
 });
+await t('status: 0 minutes between posts lets the whole set go out together, still within the daily limit', async () => {
+  const b = await build({ cfg: cfgBase({ mode: 'live', maxPostsPerDay: 15, statusGapMinutes: 0 }) });
+  const f = fakePosts(Array.from({ length: 16 }, (_, i) => ({ caption: 'p' + i, repeat: { days: [], time: '09:00' }, active: true })));
+  const acts = []; for (let i = 0; i < 17; i++) acts.push((await b.agent.tickStatus(f.cloud, async () => okImg())).action);
+  eq(acts.filter(a => a === 'posted').length, 15); eq(acts.at(-1), 'idle'); eq(b.transport.statuses.length, 15);
+});
 await t('status: a daily set bigger than the daily limit takes turns (least recently posted first, one-time posts before the set)', async () => {
   const rows = [{ id: 1, status: 'approved', repeat: {}, last_day: '2026-12-07' }, { id: 2, status: 'approved', repeat: {}, last_day: null }, { id: 3, status: 'approved', repeat: {}, last_day: '2026-12-06' }, { id: 4, status: 'approved' }];
   const cloud = createCloud({ url: 'https://x.supabase.co', serviceKey: 'k', userId: 'u1', outboxFile: '/x', fetchImpl: async () => ({ ok: true, status: 200, text: async () => JSON.stringify(rows) }) });

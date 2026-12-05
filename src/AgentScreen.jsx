@@ -61,7 +61,7 @@ const LIMIT_FIELDS = [
   ['cycleNudge', 'Regular customers: message at their own usual order time', '1 = yes (e.g. orders every 20 days → day 18)'], ['introGapDays', 'Never bought: introduction every (days)', '0 = never'],
   ['maxCards', 'Product photos per reply', ''], ['slowDays', 'Slow stock: no sale or purchase for (days)', ''], ['leadReplies', 'Answer new numbers (not in parties, not in your phone)', '1 = namaste + photos without rates'], ['salesSharePct', 'Sales share of each day\'s messages (%)', '40 = 2 of every 5; unused slots go to payment'], ['minBalance', 'Skip balances below (₹)', ''],
   ['maxUnansweredPayment', 'Stop after this many unanswered reminders', 'then it asks you to call'],
-  ['maxPostsPerDay', 'Most Status posts a day', '0 turns Status posts off'], ['statusGapMinutes', 'Minutes between Status posts', ''], ['statusAnyTime', 'Post Status at any hour or day', '1 = always open, 0 = only in business hours'],
+  ['maxPostsPerDay', 'Most Status posts a day', '0 turns Status posts off'], ['statusGapMinutes', 'Minutes between Status posts', '0 = everything due goes out together'], ['statusAnyTime', 'Post Status at any hour or day', '1 = always open, 0 = only in business hours'],
   ['autoApproveNext', 'A customer who joins an approved day is approved too', '1 = yes, 0 = it waits for your approval'],
   ['sendRefreshMinutes', 'Re-read payments before sending if data is older than (min)', 'smaller = fresher, more data use'],
 ];

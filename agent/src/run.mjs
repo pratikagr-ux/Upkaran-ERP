@@ -41,7 +41,9 @@ if (!cfg.exportFile && cfg.supabaseUrl && cfg.serviceKey) {
   const cloud = createCloud({ url: cfg.supabaseUrl, serviceKey: cfg.serviceKey, userId: cfg.ownerUserId, outboxFile: cfg.stateDir + 'outbox.jsonl', log });
   let lastCloudErr = '', lastSettingsAt = '', settingsErrLogged = false, statusErrLogged = false, planErrLogged = false, lastPlanJson = '';
   cloud.resetStuckPosts().catch(() => {});
+  let syncing = false;                                   // a round (with a Status burst) can outlast the 20-second timer: never run two at once
   const sync = async () => {
+    if (syncing) return; syncing = true;
     try {
       const cmd = await cloud.takeCommand(); if (cmd) { agent.applyCommand(cmd); log(`command from the app: ${cmd}`); }
       let cs = null;
@@ -57,13 +59,19 @@ if (!cfg.exportFile && cfg.supabaseUrl && cfg.serviceKey) {
         planErrLogged = false;
       } catch (e) { if (!planErrLogged) { log('list sync problem (the rest keeps working):', cloud.missingTables ? 'run the updated supabase/agent_tables.sql' : String(e.message || e).slice(0, 140)); planErrLogged = true; } }
       await cloud.heartbeat(agent.snapshot());
-      try { const r = await agent.tickStatus(cloud); if (['posted', 'would-post', 'failed'].includes(r.action)) log(`status post: ${r.action}${r.viewers ? ' (' + r.viewers + ' people)' : ''}${r.error ? ' — ' + r.error : ''}`); }
+      try {                                                  // Status: one post per round; with 0 minutes between posts, all that are due go out together (a few seconds apart)
+        for (let i = 0; i < 40; i++) {
+          const r = await agent.tickStatus(cloud); if (['posted', 'would-post', 'failed'].includes(r.action)) log(`status post: ${r.action}${r.viewers ? ' (' + r.viewers + ' people)' : ''}${r.error ? ' — ' + r.error : ''}`);
+          if (!['posted', 'would-post', 'failed'].includes(r.action) || cfg.statusGapMinutes > 0) break;
+          await new Promise(res => setTimeout(res, 4000 + Math.random() * 4000));
+        }
+      }
       catch (e) { const m = String(e.message || e); if (!/agent_posts/.test(m) || !statusErrLogged) { log('status check problem (the rest keeps working):', m.slice(0, 140)); statusErrLogged = true; } }
       lastCloudErr = '';
     } catch (e) {
       const m = String(e.message || e);
       if (m !== lastCloudErr) { log('app sync problem (will retry):', cloud.missingTables ? 'the agent tables are missing — run supabase/agent_tables.sql in Supabase' : m); lastCloudErr = m; }
-    }
+    } finally { syncing = false; }
   };
   setInterval(sync, 20000); sync();
 }
