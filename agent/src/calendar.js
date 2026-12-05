@@ -145,7 +145,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       if (h && h.stop) { held.push({ key, kind, partyId: p.id, name: p.name, reason: `${kind === 'payment' ? 'Payment reminders' : 'Sales check-ins'} stopped by you`, resume: true }); return null; }
       if (wa) { held.push({ key, kind, partyId: p.id, name: p.name, reason: `Their message of ${fmtDate(ymdOf(wa.ts))} is waiting for your answer (Needs you)`, resume: false }); return null; }
       let note = null;
-      if (h && h.until && h.until > due) { due = h.until; setOrigin('moved'); note = 'You moved it to ' + fmtDate(h.until); }
+      if (h && h.until && h.until > due) { due = h.until; setOrigin('moved'); note = (h.why ? h.why + ' — next on ' : 'You moved it to ') + fmtDate(h.until); }
       if (ch && quiet > 0) {
         const q = addDays(ymdOf(ch.ts), quiet);
         if (q > due) { due = q; note = `Waiting ${quiet} days after the chat on ${fmtDate(ymdOf(ch.ts))} (${ch.who === 'you' ? 'you messaged them' : 'they messaged'})`; if (q > t0) held.push({ key, kind, partyId: p.id, name: p.name, reason: note, until: q, resume: false }); }

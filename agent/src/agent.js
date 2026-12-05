@@ -8,7 +8,8 @@ import { ist } from './time.js';
 import { createCalendar, addDays } from './calendar.js';
 import { THANKS_VARIANT, fill } from './variants.js';
 import { createSalesBook } from './sales.js';
-import { sanitizeSales, understandSales, matchProducts, fillT, displayName, MENU } from '../../src/salesKit.mjs';
+import { sanitizeSales, understandSales, matchProducts, fillT, displayName, isNotNow, variantLabel } from '../../src/salesKit.mjs';
+import { normText } from '../../src/agentRules.mjs';
 import { billsPdf } from './billsPdf.js';
 
 export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, now = () => Date.now(), rnd = Math.random, log = () => {} }) {
@@ -304,6 +305,31 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
 
   // ── sales conversations: category → photos, "more", a product → closest match, "2" → categories, order → you
   const salesCtx = phone => ({ categories: salesCfg.categories, items: book ? book.readyItems : [], lastCat: (st.salesConv?.[phone] || {}).cat || null });
+  const H = 3600000, convOf = phone => ((st.salesConv ||= {})[phone] ||= { cat: null, shown: [] });
+  // the product being talked about: a Status they replied to, a photo they quoted, a single product we just sent (24 hours)
+  const ctxItem = phone => { const c = st.salesConv?.[phone]; return book && c && c.item && now() - (c.itemTs || 0) < 24 * H ? book.byId.get(c.item) || null : null; };
+  const setCtxItem = (phone, it) => { const c = convOf(phone); c.item = it.id; c.itemTs = now(); c.cat = it.cat; };
+  // its variants with the rates a customer may quote ("1700 wala"): the list rate (as in the Status) and their own last rate
+  const variantRates = (party, it) => { if (!it || !it.group) return []; const pr = party && book ? book.profile(party) : null;
+    return it.variants.flatMap(v => [+v.sale > 0 ? { item: v, rate: +v.sale } : null, pr && pr.lastRate[v.id] ? { item: v, rate: pr.lastRate[v.id] } : null].filter(Boolean)); };
+  // what our last sales message / photo was about (14 days): "Kitni peti bhej dein?" to a lighter customer → Lighter
+  const lastTopic = phone => {
+    for (let i = st.log.length - 1; i >= 0; i--) { const e = st.log[i];
+      if (e.phone !== phone || e.dir !== 'out') continue; if (now() - e.ts > 14 * 86400000) break;
+      if (e.kind !== 'sales' && e.kind !== 'card') continue;
+      const it = e.itemId && book ? book.byId.get(e.itemId) : null;
+      return { ts: e.ts, tpl: e.tpl || null, item: it, cat: e.cat || (it && it.cat) || (e.tpl === 'lighter' ? 'Lighter' : null) };
+    }
+    return null;
+  };
+  // the product a Status was about: the post's item, else the product named in its caption
+  const cardOfItem = id => book && id ? book.cards.find(c => c.id === id || (c.memberIds || []).includes(id)) || null : null;
+  function productIn(caption) {
+    if (!book || !caption) return null;
+    const m = matchProducts(caption, book.cards, salesCfg.categories);
+    return m.length && m[0].score >= 5 && (m.length === 1 || m[0].score > m[1].score) ? m[0].item : null;   // a clear winner only
+  }
+  const statusItem = sr => { const rec = st.statusMsgs?.[sr.id]; return cardOfItem(rec && rec.itemId) || productIn(sr.caption || (rec && rec.caption)); };
   async function sendCards({ phone, party, cand, test, items, lead, cat }) {
     const today = ist(now()).ymd, prof = party && book ? book.profile(party) : null;
     const cardsToday = st.log.filter(e => e.phone === phone && e.kind === 'card' && ist(e.ts).ymd === today).length;
@@ -315,6 +341,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
       if (await deliver({ phone, text: book.cardText(it, rate), kind: 'card', cand, test, media: { type: 'image', buf, label: 'Photo: ' + displayName(it) }, extra: { cat: it.cat, itemId: it.id } })) n++;
     }
     markShown(party?.id, list.map(it => it.id));
+    if (n) { const c = convOf(phone); c.menuAt = now(); if (list.length === 1) setCtxItem(phone, list[0]); }
     return { n, sent: list, full: room < items.length };
   }
   async function salesReply(u, { phone, party, cand, test, lead, text }) {
@@ -323,12 +350,14 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     const say = async (t, kind = 'reply') => { const can = canReply({ phone, now: now(), cfg, st, test }); if (can.ok) await deliver({ phone, text: t, kind, cand, test }); else event({ ts: now(), type: 'reply-blocked', name: party?.name || phone, reason: can.reason }); };
     const who = party ? `${party.name} (+${phone})` : `New number +${phone}`;
     if (u.kind === 'notNow') { await say(fillT(T.notNow, v)); return { intent: 'not_now' }; }
-    if (u.kind === 'categories' || (u.kind === 'more' && !(u.cat || conv.cat))) { await say(fillT(T.categoryList, v)); return { intent: 'categories' }; }
+    if (u.kind === 'categories' || (u.kind === 'more' && !(u.cat || conv.cat))) { await say(fillT(T.categoryList, v)); conv.menuAt = now(); return { intent: 'categories' }; }
     if (u.kind === 'order') {
-      await say(fillT(T.orderAck, v));
-      const what = u.items.length ? u.items.map(displayName).join(' / ') : u.cat || '';
-      const note = `🛒 Order from ${who}:\n"${text}"${what ? `\nLooks like: ${what}` : ''}${u.qty ? ` · qty ${u.qty}` : ''}`;
-      st.escalations.push({ ts: now(), partyId: party?.id, name: party?.name || '+' + phone, phone, text, note: note.split('\n')[0] + (what ? ' — ' + what : ''), done: false });
+      const again = conv.orderAt && now() - conv.orderAt < 24 * H;      // "1700 wala" after "2": one "order noted" a day, you get each detail
+      conv.orderAt = now();
+      if (!again && !lead) await say(fillT(T.orderAck, v));
+      const what = u.variant ? displayName(u.variant) : u.items.length ? u.items.map(displayName).join(' / ') : u.cat || '';
+      const note = `🛒 ${again ? 'More about the order' : 'Order'} from ${who}:\n"${text}"${u.about ? `\n${u.about}` : ''}${what ? `\nLooks like: ${what}` : '\nProduct not clear — please ask them'}${u.qty ? ` · qty ${u.qty}` : ''}${lead ? '\n(New number — the agent did not reply.)' : ''}`;
+      st.escalations.push({ ts: now(), partyId: party?.id, name: party?.name || '+' + phone, phone, text, kind: 'order', note: `🛒 Order: ${what || 'product not clear'}${u.qty ? ' × ' + u.qty : ''}`, done: false });
       event({ ts: now(), type: 'escalation', partyId: party?.id, name: party?.name, phone, text, note: 'Order', intent: 'order' });
       await notifyOwner(note); return { intent: 'order', escalated: true };
     }
@@ -339,7 +368,6 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
       items = book.cardsIn(cat).filter(it => !conv.shown.includes(it.id));
       if (!items.length) {
         if (u.kind === 'more' || conv.shown.length) { await say(fillT(T.noMore, { ...v, category: cat })); return { intent: 'no_more' }; }
-        await say(fillT(T.notFound, v));
         await notifyOwner(`📸 ${who} asked for ${cat} — no product card is ready in that category (WhatsApp Agent → Product cards).\n"${text}"`);
         return { intent: 'no_cards', escalated: true };
       }
@@ -347,7 +375,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     conv.cat = cat;
     const r = await sendCards({ phone, party, cand, test, items, lead, cat });
     conv.shown = [...new Set([...conv.shown, ...r.sent.map(it => it.id)])].slice(-60);
-    if (!r.n) { await say(fillT(T.notFound, v)); await notifyOwner(`📸 ${who} asked: "${text}" — the photos could not be sent.`); return { intent: 'cards_failed', escalated: true }; }
+    if (!r.n) { await notifyOwner(`📸 ${who} asked: "${text}" — the photos could not be sent.`); return { intent: 'cards_failed', escalated: true }; }
     const left = u.kind === 'product' ? 0 : book.cardsIn(cat).filter(it => !conv.shown.includes(it.id)).length;
     const first = r.sent[0];
     await say(fillT(T.afterCards, { ...v, category: cat, n: r.n, moreLine: left ? 'Aur dekhne ke liye *more* likhiye.\n' : '', example: displayName(first).split(' ').slice(0, 3).join(' '), sparesLine: cat === 'Gas Stove' ? T.sparesLine : '' }));
@@ -358,8 +386,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
   const knownButNoCard = text => { if (!book) return null; const m = matchProducts(text, (erp.state.items || []).filter(it => it.active !== false), salesCfg.categories); return m.length ? m[0].item : null; };
 
   // ── new numbers (not in your parties, not saved in your phone): greet, wait, photos without rates, tell you
-  async function handleLead({ phone, text, ts, shownIn }) {
-    if (!cfg.leadReplies || !book) return { action: 'unknown-number' };
+  async function handleLead({ phone, text, ts, shownIn, about = '' }) {
     if (transport?.isSavedContact?.(phone)) return { action: 'saved-contact' };
     const L = ((st.leads ||= {})[phone] ||= { phone, first: ts, texts: [], greeted: 0, alerts: 0 });
     L.texts.push({ ts, text: String(shownIn).slice(0, 300) }); L.texts = L.texts.slice(-10); L.last = ts; L.done = false;
@@ -367,7 +394,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     const today = ist(now()).ymd;
     if (L.alertDay !== today) { L.alertDay = today; L.alerts = 0; }
     const alert = async msg => { if (L.alerts < 5) { L.alerts++; await notifyOwner(msg); } };
-    if (!safe) { await alert(`🆕 +${phone} (not in your parties) wrote:\n"${shownIn}"\nThe agent did not reply (it doesn't have your phone's saved contacts yet).`); save(); return { action: 'lead-told-owner' }; }
+    if (!cfg.leadReplies || !book || !safe) { await alert(`🆕 +${phone} (not in your parties) wrote:\n"${shownIn}"${about ? '\n' + about : ''}\nThe agent did not reply.`); save(); return { action: 'lead-told-owner' }; }
     const u = text ? understandSales(text, { ...salesCtx(phone), lastCat: (st.salesConv?.[phone] || {}).cat || null }) : null;
     const can = canReply({ phone, now: now(), cfg, st });
     if (!L.greeted || ts - L.greeted > 60 * 86400000) {
@@ -433,9 +460,10 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
   // conversation, so the agent waits a few days before its next reminder, and it counts as answering their open question.
   async function handleOwnMessage({ phone, text, ts }) {
     if (!phone || phone === cfg.ownerPhone || phone === cfg.alertPhone) return { action: 'self' };
+    (st.ownerChat ||= {})[phone] = ts;                         // you are talking to them: the agent keeps out of this chat for the rest of the day
     await refresh();
     const party = erp.state.parties.find(p => normPhone(p.phone) === phone);
-    if (!party) return { action: 'unknown-number' };
+    if (!party) { save(); return { action: 'unknown-number' }; }
     st.log.push({ ts, phone, kind: 'manual', dir: 'out', manual: true, mode: cfg.mode, status: 'sent', partyId: party.id, name: party.name, text: String(text || '').slice(0, 500) });
     pushConvo(st, phone, 'you', text, ts);
     for (const e of st.escalations) if (e.phone === phone && !e.done && e.ts <= ts) e.done = true;
@@ -483,16 +511,38 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     return null;
   }
 
-  async function handleInbound({ phone, text = '', ts = now(), fromMe = false, media = null }) {
+  // "ok", "ji", "thik hai", 👍, 🙏 — nothing to answer and nothing to tell you
+  const ACK = new Set(['ok', 'okk', 'okkk', 'okay', 'okey', 'k', 'kk', 'ji', 'jee', 'g', 'haan', 'han', 'ha', 'haa', 'hmm', 'hm', 'thik', 'theek', 'thick', 'hai', 'he', 'thanks', 'thank', 'you', 'thanku', 'thankyou', 'thx', 'tq', 'ty',
+    'dhanyawad', 'dhanyavad', 'dhanyawaad', 'shukriya', 'accha', 'achha', 'acha', 'achchha', 'bhaiya', 'bhai', 'sir', 'namaste', 'namaskar', 'jai', 'shree', 'shri', 'ram', 'radhe', 'sure', 'done', 'ठीक', 'है', 'जी', 'हाँ', 'हां', 'धन्यवाद', 'ओके', 'नमस्ते', 'राम']);
+  const isAck = t => { const n = normText(t); if (!n) return true; const w = n.split(' '); return w.length <= 5 && w.every(x => ACK.has(x)) && !(w.length === 1 && ['hai', 'he', 'you', 'है', 'done'].includes(w[0])); };
+
+  async function handleInbound({ phone, text = '', ts = now(), fromMe = false, media = null, statusReply = null, quoted = null }) {
     if (fromMe) return handleOwnMessage({ phone, text, ts });
     if (cfg.ownerPhone && phone === cfg.ownerPhone) { await ownerCommand(text); return { action: 'owner-command' }; }
     if (cfg.alertPhone && phone === cfg.alertPhone && await ownerCommand(text)) return { action: 'owner-command' };   // your number can also be a (test) customer
     await refresh();
     const party = erp.state.parties.find(p => normPhone(p.phone) === phone);
-    const shownIn = media ? `[${media}]${text ? ' ' + text : ''}` : text;
-    st.log.push({ ts, phone, kind: 'inbound', dir: 'in', mode: cfg.mode, text: shownIn, partyId: party?.id, ...(media ? { media } : {}) });
+    const shownIn = (statusReply ? `[reply to your Status${statusReply.caption ? ': ' + String(statusReply.caption).replace(/\s+/g, ' ').slice(0, 60) : ''}] ` : '') + (media ? `[${media}]${text ? ' ' + text : ''}` : text);
+    st.log.push({ ts, phone, kind: 'inbound', dir: 'in', mode: cfg.mode, text: shownIn, partyId: party?.id, ...(media ? { media } : {}), ...(statusReply ? { statusReply: true } : {}) });
     event({ ts, type: 'message', dir: 'in', phone, name: party?.name, text: shownIn });
-    if (!party) { const r = await handleLead({ phone, text, ts, shownIn }); save(); return r; }   // not in your parties: the new-number flow (or nothing)
+    const quiet = action => { if (party) { pushConvo(st, phone, 'them', shownIn, ts); st.unanswered[phone] = 0; dirty = true; } save(); return { action }; };
+    if (!media && isAck(text)) return quiet('ack');                // "ok", 👍: nothing to answer or tell you
+    // the same message twice within a minute (a double send): one answer
+    const key = (media || '') + '|' + normText(text) + '|' + (statusReply ? statusReply.id : ''), li = (st.lastIn ||= {})[phone];
+    st.lastIn[phone] = { key, ts };
+    if (li && li.key === key && ts - li.ts < 60000) return quiet('duplicate');
+    if (Object.keys(st.lastIn).length > 400) for (const [k, v] of Object.entries(st.lastIn)) if (ts - v.ts > 86400000) delete st.lastIn[k];
+    // you replied in this chat today: it is your conversation — the agent neither answers nor alerts
+    const oc = st.ownerChat?.[phone];
+    if (oc && ist(oc).ymd === ist(ts).ymd) { event({ ts: now(), type: 'decision', name: party?.name || '+' + phone, intent: 'owner-chat', note: 'You are talking to them today — the agent stayed quiet' }); return quiet('owner-chat'); }
+    // a reply to your Status / to a photo: that product is what they are talking about (24 hours)
+    let about = '';
+    if (book && (statusReply || quoted)) {
+      const it = statusReply ? statusItem(statusReply) : productIn(quoted.text);
+      if (it) { setCtxItem(phone, it); about = `${statusReply ? 'Replied to your Status' : 'Replied to the photo'} of *${displayName(it)}*`; }
+      else if (statusReply) about = 'Replied to your Status' + (statusReply.caption ? `: "${String(statusReply.caption).replace(/\s+/g, ' ').slice(0, 80)}"` : '');
+    }
+    if (!party) { const r = await handleLead({ phone, text, ts, shownIn, about }); save(); return r; }   // not in your parties: tell you (or the new-number flow)
     st.unanswered[phone] = 0;
     pushConvo(st, phone, 'them', shownIn, ts);
     dirty = true;                                            // a fresh conversation re-plans their next reminder
@@ -507,36 +557,46 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
         save(); return { action: 'handled', intent: 'paid_confirmed', escalated: false };
       }
     }
-    if (media && !text) {                                     // a photo / PDF / voice note: most often a payment screenshot — for you to check
+    if (media && !text) {                                     // a photo / PDF / voice note: most often a payment screenshot — for you to check (no reply)
       st.escalations.push({ ts, partyId: party.id, name: party.name, phone, text: shownIn, note: `Sent a ${media} — maybe a payment screenshot; please check`, done: false });
       event({ ts: now(), type: 'escalation', partyId: party.id, name: party.name, phone, text: shownIn, note: `Sent a ${media} — maybe a payment screenshot; please check`, intent: 'media' });
-      const can = canReply({ phone, now: now(), cfg, st, test: !!party.test });
-      if (media === 'photo' && can.ok) await deliver({ phone, text: 'Dhanyawad bhaiya 🙏 Hum check karke confirm karte hain.\n— Pratik, Upkaran', kind: 'reply', cand, test: !!party.test });
-      await notifyOwner(`📎 ${party.name} (+${phone}) sent a ${media}. Please check WhatsApp.${cand.balance ? `\nOutstanding: ${inr(cand.balance)}` : ''}${media === 'photo' || media === 'document' ? '\n\n' + bankHint(party) : ''}`);
+      await notifyOwner(`📎 ${party.name} (+${phone}) sent a ${media}. Please check WhatsApp.${about ? '\n' + about : ''}${cand.balance ? `\nOutstanding: ${inr(cand.balance)}` : ''}${media === 'photo' || media === 'document' ? '\n\n' + bankHint(party) : ''}`);
       save(); return { action: 'handled', intent: 'media', escalated: true };
     }
     const d = await brain.decideReply({ cand, history: st.convos[phone] || [], inbound: text, now: now() });
-    // sales talk ("gas stove", "more", "2", a model name, "10 pc order") — unless the message is about payment, a dispute, stop…
-    let su = book && text ? understandSales(text, salesCtx(phone)) : null;
-    const lo = st.lastOut[phone] || {};
-    if (!su && MENU.notNow.test(text) && (lo.sales || 0) > (lo.payment || 0) && now() - lo.sales < 14 * 86400000) su = { kind: 'notNow' };
-    const strong = d.optout || d.wrongNumber || (d.sends || []).length || d.ruleId === 'r-paid' || d.intent === 'paid_claim' || ['escalate', 'stop'].includes(d.ruleAction) || (d.promiseDate && cand.balance >= cfg.minBalance);
-    if (su && !strong) {
+    // sales talk ("gas stove", "more", a model name, "10 pc", "2" on a Status) — unless the message is about payment, a dispute, stop…
+    const lo = st.lastOut[phone] || {}, conv = st.salesConv?.[phone] || {}, item = ctxItem(phone), topic = lastTopic(phone);
+    const menuOpen = !statusReply && now() - (conv.menuAt || 0) < 6 * H;
+    const askQty = !!topic && ['lighter', 'cycle'].includes(topic.tpl) && now() - topic.ts < 3 * 86400000;
+    let su = book && text ? understandSales(text, { ...salesCtx(phone), lastCat: conv.cat || (topic && topic.cat) || null, menuOpen, item, askQty, variantRates: variantRates(party, item) }) : null;
+    if (su && su.kind === 'order' && !su.items.length && topic) { if (topic.item) su.items = [topic.item]; su.cat ||= topic.cat; }
+    if (su) su.about = about;
+    const salesTalk = ((lo.sales || 0) > (lo.payment || 0) && now() - lo.sales < 14 * 86400000) || !!item || menuOpen;
+    if (!su && salesTalk && isNotNow(text)) su = { kind: 'notNow' };
+    const hard = d.optout || d.wrongNumber || (d.sends || []).length || d.ruleId === 'r-paid' || d.intent === 'paid_claim' || ['escalate', 'stop'].includes(d.ruleAction);
+    const strong = hard || (d.promiseDate && cand.balance >= cfg.minBalance);
+    // while a payment question or complaint of theirs waits for you (24 h), no product photos: you answer
+    const openIssue = st.escalations.some(e => e.phone === phone && !e.done && !['order', 'product'].includes(e.kind) && now() - e.ts < 24 * H);
+    const photosAsked = su && ['product', 'category', 'more', 'categories'].includes(su.kind);
+    if (su && !(su.kind === 'order' ? hard : strong) && !(openIssue && photosAsked)) {
+      if (su.kind === 'notNow') {                                // "abhi to hai": no alert; the next check-in moves a full round later
+        const until = addDays(ist(now()).ymd, cfg.salesGapDays || 15), k = 'sales:' + party.id, h = (st.holds ||= {})[k];
+        if (!(h && (h.stop || (h.until && h.until >= until)))) st.holds[k] = { until, at: now(), why: `Said "${String(text).slice(0, 40)}"` };
+      }
       const r = await salesReply(su, { phone, party, cand, test: !!party.test, lead: false, text });
       event({ ts: now(), type: 'decision', name: party.name, intent: 'sales: ' + r.intent, note: String(text).slice(0, 120) });
       save(); return { action: 'handled', intent: r.intent, escalated: !!r.escalated, sales: true };
     }
     if (!strong && text && d.intent === 'other') {
       const it = knownButNoCard(text);
-      if (it) {
-        const can = canReply({ phone, now: now(), cfg, st, test: !!party.test });
-        if (can.ok) await deliver({ phone, text: fillT(book.T.notFound, {}), kind: 'reply', cand, test: !!party.test });
-        await notifyOwner(`📸 ${party.name} (+${phone}) asked about *${displayName(it)}* — it has no product card yet (photo + description).\n"${text}"`);
-        st.escalations.push({ ts, partyId: party.id, name: party.name, phone, text, note: `Asked about ${displayName(it)} — no product card yet`, done: false });
+      if (it && !openIssue) {                                    // a product without a photo yet: you are told, the customer gets no "we'll check" line
+        await notifyOwner(`📸 ${party.name} (+${phone}) asked about *${displayName(it)}* — it has no product card yet (photo + description). Please reply yourself.\n"${text}"`);
+        st.escalations.push({ ts, partyId: party.id, name: party.name, phone, text, kind: 'product', note: `Asked about ${displayName(it)} — no product card yet`, done: false });
         save(); return { action: 'handled', intent: 'no_card', escalated: true };
       }
       noteUnknown(party, phone, text);
     }
+    if (about) d.note = (d.note ? d.note + ' — ' : '') + about;
     event({ ts: now(), type: 'decision', name: party.name, intent: d.intent, rule: d.rule, promiseDate: d.promiseDate, escalate: d.escalate, note: d.note });
     if (d.optout && !st.optouts.includes(phone)) st.optouts.push(phone);
     if (d.wrongNumber) {
@@ -561,7 +621,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     }
     const problems = [];
     for (const x of d.sends || []) { const why = await sendExtra(x, { phone, party, cand, test: !!party.test }); if (why) problems.push(why); }
-    if (problems.length) { d.escalate = true; d.note = (d.note ? d.note + ' — ' : '') + problems.join('; '); if (!d.reply) { const can = canReply({ phone, now: now(), cfg, st, test: !!party.test }); if (can.ok) await deliver({ phone, text: CANNED_CHECK, kind: 'reply', cand, test: !!party.test }); } }
+    if (problems.length) { d.escalate = true; d.note = (d.note ? d.note + ' — ' : '') + problems.join('; '); }
     if (d.escalate) {
       st.escalations.push({ ts, partyId: party.id, name: party.name, phone, text, note: d.note, done: false });
       event({ ts: now(), type: 'escalation', partyId: party.id, name: party.name, phone, text, note: d.note, intent: d.intent });
@@ -571,7 +631,6 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     return { action: 'handled', intent: d.intent, escalated: d.escalate, replied: !!d.reply, sent: (d.sends || []).map(x => x.type) };
   }
 
-  const CANNED_CHECK = 'Dhanyawad bhaiya 🙏 Hum thodi der mein bhejte hain.\n— Pratik, Upkaran';
 
   async function maybeSummary() {
     const t = ist(now());
@@ -614,8 +673,13 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
       const type = (res.headers && res.headers.get && res.headers.get('content-type')) || ''; if (type && !/^image\//.test(type)) throw new Error('that link is not an image');
       buf = Buffer.from(await res.arrayBuffer()); if (buf.length > 8000000) throw new Error('the image is over 8 MB');
     } catch (e) { return fail('Could not download the photo: ' + (e.message || e)); }
-    try { await transport.sendStatus({ image: buf, caption, jids: phones.map(jidOf) }); }
+    let msgId = null;
+    try { msgId = await transport.sendStatus({ image: buf, caption, jids: phones.map(jidOf) }); }
     catch (e) { return fail('WhatsApp did not accept the post: ' + (e.message || e)); }
+    if (msgId) {                                               // a reply to this Status is about its product
+      const m = (st.statusMsgs ||= {}); m[msgId] = { ts: now(), postId: post.id, itemId: post.item_id || null, caption: caption.slice(0, 300) };
+      for (const [k, v] of Object.entries(m)) if (now() - v.ts > 3 * 86400000) delete m[k];
+    }
     await done('posted', { viewers: phones.length, posted_at: iso() });
     st.statusLog.push({ ts: now(), mode: cfg.mode }); event({ ts: now(), type: 'status', status: 'posted', text: caption, postId: post.id, viewers: phones.length, mode: cfg.mode }); save();
     return { action: 'posted', viewers: phones.length };

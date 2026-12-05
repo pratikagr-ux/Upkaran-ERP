@@ -33,9 +33,7 @@ const decideTool = {
 
 const CANNED = {
   stop: 'Theek hai bhaiya, aage se hum message nahi bhejenge. Dhanyawad 🙏\n— Pratik, Upkaran',
-  checking: 'Dhanyawad bhaiya 🙏 Hum check karke aapko batate hain.\n— Pratik, Upkaran',
   promise: d => `Dhanyawad bhaiya 🙏 ${fmtDate(d)} ko payment ka intezaar rahega.\n— Pratik, Upkaran`,
-  order: 'Ji bhaiya 🙏 Bataiye kya chahiye, hum abhi check karke batate hain.\n— Pratik, Upkaran',
 };
 
 export function createBrain({ cfg, erp, client = null }) {
@@ -178,11 +176,11 @@ export function createBrain({ cfg, erp, client = null }) {
       d.reply = t && checkDraft(t, cand).ok ? t : CANNED.promise(raw.promise_date);
       return d;
     }
-    if (raw.intent === 'order_interest' && !needsOwner(inbound)) { d.reply = CANNED.order; d.escalate = true; d.note = 'Customer is interested in ordering: ' + d.note; return d; }
+    if (raw.intent === 'order_interest' && !needsOwner(inbound)) { d.escalate = true; d.note = 'Customer is interested in ordering: ' + d.note; return d; }
     if (raw.intent === 'thanks' && !needsOwner(inbound)) return d;
-    // everything else is for Pratik: acknowledge politely with a fixed line, never argue or explain
+    // everything else is for Pratik: no "we'll check and tell you" line — he is told and answers himself
     d.escalate = true;
-    if (ownerMatters) d.reply = CANNED.checking;
+    if (ownerMatters) d.note = d.note || 'Needs your reply';
     return d;
   }
   return { composeOutreach, decideReply, templateOutreach, canned: CANNED, hasAI: !!ai, setErp: e => { E = e; },

@@ -21,7 +21,6 @@ export const DEFAULT_SALES_TEMPLATES = {
   sparesLine: '\n\nGas stove ke spares bhi milte hain (burner, knob, pipe…) — *spares* likhiye.',
   categoryList: 'Ji bhaiya 🙏 Hamare paas yeh sab hai:\n{categories}\n\nJo dekhna ho uska naam likh dijiye.\n— Pratik, Upkaran',
   noMore: 'Ji bhaiya, {category} ke abhi itne hi model hain 🙏 Dusri category dekhni ho to naam likhiye:\n{categoryWords}\n— Pratik, Upkaran',
-  notFound: 'Ji bhaiya 🙏 Hum check karke iski photo bhejte hain.\n— Pratik, Upkaran',
   notNow: 'Theek hai bhaiya 🙏 Jab bhi zarurat ho, bas ek message kar dijiye.\n— Pratik, Upkaran',
   orderAck: 'Ji bhaiya 🙏 Order note kar liya hai. Pratik confirm karke batayenge.\n— Pratik, Upkaran',
   leadGreet: 'Namaste 🙏 Upkaran (Raipur) se Pratik. Bataiye, aap kahan se bol rahe hain aur kya requirement hai?',
@@ -34,7 +33,7 @@ export const SALES_TEMPLATE_LABELS = {
   lighter: 'Lighter customers (every 15 days)', cycle: 'Regular customer: their usual order time', intro: 'Never bought (introduction, once a month)',
   winback: 'Win-back (90+ days; you pick it case by case)', recommend: 'Recommendation (photo caption, regular buyers)', newArrival: 'New arrival (photo caption)',
   card: 'Product photo caption', afterCards: 'After the photos', sparesLine: 'Gas stove spares line', categoryList: 'Reply to "2" / "kya kya hai"',
-  noMore: 'No more models in that category', notFound: 'Product not found (you are told)', notNow: 'Reply to "abhi nahi chahiye" (after a sales message)', orderAck: 'Order received (you are told)',
+  noMore: 'No more models in that category', notNow: 'Reply to "abhi nahi chahiye" (after a sales message)', orderAck: 'Order received (you are told)',
   leadGreet: 'New number: first reply', leadRange: 'New number: after photos', orderLine: 'Line added to payment reminders',
   exploreLine: 'Last line of every payment reminder (product words to write back)',
 };
@@ -90,7 +89,7 @@ export function activeSeasons(ymd, seasons) {
   return (seasons || []).filter(s => s.from <= s.to ? md >= s.from && md <= s.to : md >= s.from || md <= s.to);
 }
 
-const normText = s => ' ' + String(s || '').toLowerCase().replace(/[^a-z0-9ऀ-ॿ]+/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
+const normText = s => ' ' + String(s || '').toLowerCase().replace(/(\d)\s+(kg|ltr|l|w)\b/g, '$1$2').replace(/[^a-z0-9ऀ-ॿ]+/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
 const hasWord = (t, kw) => { const k = normText(kw).trim(); return !!k && t.includes(' ' + k + ' '); };
 
 // The best category for a message (longest keyword found), or null.
@@ -151,43 +150,76 @@ export function matchProducts(text, items, categories) {
   const out = [];
   for (const it of items || []) {
     const toks = new Set(itemNames(it).flatMap(tokensOf));
-    let score = 0, hits = 0;
+    let score = 0, hits = 0, wordHit = false;          // a bare number ("2") never picks a product on its own: "2 baar" is not "2 Burner"
     for (const w of specific) {
-      if (toks.has(w)) { score += /\d/.test(w) ? 2 : Math.min(4, w.length / 2); hits++; }
-      else if (w.length >= 4 && [...toks].some(x => x.length >= 4 && (x.startsWith(w) || w.startsWith(x)))) { score += 1; hits++; }
+      if (toks.has(w)) { score += /\d/.test(w) ? 2 : Math.min(4, w.length / 2); hits++; if (!PURE_NUM.test(w)) wordHit = true; }
+      else if (w.length >= 4 && !PURE_NUM.test(w) && [...toks].some(x => x.length >= 4 && (x.startsWith(w) || w.startsWith(x)))) { score += 1; hits++; wordHit = true; }
     }
-    for (const w of words) if (catWords.has(w) && toks.has(w)) score += 0.5;
-    if (hits) out.push({ item: it, score });
+    for (const w of words) if (catWords.has(w) && toks.has(w)) { score += 0.5; if (!PURE_NUM.test(w)) wordHit = true; }
+    if (hits && wordHit) out.push({ item: it, score });
   }
   return out.filter(x => x.score >= 2).sort((a, b) => b.score - a.score);
 }
+const PURE_NUM = /^\d+(\.\d+)?$/;
+// "rate kya hai?", "iska price batao": nothing but a rate question
+const RATE_FILLER = / (rate|price|kitne|kitna|ka|ki|ke|kimat|keemat|daam|dam|kya|hai|he|batao|bataiye|bata|dijiye|do|bhai|bhaiya|ji|sir|iska|iski|iske|is|ye|yeh|wala|wali|रेट|कीमत|दाम|क्या|है|का|की)(?= )/g;
 
 // Menu words at the end of every sales message
 export const MENU = {
-  more: /^\s*(more|mor|aur|aur dikhao|aur bhejo|aur model|aur models|next|aage|1)\s*[.!]*\s*$/i,
-  categories: /^\s*(2|category|categories|list|dusri|dusri category|aur kya hai|kya kya hai|kya kya milta hai|range)\s*[.!?]*\s*$/i,
+  // "1" / "2" are menu words only right after we sent photos or a sales message (ctx.menuOpen); otherwise a number is a quantity
+  more: /^\s*(more|mor|aur|aur dikhao|aur bhejo|aur model|aur models|next|aage)\s*[.!]*\s*$/i,
+  categories: /^\s*(category|categories|list|dusri|dusri category|aur kya hai|kya kya hai|kya kya milta hai|range)\s*[.!?]*\s*$/i,
   order: /\b(order|ordr|odar|booking)\b|ऑर्डर|आर्डर/i,
-  qty: /\b(\d{1,4})\s*(pc|pcs|piece|pieces|peti|nag|box|dozen|darjan)\b/i,
-  rate: /\b(rate|price|kitne ka|kitna ka|kimat|keemat|daam|dam)\b/i,
-  notNow: /\b(abhi nahi|abhi nhi|nahi chahiye|nhi chahiye|zarurat nahi|jarurat nahi|zaroorat nahi|baad me|baad mein|stock hai|maal hai abhi)\b/i,
+  qty: /\b(\d{1,4})\s*(pc|pcs|piece|pieces|peti|pety|nag|box|dozen|darjan|set|sets|carton|kart[oa]n)\b|(\d{1,4})\s*(नग|पेटी|पीस)/i,
+  rate: /\b(rate|price|kitne ka|kitna ka|kimat|keemat|daam|dam)\b|रेट|कीमत|दाम/i,
+  notNow: /\b(abhi nahi|abhi nhi|abhi nai|nahi chahiye|nhi chahiye|nahi chaiye|nhi chaiye|zarurat nahi|jarurat nahi|zaroorat nahi|jarurat nhi|zarurat nhi|baad me|baad mein|bad me|stock hai|maal hai abhi|abhi to hai|abhi toh hai|abhi hai|abhi rakha hai|pada hai|padi hai|pade hai|nahi lagega|nahi lagegi|nhi lagega|nhi lagegi|bata denge|bata dunga|bata deta|batate hai|batayenge|batata hu|batata hun|filhal nahi|filhaal nahi|not now|later|abhi bas|abhi rehne do|rehne do)\b|अभी नहीं|अभी है|अभी तो है|बाद में|जरूरत नहीं|ज़रूरत नहीं|नहीं चाहिए|बता देंगे|बता दूंगा/i,
 };
+// "abhi to hai ji", "baad mein": not now — but "stock hai kya?" is a question, not a no
+export const isNotNow = t => MENU.notNow.test(String(t || '')) && !/\b(kya|kyaa|kitna|kitne)\b|\?|क्या/i.test(String(t || ''));
+// "bhej dijiye 2", "4 ko 2 karke bhej dijiye": an order verb with a quantity
+const ORDER_VERB = /\b(bhej dijiye|bhej dijie|bhej dijiyega|bhej dena|bhej do|bhejo|bhejiye|bhejna|bhijwa dijiye|bhijwa do|de dijiye|de dena|chahiye|chaiye|chahie|lagega|lagegi|lagenge|rakh dijiye|rakh dena|pack kar|packing kar|dispatch)\b|भेज दीजिए|भेज दो|भेजिए|चाहिए|लगेगा|लगेंगे/i;
+// numbers that can be a quantity: 1–999, not part of a size, weight, burner count, amount or date
+function qtyNumbers(t) {
+  const out = [], re = /(^|[^\d.₹/-])(\d{1,3})(?![\d.,/:-])(\s*([a-z\u0900-\u097f]+))?/gi;
+  let m;
+  while ((m = re.exec(t))) {
+    const unit = String(m[4] || '').toLowerCase();
+    if (/^(b|burner|burners|ltr|lt|l|litre|liter|kg|g|gm|w|watt|mm|cm|inch|rs|rupay|rupaye|rupee|rupees|din|days|day|tarikh|baje|bje|baar|bar|time|times|saal|mahina|mahine|hafte|ka|ki|ke|%|ltr\w*|बर्नर|लीटर|किलो|रुपये|दिन|बार)$/.test(unit)) continue;
+    if (/₹|rs\.?\s*$/i.test(t.slice(0, m.index + m[1].length))) continue;
+    out.push(+m[2]);
+  }
+  return out;
+}
 
-// What a sales reply means. ctx: { categories, items (ready ones), lastCat }
-// → { kind: 'more'|'categories'|'order'|'product'|'category', cat?, items?, qty? } or null
+// What a sales reply means. ctx: { categories, items (ready ones), lastCat, menuOpen, item (the product being talked about:
+// a Status they replied to, a photo we just sent), variantRates [{item, rate}] (that product's variants with their rates) }
+// → { kind: 'more'|'categories'|'order'|'product'|'category'|'notNow', cat?, items?, qty?, variant? } or null
 export function understandSales(text, ctx) {
   const t = String(text || '').trim();
   if (!t) return null;
+  const bare = t.match(/^\s*(\d{1,3})\s*[.!]*\s*$/);
+  if (ctx.menuOpen && bare && bare[1] === '1') return { kind: 'more', cat: ctx.lastCat || null };
+  if (ctx.menuOpen && bare && bare[1] === '2') return { kind: 'categories' };
   if (MENU.more.test(t)) return { kind: 'more', cat: ctx.lastCat || null };
   if (MENU.categories.test(t)) return { kind: 'categories' };
   const prods = matchProducts(t, ctx.items, ctx.categories), c = matchCategory(t, ctx.categories);
-  const qty = (t.match(MENU.qty) || [])[1];
-  if ((MENU.order.test(t) || qty) && (prods.length || c || ctx.lastCat)) return { kind: 'order', items: prods.slice(0, 3).map(x => x.item), cat: c ? c.cat : ctx.lastCat || null, qty: qty ? +qty : null };
+  const unitQty = t.match(MENU.qty), nums = qtyNumbers(t);
+  // "1700 wala": the variant of the product being talked about whose rate is 1700
+  const variant = ctx.item && (ctx.variantRates || []).length ? (t.match(/\d{3,6}/g) || []).map(Number).map(n => ctx.variantRates.find(v => v.rate && Math.abs(v.rate - n) <= 1)).find(Boolean) || null : null;
+  const qtyList = nums.filter(n => !variant || Math.abs(n - variant.rate) > 1);
+  const qty = unitQty ? +(unitQty[1] || unitQty[3]) : qtyList.length === 1 ? qtyList[0] : null;
+  const ctxItems = prods.length ? prods.slice(0, 3).map(x => x.item) : variant ? [variant.item] : ctx.item ? [ctx.item] : [];
+  const order = (extra = {}) => ({ kind: 'order', items: ctxItems, cat: c ? c.cat : ctx.item ? ctx.item.cat : ctx.lastCat || null, qty, ...(variant ? { variant: variant.item } : {}), ...extra });
+  if (MENU.order.test(t) || unitQty) return order();
+  if (ORDER_VERB.test(t) && qtyList.length && !MENU.rate.test(t)) return order();
+  if ((ctx.item || ctx.askQty) && (bare || variant)) return order();   // "2" on a Status of a product = 2 pcs of it; "1700 wala" = that variant; "5" to "kitni peti?"
+  if (ctx.item && MENU.rate.test(t) && !prods.length && !c && !normText(t).replace(RATE_FILLER, ' ').trim()) return { kind: 'product', items: [ctx.item], cat: ctx.item.cat, rate: true };
+  if (isNotNow(t)) return null;                                      // "abhi to hai": handled by the caller (only after a sales message)
   if (prods.length) {
     const top = prods[0].score, best = prods.filter(x => x.score >= top - 0.01);
     return { kind: 'product', items: (best.length > 1 ? best : prods).slice(0, 4).map(x => x.item), cat: c ? c.cat : prods[0].item.cat, rate: MENU.rate.test(t) };
   }
   if (c) return { kind: 'category', cat: c.cat, rate: MENU.rate.test(t) };
-  if (MENU.order.test(t)) return { kind: 'order', items: [], cat: null, qty: null };
   return null;
 }
 

@@ -85,7 +85,13 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
         if (kindKey && !media) continue;                             // stickers
         const text = msg.conversation || msg.extendedTextMessage?.text || msg.imageMessage?.caption || msg.documentMessage?.caption || msg.documentWithCaptionMessage?.message?.documentMessage?.caption || msg.videoMessage?.caption || '';
         if (!text && !media) continue;
-        onInbound({ phone, text, ts, fromMe, media });
+        // a reply that quotes something: your Status (which product they mean) or an earlier message (a photo we sent)
+        const inner = msg.extendedTextMessage || msg.imageMessage || msg.videoMessage || msg.documentMessage || msg.audioMessage || {};
+        const ci = inner.contextInfo || null, q = ci && ci.quotedMessage;
+        const qText = q ? q.conversation || q.extendedTextMessage?.text || q.imageMessage?.caption || q.videoMessage?.caption || '' : '';
+        const statusReply = ci && ci.remoteJid === 'status@broadcast' ? { id: ci.stanzaId || null, caption: String(qText).slice(0, 1000) } : null;
+        const quoted = !statusReply && q ? { id: ci.stanzaId || null, text: String(qText).slice(0, 1000) } : null;
+        onInbound({ phone, text, ts, fromMe, media, ...(statusReply ? { statusReply } : {}), ...(quoted ? { quoted } : {}) });
       }
     });
   }
@@ -116,7 +122,9 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
       const baileys = await import('@whiskeysockets/baileys');
       const own = sock.user && sock.user.id ? baileys.jidNormalizedUser(sock.user.id) : null;
       const list = [...new Set([...jids, own].filter(Boolean))];
-      remember(await sock.sendMessage('status@broadcast', { image, caption }, { statusJidList: list }));
+      const r = await sock.sendMessage('status@broadcast', { image, caption }, { statusJidList: list });
+      remember(r);
+      return r?.key?.id || null;                                   // replies to this Status quote this id
     },
     knownContacts: () => [...contacts], isSavedContact: ph => saved.has(ph), savedCount: () => saved.size,
     async stop() { stopped = true; try { sock?.end?.(); } catch {} },

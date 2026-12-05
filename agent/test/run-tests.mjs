@@ -248,7 +248,7 @@ await t('dispute / already paid: fixed polite line + owner is told, no argument'
   const b = await inboundSetup(ai);
   await b.agent.handleInbound({ phone: '919811111111', text: 'bill galat hai, maine already paid kar diya' });
   const toCust = b.transport.sent.find(m => m.phone === '919811111111'), toOwner = b.transport.sent.find(m => m.phone === '919000000001');
-  ok(/check karke/.test(toCust.text) && !/discount/i.test(toCust.text), 'fixed line only'); ok(/galat hai/.test(toOwner.text), 'owner told');
+  ok(!toCust, 'no "we will check" line — you answer'); ok(/galat hai/.test(toOwner.text), 'owner told');
   eq(b.store.st.escalations.length, 1);
 });
 await t('"stop" is honoured permanently, even without AI', async () => {
@@ -267,7 +267,7 @@ await t('no AI: "kal dunga" is still understood by the app\'s own rules', async 
 await t('unknown numbers get no reply', async () => {
   const b = await inboundSetup(null);
   const r = await b.agent.handleInbound({ phone: '919899999999', text: 'hello' });
-  eq(r.action, 'unknown-number'); eq(b.transport.sent.length, 0);
+  eq(r.action, 'lead-told-owner'); eq(b.transport.sent.filter(m => m.phone === '919899999999').length, 0); ok(b.transport.sent.some(m => m.phone === '919000000001' && /hello/.test(m.text)), 'you are told');
 });
 await t('owner commands: pause, status, resume', async () => {
   const b = await inboundSetup(null);
@@ -316,11 +316,11 @@ await t('rules drive replies without any AI: promise, paid, dispute, thanks, ord
   const run = async text => { const b = await inboundSetup(null); const r = await b.agent.handleInbound({ phone: '919811111111', text }); return { r, b, mine: b.transport.sent.filter(m => m.phone === '919811111111'), owner: b.transport.sent.filter(m => m.phone === '919000000001') }; };
   const dbg = (n, x) => { if (process.env.DBG) console.log(n, JSON.stringify(x.owner.map(o => o.text.slice(0, 60))), JSON.stringify(x.mine.map(o => o.text.slice(0, 40)))); };
   let x = await run('parso tak dunga bhaiya'); dbg('promise', x); eq(x.r.intent, 'promise_to_pay'); ok(/Dhanyawad/.test(x.mine[0].text) && /\d/.test(x.mine[0].text)); eq(x.owner.length, 0, 'no alert for a plain promise');
-  x = await run('maine already paid kar diya'); ok(/confirm karte hain/.test(x.mine[0].text)); eq(x.owner.length, 1, 'owner told about a payment claim');
-  x = await run('bill galat hai'); ok(/check karke/.test(x.mine[0].text)); eq(x.owner.length, 1);
+  x = await run('maine already paid kar diya'); eq(x.mine.length, 0, 'no holding line'); eq(x.owner.length, 1, 'owner told about a payment claim');
+  x = await run('bill galat hai'); eq(x.mine.length, 0); eq(x.owner.length, 1);
   x = await run('ok thanks'); dbg('thanks', x); eq(x.mine.length, 0); eq(x.owner.length, 0);
-  x = await run('Orders bhej do'); ok(/kya chahiye/.test(x.mine[0].text)); eq(x.owner.length, 1);
-  x = await run('hello kaise ho'); eq(x.owner.length, 1, 'unknown text goes to the owner'); ok(/check karke/.test(x.mine[0].text), 'fixed polite line only');
+  x = await run('Orders bhej do'); ok(!x.mine.some(m => /check karke/.test(m.text))); eq(x.owner.length, 1);
+  x = await run('hello kaise ho'); eq(x.owner.length, 1, 'unknown text goes to the owner'); eq(x.mine.length, 0, 'no reply');
   const b = await inboundSetup(null); b.agent.applySettings({ rules: [{ id: 'c', name: 'Holiday', enabled: true, action: 'reply', notify: false, keywords: ['diwali', 'chutti'], reply: 'Hi {name}, {balance} baaki hai. Diwali ki shubhkamnayein 🙏' }] });
   await b.agent.handleInbound({ phone: '919811111111', text: 'Diwali ki chutti hai' }); ok(/Hi Alpha Traders, ₹12,000 baaki hai/.test(b.transport.sent.at(-1).text), b.transport.sent.at(-1).text);
 });
@@ -764,7 +764,7 @@ await t('replies: QR code, account details, "kisme karna hai" sends both, and a 
 await t('replies: QR / account asked for but not saved → you are told, customer gets a polite line', async () => {
   const b = await planBuild(NEW_PACE, xRows()); const ph = '919877777777';
   await b.agent.handleInbound({ phone: ph, text: 'scanner bhejo', ts: TUE_11 });
-  ok(/no QR code is saved/.test(b.store.st.escalations.at(-1).note)); ok(/thodi der mein/.test(b.transport.sent.filter(m => m.phone === ph).at(-1).text));
+  ok(/no QR code is saved/.test(b.store.st.escalations.at(-1).note)); eq(b.transport.sent.filter(m => m.phone === ph).length, 0, 'no holding line');
 });
 await t('replies: "bill bhejiye" sends a PDF of the unpaid bills', async () => {
   const b = await planBuild(NEW_PACE, xRows({ sales: [{ id: 'x2', partyId: 'X', date: addDays(TODAY, -10), total: 2500, items: [{ itemName: 'Tawa', qty: 5 }] }] }));
@@ -794,7 +794,7 @@ await t('your own messages (phone / ERP button) count as the last conversation a
 });
 await t('a photo from a customer goes to you (maybe a payment screenshot) with a polite acknowledgement', async () => {
   const b = await planBuild(NEW_PACE, xRows()); await b.agent.handleInbound({ phone: '919877777777', text: '', media: 'photo', ts: TUE_11 });
-  ok(/payment screenshot/.test(b.store.st.escalations.at(-1).note)); ok(/check karke confirm/.test(b.transport.sent.filter(m => m.phone === '919877777777').at(-1).text));
+  ok(/payment screenshot/.test(b.store.st.escalations.at(-1).note)); eq(b.transport.sent.filter(m => m.phone === '919877777777').length, 0, 'no holding line');
 });
 await t('"Mark handled" in the app releases a held customer', async () => {
   const b = await planBuild(NEW_PACE, xRows()); await b.agent.handleInbound({ phone: '919877777777', text: 'discount chahiye', ts: TUE_11 - 4 * 864e5 }); b.agent.calendar.rebuild(); ok(!names(b).includes('Xena Steel'));
@@ -847,7 +847,7 @@ await t('"paid" with nothing recorded: goes to you with the unlinked bank credit
     { id: 't3', date: TODAY, type: 'receipt', amount: 900, importDesc: 'UPI/linked', partyId: 'Y' }, { id: 't4', date: addDays(TODAY, -20), type: 'receipt', amount: 800, importDesc: 'old' }];
   const b = await planBuild(NEW_PACE, xRows({ txns })); await b.agent.handleInbound({ phone: ph9, text: 'bhej diya', ts: TUE_11 });
   const e = b.store.st.escalations.at(-1); ok(e && /Bank credits not linked/.test(e.note), e && e.note);
-  const lines = e.note.split('\n').filter(l => l.startsWith('•')); eq(lines.length, 2); ok(/₹3,000 .*XENA STEEL.*name matches/.test(lines[0]), lines[0]); ok(/check karke/.test(toX(b).at(-1).text));
+  const lines = e.note.split('\n').filter(l => l.startsWith('•')); eq(lines.length, 2); ok(/₹3,000 .*XENA STEEL.*name matches/.test(lines[0]), lines[0]); ok(!toX(b).some(m => /check karke/.test(m.text)));
   const b2 = await planBuild(NEW_PACE, xRows()); await b2.agent.handleInbound({ phone: ph9, text: 'paid', ts: TUE_11 }); ok(/no unlinked bank credit/.test(b2.store.st.escalations.at(-1).note));
   const b3 = await planBuild(NEW_PACE, xRows({ txns })); await b3.agent.handleInbound({ phone: ph9, text: '', media: 'photo', ts: TUE_11 }); ok(/XENA STEEL/.test(b3.transport.sent.filter(m => m.phone === b3.cfg.ownerPhone).at(-1).text), 'photo alert lists them too');
 });
@@ -925,7 +925,7 @@ const toP = (b, ph) => b.transport.sent.filter(m => m.phone === ph);
 await t('sales kit: words → category (longest wins), menu words, product match, order', () => {
   const cats = DEFAULT_SALES_CATEGORIES, items = sRows()()['data:items'];
   eq(matchCategory('lakdi chulha chahiye', cats).cat, 'Lakdi Chulha'); eq(matchCategory('chulha dikhao', cats).cat, 'Gas Stove'); eq(matchCategory('gas lighter', cats).cat, 'Lighter'); eq(matchCategory('kaise ho', cats), null);
-  eq(understandSales('more', { categories: cats, items, lastCat: 'Gas Stove' }).kind, 'more'); eq(understandSales('2', { categories: cats, items }).kind, 'categories');
+  eq(understandSales('more', { categories: cats, items, lastCat: 'Gas Stove' }).kind, 'more'); eq(understandSales('2', { categories: cats, items, menuOpen: true }).kind, 'categories'); eq(understandSales('2', { categories: cats, items }), null, 'a bare number is not a menu word later on');
   const p = understandSales('prestige 3b ka rate', { categories: cats, items }); eq(p.kind, 'product'); eq(p.items[0].id, 'G2'); ok(p.rate);
   const o = understandSales('butterfly 2b 10 pc bhej do', { categories: cats, items }); eq(o.kind, 'order'); eq(o.qty, 10); eq(o.items[0].id, 'G1');
   eq(understandSales('gas stove dikhao', { categories: cats, items }).kind, 'category');
@@ -981,7 +981,7 @@ await t('sales replies: category → photos with their rates (+ spares line), mo
   r = await inb('more'); eq(r.intent, 'no_more'); ok(/abhi itne hi model/.test(toP(b, ph).at(-1).text));
   r = await inb('2'); eq(r.intent, 'categories'); ok(/Hamare paas yeh sab hai/.test(toP(b, ph).at(-1).text));
   r = await inb('hawkins 5l'); eq(r.intent, 'product'); ok(/Hawkins 5L Cooker/.test(toP(b, ph).at(-2).text));
-  const n0 = b.store.st.escalations.length; r = await inb('sunflame 4b ka rate'); eq(r.intent, 'no_card'); ok(/no product card yet/.test(b.store.st.escalations.at(-1).note)); ok(/check karke iski photo/.test(toP(b, ph).at(-1).text));
+  const n0 = b.store.st.escalations.length; const nm = toP(b, ph).length; r = await inb('sunflame 4b ka rate'); eq(r.intent, 'no_card'); ok(/no product card yet/.test(b.store.st.escalations.at(-1).note)); eq(toP(b, ph).length, nm, 'nothing sent to them — you answer');
   r = await inb('butterfly 2b 10 pc bhej do'); eq(r.intent, 'order'); ok(/Order note kar liya/.test(toP(b, ph).at(-1).text)); ok(b.transport.sent.some(x => x.phone === b.cfg.ownerPhone && /🛒 Order from Regular Ramesh/.test(x.text) && /Butterfly 2B Glass Top/.test(x.text)));
   eq(sentTodayCount(b.cfg, b.store.st, b.clock.t), 0, 'replies and photos do not use up the daily limit');
 });
@@ -1001,6 +1001,71 @@ await t('new numbers: namaste first and you are told; then photos WITHOUT rates 
   ok(/apna naam, dukaan aur shehar/.test(toP(b, ph).at(-1).text)); eq(b.agent.publicPlan().leads[0].phone, ph);
   r = await b.agent.handleInbound({ phone: '919800000000', text: 'bhai ghar kab aa rahe ho', ts: b.clock.t }); eq(r.action, 'saved-contact'); eq(toP(b, '919800000000').length, 0);
   b.transport.saved.clear(); r = await b.agent.handleInbound({ phone: '919855555555', text: 'hi', ts: b.clock.t }); eq(r.action, 'lead-told-owner'); eq(toP(b, '919855555555').length, 0);
+});
+// ── replies: no holding lines, your chats, acks, not-now, orders, Status replies (owner's review of 5 Dec)
+const tntRows = () => { const r = sRows()(); r['data:items'].push(card('TP', 'Gas Stove', '3B TNT Plating Top', 1700, { waGroup: '3 Burner TNT Gas Stove 3.9 kg' }), card('TB', 'Gas Stove', '3B TNT Brass Top', 2000, { waGroup: '3 Burner TNT Gas Stove 3.9 kg', photos: [] })); return r; };
+const TNT_CAP = '*GAS STOVE Steel*\n\n🔥 3 Burner – TNT\n⚙️ Small, Regular, Jumbo\n⚖️ Weight: 3.9kg (Approx)\n\n💰 Rate\n⚙️ Plating Top : ₹1700/-\n⚙️ Brass Top : ₹2000/-';
+const ownerMsgs = b => b.transport.sent.filter(m => m.phone === b.cfg.ownerPhone);
+await t('Status reply: "2" = 2 pcs of that product (order noted, you are told); "1700 wala" = the Plating Top; no category list', async () => {
+  const b = await sBuild({}, tntRows); const ph = '919811100004', inb = (text, extra = {}) => fetchStub(() => b.agent.handleInbound({ phone: ph, text, ts: b.clock.t, ...extra }));
+  let r = await inb('2', { statusReply: { id: 'S1', caption: TNT_CAP } }); eq(r.intent, 'order');
+  ok(/Order note kar liya/.test(toP(b, ph).at(-1).text)); eq(toP(b, ph).length, 1, 'one reply, no category list');
+  let o = ownerMsgs(b).at(-1).text; ok(/Order from Old Om/.test(o) && /Status of \*3 Burner TNT Gas Stove 3\.9 kg\*/.test(o) && /qty 2/.test(o), o);
+  b.clock.t += 5 * 60000; r = await inb('1700 wala'); eq(r.intent, 'order'); eq(toP(b, ph).length, 1, 'no second "order noted"');
+  o = ownerMsgs(b).at(-1).text; ok(/More about the order/.test(o) && /3B TNT Plating Top/.test(o), o);
+  // the post's own product wins over the caption: a Status we posted is remembered by its id
+  const b2 = await sBuild({}, tntRows); b2.store.st.statusMsgs = { S9: { ts: b2.clock.t, itemId: 'G2', caption: 'x' } };
+  r = await fetchStub(() => b2.agent.handleInbound({ phone: ph, text: '5 pc', ts: b2.clock.t, statusReply: { id: 'S9', caption: '' } })); eq(r.intent, 'order'); ok(/Prestige 3B Steel/.test(ownerMsgs(b2).at(-1).text) && /qty 5/.test(ownerMsgs(b2).at(-1).text));
+  r = await fetchStub(() => b2.agent.handleInbound({ phone: '919811100003', text: 'rate kya hai', ts: b2.clock.t, statusReply: { id: 'S9', caption: '' } })); eq(r.intent, 'product'); ok(/Prestige 3B Steel/.test(toP(b2, '919811100003')[0].text), 'its photo with their rate');
+});
+await t('tickStatus remembers the posted Status id with its product', async () => {
+  const b = await sBuild({ mode: 'live', maxPostsPerDay: 5, statusAnyTime: 1 }); b.transport.sendStatus = async () => 'MSG1';
+  const cloud = { duePosts: async () => [{ id: 7, caption: 'Prestige', image_url: 'https://img.example/G2.jpg', item_id: 'G2' }], claimPost: async () => true, finishPost: async () => {} };
+  const r = await fetchStub(() => b.agent.tickStatus(cloud, async () => okImg())); eq(r.action, 'posted'); eq(b.store.st.statusMsgs.MSG1.itemId, 'G2');
+});
+await t('numbers: "2 baar ho gaya" is a complaint (no stove photos); "2" after a payment reminder is not the menu; "2" right after photos is', async () => {
+  const b = await sBuild(); const ph = '919811100005', inb = text => fetchStub(() => b.agent.handleInbound({ phone: ph, text, ts: b.clock.t }));
+  b.store.st.lastOut[ph] = { payment: b.clock.t - 3600e3 };
+  let r = await inb('2 baar ho gaya'); ok(r.escalated && !r.sales, JSON.stringify(r)); eq(toP(b, ph).length, 0, 'nothing sent to them');
+  b.clock.t += 2 * 60000; r = await inb('gas stove'); ok(!r.sales, 'no photos while their complaint waits for you'); eq(toP(b, ph).filter(m => m.image).length, 0);
+  const ph2 = '919811100004'; b.store.st.lastOut[ph2] = { payment: b.clock.t - 3600e3 };
+  r = await fetchStub(() => b.agent.handleInbound({ phone: ph2, text: '2', ts: b.clock.t })); ok(!r.sales, '"2" after a payment reminder: not the menu'); eq(toP(b, ph2).length, 0); await b.agent.applyPlanActions([{ op: 'handled', key: ph2 }]);   // you answered that one
+  b.clock.t += 2 * 60000; await fetchStub(() => b.agent.handleInbound({ phone: ph2, text: 'cooker', ts: b.clock.t })); b.clock.t += 2 * 60000;
+  r = await fetchStub(() => b.agent.handleInbound({ phone: ph2, text: '2', ts: b.clock.t })); eq(r.intent, 'categories', 'right after photos "2" is the menu');
+});
+await t('you replied in the chat today → the agent keeps out (no reply, no alert) until tomorrow', async () => {
+  const b = await sBuild(); const ph = '919811100004';
+  await b.agent.handleInbound({ phone: ph, text: 'haan bhai bhej deta hu', ts: b.clock.t, fromMe: true }); const n = b.transport.sent.length;
+  b.clock.t += 3600e3; let r = await fetchStub(() => b.agent.handleInbound({ phone: ph, text: 'gas stove ka rate batao', ts: b.clock.t })); eq(r.action, 'owner-chat'); eq(b.transport.sent.length, n);
+  b.clock.t += 24 * 3600e3; r = await fetchStub(() => b.agent.handleInbound({ phone: ph, text: 'gas stove ka rate batao', ts: b.clock.t })); eq(r.intent, 'category', 'next day: back to normal');
+});
+await t('"ok", "ji", 👍, 🙏 → nothing sent, nothing to you; the same message twice → one answer', async () => {
+  const b = await sBuild(); const ph = '919811100005';
+  for (const text of ['ok', 'Ji', '👍', '🙏🙏', 'ji thik hai', 'ठीक है जी', 'Ok sir']) { const r = await b.agent.handleInbound({ phone: ph, text, ts: b.clock.t }); eq(r.action, 'ack', text); }
+  eq(b.transport.sent.length, 0); eq(b.store.st.escalations.length, 0);
+  const r1 = await b.agent.handleInbound({ phone: ph, text: 'hello kaise ho', ts: b.clock.t }), n = ownerMsgs(b).length;
+  const r2 = await b.agent.handleInbound({ phone: ph, text: 'Hello kaise ho', ts: b.clock.t + 20000 }); eq(r2.action, 'duplicate'); eq(ownerMsgs(b).length, n, 'one alert');
+});
+await t('"abhi to hai ji" after a sales message: polite close, no alert, next check-in a full round later; after a payment reminder it is not "not now"', async () => {
+  const b = await sBuild(); const ph = '919811100004'; b.store.st.lastOut[ph] = { sales: b.clock.t - 3600e3 };
+  const r = await b.agent.handleInbound({ phone: ph, text: 'Abhi to hai ji', ts: b.clock.t }); eq(r.intent, 'not_now'); eq(ownerMsgs(b).length, 0);
+  const h = b.store.st.holds['sales:O']; ok(h && h.until >= addDays(TODAY, 15) && /Abhi to hai/.test(h.why), JSON.stringify(h));
+  b.agent.calendar.rebuild(); ok(!salesItems(b, 'O').some(i => i.day < h.until), 'no check-in before then');
+  const ph2 = '919811100005'; b.store.st.lastOut[ph2] = { payment: b.clock.t - 3600e3 };
+  const r2 = await b.agent.handleInbound({ phone: ph2, text: 'stock hai kya', ts: b.clock.t }); ok(r2.intent !== 'not_now');
+});
+await t('orders: "4 ko 2 karke bhej dijiye" after the lighter message → Lighter order; "5 peti" anywhere is an order', async () => {
+  const b = await sBuild(); const ph = '919811100002';
+  b.store.st.log.push({ ts: b.clock.t - 3600e3, phone: ph, kind: 'sales', dir: 'out', mode: b.cfg.mode, status: 'sent', partyId: 'K', tpl: 'lighter' }); b.store.st.lastOut[ph] = { sales: b.clock.t - 3600e3 };
+  let r = await b.agent.handleInbound({ phone: ph, text: '4 ko 2 karke bhej dijiye', ts: b.clock.t }); eq(r.intent, 'order'); ok(/Looks like: Lighter/.test(ownerMsgs(b).at(-1).text), ownerMsgs(b).at(-1).text);
+  r = await b.agent.handleInbound({ phone: '919811100003', text: '5 peti bhejna', ts: b.clock.t }); eq(r.intent, 'order'); ok(/Product not clear/.test(ownerMsgs(b).at(-1).text));
+  r = await b.agent.handleInbound({ phone: ph, text: '10', ts: b.clock.t + 120000 }); eq(r.intent, 'order', '"10" to "kitni peti bhej dein?"');
+});
+await t('Hindi words: "Kanker de hu" = paid (you are told, no reply), "dusre ka hai" = not theirs (reminders stop)', async () => {
+  const b = await sBuild(); const ph = '919811100005';
+  let r = await b.agent.handleInbound({ phone: ph, text: 'Kanker de hu', ts: b.clock.t }); ok(r.escalated); eq(toP(b, ph).length, 0); ok(/Says already paid|Bank credits|bank credit/i.test(b.store.st.escalations.at(-1).note), b.store.st.escalations.at(-1).note);
+  r = await b.agent.handleInbound({ phone: '919811100004', text: 'ye bill dusre ka hai', ts: b.clock.t }); ok(b.store.st.wrongNumbers.O, 'stopped until fixed');
+  r = await b.agent.handleInbound({ phone: '919811100006', text: 'पेमेंट दे दिया है', ts: b.clock.t }); ok(r.escalated, 'Devanagari'); eq(toP(b, '919811100006').length, 0);
 });
 await t('sales results: messages that led to a sale within 14 days, by message type and category', async () => {
   let extra = []; const rf = () => sRows({ sales: extra })(); const b = await fetchStub(() => sBuild({}, rf));
