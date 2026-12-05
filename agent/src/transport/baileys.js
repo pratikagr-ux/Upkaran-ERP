@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import pino from 'pino';
 import qrcode from 'qrcode-terminal';
 import { createRequire } from 'node:module';
+import crypto from 'node:crypto';
 
 // A scannable QR page (state/qr/index.html, refreshes itself) — easier than the text QR in a terminal. Shows nothing but the code.
 const req = createRequire(import.meta.url);
@@ -43,9 +44,16 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
   let savedDirty = false;
   const flushSaved = () => { if (!savedDirty) return; savedDirty = false; try { fs.writeFileSync(savedFile, JSON.stringify([...saved])); } catch {} };
   const logger = pino({ level: 'silent' });
+  // polls the agent sent (their secret key is needed to read a customer's tap) and the chat labels of your WhatsApp Business
+  const stateDir = path.join(here, '../../state'), pollsFile = path.join(stateDir, 'polls.json'), labelsFile = path.join(stateDir, 'wa-labels.json');
+  const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
+  const writeJson = (f, v) => { try { fs.mkdirSync(stateDir, { recursive: true }); fs.writeFileSync(f, JSON.stringify(v)); } catch {} };
+  const polls = readJson(pollsFile, {}), waLabels = readJson(labelsFile, {});
+  const hashOf = name => crypto.createHash('sha256').update(Buffer.from(name)).digest('hex');
 
+  let baileysMod = null;
   async function connect() {
-    const baileys = await import('@whiskeysockets/baileys');
+    const baileys = await import('@whiskeysockets/baileys'); baileysMod = baileys;
     const makeWASocket = baileys.default?.default || baileys.default || baileys.makeWASocket;
     fs.mkdirSync(authDir, { recursive: true });
     const { state, saveCreds } = await baileys.useMultiFileAuthState(authDir);
@@ -55,6 +63,7 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
     const learn = list => { for (const c of list || []) { const j = String(c.phoneNumber || c.id || ''); if (!j.endsWith('@s.whatsapp.net')) continue; const ph = phoneOfJid(j); contacts.add(ph); if (c.name && !saved.has(ph)) { saved.add(ph); savedDirty = true; } } flushSaved(); };
     sock.ev.on('contacts.upsert', learn); sock.ev.on('contacts.update', learn);
     sock.ev.on('messaging-history.set', ({ contacts: cs }) => learn(cs));
+    sock.ev.on('labels.edit', l => { if (!l || !l.id) return; waLabels[l.id] = { name: String(l.name || ''), deleted: !!l.deleted }; writeJson(labelsFile, waLabels); });
     sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
       if (qr) { log('Scan this QR code with WhatsApp → Linked devices → Link a device:'); qrcode.generate(qr, { small: true }); writeQrPage(qr); }
       if (connection === 'open') { ready = true; onStatus('open'); log('WhatsApp connected'); writeQrPage(null, '✓ WhatsApp is linked. You can close this page.'); }
@@ -81,6 +90,19 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
         if (!selfChat && !jid.endsWith('@s.whatsapp.net')) continue;   // ignore groups, broadcasts and chats we cannot map to a phone number
         const phone = selfChat ? ownPhone() : phoneOfJid(jid);
         const msg = m.message || {};
+        if (msg.pollUpdateMessage) {                                 // a tap on one of our polls: which option (none = they took the vote back)
+          const pu = msg.pollUpdateMessage, pid = pu.pollCreationMessageKey?.id, P = pid && polls[pid];
+          if (fromMe || !P || !pu.vote) continue;
+          const N = baileysMod.jidNormalizedUser, mine = [sock.user?.id, sock.user?.lid].filter(Boolean).map(N);
+          const voters = [...new Set([m.key.remoteJid, m.key.remoteJidAlt, m.key.participant, m.key.participantAlt].filter(Boolean).map(N))];
+          let vote = null;
+          for (const c of mine) for (const v of voters) { if (vote) break; try { vote = baileysMod.decryptPollVote(pu.vote, { pollCreatorJid: c, pollMsgId: pid, pollEncKey: Buffer.from(P.secret, 'base64'), voterJid: v }); } catch {} }
+          if (!vote) { log('a poll answer could not be read'); continue; }
+          const picked = (vote.selectedOptions || []).map(b => Buffer.from(b).toString('hex'));
+          const option = P.options.find(o => picked.includes(hashOf(o)));
+          if (option) onInbound({ phone, text: '', ts, fromMe: false, media: null, id: m.key.id || null, poll: { id: pid, option } });
+          continue;
+        }
         const kindKey = Object.keys(MEDIA).find(k => msg[k]);
         const media = kindKey ? MEDIA[kindKey] : null;
         if (kindKey && !media) continue;                             // stickers
@@ -97,6 +119,7 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
     });
   }
 
+  const ownPhoneNow = () => (sock?.user?.id ? phoneOfJid(String(sock.user.id).split(':')[0] + '@s.whatsapp.net') : null);
   return {
     async start(cb) { onInbound = cb; await connect(); },
     async send(phone, text) {
@@ -116,6 +139,40 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
       if (!sock || !ready) throw new Error('WhatsApp is not connected');
       const jid = jidOf(phone); await sleep(1500 + Math.random() * 2500);
       remember(await sock.sendMessage(jid, { document, mimetype: 'application/pdf', fileName, caption }));
+    },
+    // A one-answer poll: the customer taps an option instead of typing. Returns the poll's message id.
+    async sendPoll(phone, name, options) {
+      if (!sock || !ready) throw new Error('WhatsApp is not connected');
+      const jid = jidOf(phone), secret = crypto.randomBytes(32); await sleep(1200 + Math.random() * 1800);
+      const r = await sock.sendMessage(jid, { poll: { name, values: options, selectableCount: 1, messageSecret: secret } });
+      remember(r); const id = r?.key?.id;
+      if (id) { polls[id] = { secret: secret.toString('base64'), options, at: Date.now() };
+        const old = Object.keys(polls).filter(k => Date.now() - polls[k].at > 60 * 86400000); for (const k of old) delete polls[k];
+        writeJson(pollsFile, polls); }
+      return id || null;
+    },
+    // Several photos as one album (one grouped message on their phone), each with its caption. Returns the photos' message ids.
+    async sendAlbum(phone, items) {
+      if (!sock || !ready) throw new Error('WhatsApp is not connected');
+      const jid = jidOf(phone); await sleep(1500 + Math.random() * 2500);
+      const parent = await sock.sendMessage(jid, { album: { expectedImageCount: items.length, expectedVideoCount: 0 } }); remember(parent);
+      const ids = [];
+      for (const it of items) { const r = await sock.sendMessage(jid, { image: it.buf, caption: it.caption || '', albumParentKey: parent.key }); remember(r); ids.push(r?.key?.id || null); await sleep(300 + Math.random() * 500); }
+      return ids;
+    },
+    // WhatsApp Business chat labels: make sure a label exists (by name), and put it on / take it off a chat
+    knownLabels: () => ({ ...waLabels }),
+    async ensureLabel(name, color = 0) {
+      if (!sock || !ready) throw new Error('WhatsApp is not connected');
+      const have = Object.entries(waLabels).find(([, l]) => !l.deleted && l.name.toLowerCase() === String(name).toLowerCase());
+      if (have) return have[0];
+      const used = Object.keys(waLabels).map(Number).filter(Number.isFinite), id = String(Math.max(100, ...used) + 1);
+      await sock.addLabel(jidOf(ownPhoneNow() || '0'), { id, name, color, deleted: false });
+      waLabels[id] = { name, deleted: false }; writeJson(labelsFile, waLabels); return id;
+    },
+    async labelChat(phone, labelId, on = true) {
+      if (!sock || !ready) throw new Error('WhatsApp is not connected');
+      const jid = jidOf(phone); on ? await sock.addChatLabel(jid, labelId) : await sock.removeChatLabel(jid, labelId);
     },
     // Post a Status (photo + caption) visible only to `jids` (plus yourself). Unofficial feature of the linked-device connection.
     async sendStatus({ image, caption, jids }) {

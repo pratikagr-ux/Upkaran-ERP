@@ -95,10 +95,11 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     log(`refreshed: ${cands.payment.length} payment and ${cands.sales.length} sales candidates`);
   }
 
-  async function deliver({ phone, text, kind, cand, test = false, key = null, origin = null, media = null, extra = null }) {
+  async function deliver({ phone, text, kind, cand, test = false, key = null, origin = null, media = null, extra = null, already = null }) {
     const ts = now();
     let status = 'would-send';
-    if (cfg.mode === 'live') {
+    if (already) status = already;                                   // sent as part of an album
+    else if (cfg.mode === 'live') {
       try {
         if (media && media.type === 'image') await transport.sendImage(phone, media.buf, text);
         else if (media && media.type === 'document') await transport.sendDocument(phone, media.buf, media.fileName, text);
@@ -125,6 +126,64 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     }
     save();
     return status !== 'failed';
+  }
+
+  // ── tap-to-answer polls (WhatsApp shows them on every phone; real buttons need the paid Business API).
+  //    A tap is handled exactly as if the customer had typed the words on the right.
+  const POLLS = {
+    pay: { name: 'Jawab dene ke liye neeche tap kijiye 👇', opts: [['✅ Aaj payment kar dunga', 'aaj payment kar dunga'], ['🗓️ Agle hafte kar dunga', 'agle hafte payment kar dunga'], ['📲 QR code bhejiye', 'QR code bhejiye'], ['🏦 Account number bhejiye', 'account number bhejiye'], ['🧾 Bill bhejiye', 'bill bhejiye'], ['💸 Payment kar diya', 'payment kar diya']] },
+    cards: { name: 'Aage kya karein? 👇', opts: [['🛒 Order dena hai', 'order dena hai'], ['➕ Isi tarah ke aur models', 'more'], ['📂 Dusri cheezein dikhaiye', 'categories']] },
+    received: { name: 'Maal mil gaya? 👇', opts: [['✅ Haan, sab sahi mila', 'mil gaya sab sahi'], ['⏳ Abhi nahi mila', 'maal abhi nahi mila'], ['⚠️ Kuch toota / kam aaya', 'maal damage aaya']] },
+  };
+  async function sendPoll(phone, type, { cand = null, test = false, drop = [] } = {}) {
+    if (!cfg.polls || !transport.sendPoll) return null;
+    const P = POLLS[type], opts = P.opts.filter(o => !drop.includes(o[1]));
+    let id = null, status = 'would-send';
+    if (cfg.mode === 'live') {
+      try { id = await transport.sendPoll(phone, P.name, opts.map(o => o[0])); status = 'sent'; }
+      catch (e) { status = 'failed'; event({ ts: now(), type: 'send-failed', phone, error: 'poll: ' + String(e.message || e) }); }
+    }
+    if (id) { const ps = (st.polls ||= {}); ps[id] = { phone, type, at: now(), map: Object.fromEntries(opts) }; for (const k of Object.keys(ps)) if (now() - ps[k].at > 60 * 86400000) delete ps[k]; }
+    st.log.push({ ts: now(), phone, kind: 'poll', dir: 'out', mode: cfg.mode, status, partyId: cand?.partyId, name: cand?.name, text: `[Poll] ${P.name} ${opts.map(o => o[0]).join(' · ')}`, ...(test ? { test: true } : {}) });
+    save(); return id;
+  }
+
+  // ── WhatsApp Business chat labels, kept up to date (chats the agent has talked in, and new numbers).
+  //    A few changes at a time: each one is a sync to your phone.
+  const LABELS = [['due', 'Payment due', 2], ['old', '90+ days', 1], ['promised', 'Promised', 4], ['lighter', 'Lighter buyer', 5], ['lead', 'New lead', 7]];
+  let labelsAt = 0;
+  function wantedLabels() {
+    const today = ist(now()).ymd, want = {}, add = (ph, k) => { (want[ph] ||= new Set()).add(k); };
+    const talked = ph => !!(st.convos?.[ph] || st.lastOut?.[ph]);
+    const lighter = buyerGroups(erp.state, { lighterIds: salesCfg.lighterIds || [], todayYmd: today }).lighter;
+    for (const p of erp.state.parties || []) {
+      const ph = normPhone(p.phone); if (!ph || st.optouts.includes(ph) || p.type === 'supplier' || p.type === 'transporter' || !talked(ph)) continue;
+      want[ph] ||= new Set();
+      const open = erp.getPartyBills(p).filter(b => b.remaining > 0.5);
+      if (open.some(b => b.overdue > 0) && erp.getCustomerBal(p.id) >= cfg.minBalance) add(ph, 'due');
+      if (open.some(b => b.daysSince >= 90) && erp.getCustomerBal(p.id) >= cfg.minBalance) add(ph, 'old');
+      if ((st.promises?.[p.id] || '') >= today) add(ph, 'promised');
+      if (lighter.has(p.id)) add(ph, 'lighter');
+    }
+    for (const [ph, L] of Object.entries(st.leads || {})) if (now() - (L.last || L.first || 0) < 30 * 86400000 && !(erp.state.parties || []).some(p => normPhone(p.phone) === ph)) add(ph, 'lead');
+    return want;
+  }
+  async function syncLabels(max = 25) {
+    if (!cfg.waLabels || cfg.mode !== 'live' || !erp || !transport.labelChat || now() - labelsAt < 20 * 60000) return { action: 'skip' };
+    labelsAt = now();
+    const L = (st.waLabels ||= { ids: {}, on: {} }), want = wantedLabels();
+    let done = 0;
+    try {
+      for (const [k, name, color] of LABELS) if (!L.ids[k]) { L.ids[k] = await transport.ensureLabel(name, color); save(); }
+      for (const ph of new Set([...Object.keys(want), ...Object.keys(L.on)])) {
+        const has = new Set(L.on[ph] || []), w = want[ph] || new Set();
+        for (const k of [...w].filter(k => !has.has(k))) { if (done >= max) break; await transport.labelChat(ph, L.ids[k], true); has.add(k); done++; }
+        for (const k of [...has].filter(k => !w.has(k))) { if (done >= max) break; await transport.labelChat(ph, L.ids[k], false); has.delete(k); done++; }
+        if (has.size) L.on[ph] = [...has]; else delete L.on[ph];
+        if (done >= max) break;
+      }
+    } catch (e) { labelsAt = now() - 15 * 60000; event({ ts: now(), type: 'send-failed', error: 'labels: ' + String(e.message || e) }); }   // e.g. not connected yet: try again in 5 minutes
+    save(); return { action: 'labels', changes: done };
   }
 
   // Alerts go to the number saved in Settings (your own WhatsApp), else to the agent's own number ("message yourself").
@@ -228,7 +287,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       if (!cfg.receivedCheckDays || !sale || sale.delivered || bad(party) || st.receivedOk?.[sale.id] || now() - q.due > 3 * 86400000) { drop(); continue; }
       const phone = normPhone(party.phone);
       if (!canReply({ phone, now: now(), cfg, st, test: !!party.test }).ok) continue;
-      if (await deliver({ phone, text: receivedText(sale), kind: 'received', cand: { partyId: party.id, name: party.name }, test: !!party.test, extra: { saleId: sale.id } })) drop();
+      if (await deliver({ phone, text: receivedText(sale), kind: 'received', cand: { partyId: party.id, name: party.name }, test: !!party.test, extra: { saleId: sale.id } })) { drop(); await sendPoll(phone, 'received', { cand: { partyId: party.id, name: party.name }, test: !!party.test }); }
       return;
     }
   }
@@ -557,7 +616,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     if (cfg.mode === 'off') return { action: 'off' };
     if (tickRunning) return { action: 'busy' };
     tickRunning = true;
-    try { return await serial(async () => { await refresh(); await sendThanks(); await sendDispatch(); await sendOrderAlerts(); await checkPhotos(); return cfg.dayPlan ? tickPlan() : tickDirect(); }); } finally { tickRunning = false; }
+    try { return await serial(async () => { await refresh(); await sendThanks(); await sendDispatch(); await sendOrderAlerts(); await checkPhotos(); await syncLabels(); return cfg.dayPlan ? tickPlan() : tickDirect(); }); } finally { tickRunning = false; }
   }
 
   // The normal way: send today's approved part of the calendar, re-checked against the latest data just before each message.
@@ -597,6 +656,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       const sent = await deliver({ phone: cur.phone, text, kind: cur.kind, cand: { partyId: cur.partyId, name: cur.name }, key: cur.key, origin: cur.origin, media,
         extra: cur.kind === 'sales' ? { tpl: cur.edited ? 'edited' : cur.cand.tpl || 'lapsed', ...(cur.cand.cat ? { cat: cur.cand.cat } : {}), ...(cur.cand.itemId ? { itemId: cur.cand.itemId } : {}) } : null });
       if (sent && cur.cand.itemId) markShown(cur.partyId, [cur.cand.itemId]);
+      if (sent && cur.kind === 'payment') await sendPoll(cur.phone, 'pay', { cand: { partyId: cur.partyId, name: cur.name } });
       if (sent && cur.scheduledId) { (st.schedSent ||= {})[cur.scheduledId] = now(); }
       if (!sent) { st.sendFails = st.sendFails || {}; const n = (st.sendFails[cur.key] = (st.sendFails[cur.key] || 0) + 1); if (n >= 2) cal.block(today, cur.key, 'sending failed twice — check the number', cur.name); }
       save(); cal.rebuild();
@@ -666,6 +726,19 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     const cardsToday = st.log.filter(e => e.phone === phone && e.kind === 'card' && ist(e.ts).ymd === today).length;
     const room = Math.max(0, 5 * cfg.maxCards - cardsToday), list = items.slice(0, Math.min(max || cfg.maxCards, room));
     let n = 0;
+    if (cfg.albums && transport.sendAlbum && cfg.mode === 'live' && list.length >= 2) {   // 2+ photos: one album instead of separate messages
+      const parts = [];
+      for (const it of list) { const buf = await photoBuf(it.photos[0]); if (buf) parts.push({ it, buf, caption: book.cardText(it, lead ? null : book.rateFor(prof, it)) }); }
+      if (parts.length >= 2) {
+        let status = 'sent';
+        try { await transport.sendAlbum(phone, parts.map(p => ({ buf: p.buf, caption: p.caption }))); failures = 0; }
+        catch (e) { status = 'failed'; event({ ts: now(), type: 'send-failed', phone, error: 'album: ' + String(e.message || e) }); }
+        for (const p of parts) if (await deliver({ phone, text: p.caption, kind: 'card', cand, test, already: status, media: { type: 'image', buf: p.buf, label: 'Photo: ' + displayName(p.it) }, extra: { cat: p.it.cat, itemId: p.it.id, album: true } })) n++;
+        markShown(party?.id, list.map(it => it.id));
+        if (n) { const c = convOf(phone); c.menuAt = now(); }
+        return { n, sent: list, full: room < items.length };
+      }
+    }
     for (const it of list) {
       const buf = await photoBuf(it.photos[0]); if (!buf) continue;
       const rate = lead ? null : book.rateFor(prof, it);
@@ -711,6 +784,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     const first = r.sent[0];
     await say(fillT(T.afterCards, { ...v, category: cat, n: r.n, moreLine: left ? 'Aur dekhne ke liye *more* likhiye.\n' : '', example: displayName(first).split(' ').slice(0, 3).join(' '), sparesLine: cat === 'Gas Stove' ? T.sparesLine : '' }));
     if (lead) { const L = st.leads?.[phone]; if (L && !L.rangeSent) { L.rangeSent = now(); await say(fillT(T.leadRange, v)); } }
+    else if (canReply({ phone, now: now(), cfg, st, test }).ok) await sendPoll(phone, 'cards', { cand, test, drop: left ? [] : ['more'] });
     return { intent: u.kind === 'product' ? 'product' : 'category', cards: r.n };
   }
   // a product we know but that has no photo yet
@@ -874,14 +948,20 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     'dhanyawad', 'dhanyavad', 'dhanyawaad', 'shukriya', 'accha', 'achha', 'acha', 'achchha', 'bhaiya', 'bhai', 'sir', 'namaste', 'namaskar', 'jai', 'shree', 'shri', 'ram', 'radhe', 'sure', 'done', 'ठीक', 'है', 'जी', 'हाँ', 'हां', 'धन्यवाद', 'ओके', 'नमस्ते', 'राम']);
   const isAck = t => { const n = normText(t); if (!n) return true; const w = n.split(' '); return w.length <= 5 && w.every(x => ACK.has(x)) && !(w.length === 1 && ['hai', 'he', 'you', 'है', 'done'].includes(w[0])); };
 
-  async function handleInbound({ phone, text = '', ts = now(), fromMe = false, media = null, statusReply = null, quoted = null, selfChat = false, id = null }) {
+  async function handleInbound({ phone, text = '', ts = now(), fromMe = false, media = null, statusReply = null, quoted = null, selfChat = false, id = null, poll = null }) {
+    let tapped = null;
+    if (poll) {                                                     // a tap on one of our polls = the words behind that option
+      const P = st.polls?.[poll.id], said = P && P.map[poll.option];
+      if (!said || P.phone !== phone) { event({ ts: now(), type: 'decision', name: '+' + phone, intent: 'poll-unknown', note: `Tapped "${poll.option}" on a poll the agent does not know` }); return { action: 'poll-unknown' }; }
+      text = said; tapped = poll.option;
+    }
     if (selfChat) return handleSelfChat({ phone, text });
     if (fromMe) return handleOwnMessage({ phone, text, ts, media, id });
     if (cfg.ownerPhone && phone === cfg.ownerPhone) { await ownerCommand(text); return { action: 'owner-command' }; }
     if (cfg.alertPhone && phone === cfg.alertPhone && await ownerCommand(text)) return { action: 'owner-command' };   // your number can also be a (test) customer
     await refresh();
     const party = erp.state.parties.find(p => normPhone(p.phone) === phone);
-    const shownIn = (statusReply ? `[reply to your Status${statusReply.caption ? ': ' + String(statusReply.caption).replace(/\s+/g, ' ').slice(0, 60) : ''}] ` : '') + (media ? `[${media}]${text ? ' ' + text : ''}` : text);
+    const shownIn = tapped ? `[tapped] ${tapped}` : (statusReply ? `[reply to your Status${statusReply.caption ? ': ' + String(statusReply.caption).replace(/\s+/g, ' ').slice(0, 60) : ''}] ` : '') + (media ? `[${media}]${text ? ' ' + text : ''}` : text);
     st.log.push({ ts, phone, kind: 'inbound', dir: 'in', mode: cfg.mode, text: shownIn, partyId: party?.id, ...(media ? { media } : {}), ...(statusReply ? { statusReply: true } : {}) });
     event({ ts, type: 'message', dir: 'in', phone, name: party?.name, text: shownIn });
     const quiet = action => { if (party) { pushConvo(st, phone, 'them', shownIn, ts); st.unanswered[phone] = 0; dirty = true; } save(); return { action }; };
@@ -1128,5 +1208,5 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     event({ ts: now(), type: 'control', note: `${cmd} from the app` }); save();
   }
 
-  return { refresh, tick, tickStatus, handleInbound, ordersChanged, applyPlanActions, publicPlan: () => { const p = cal.publicView(), tests = st.tests || [], extra = { tests, callList: callList(), parties: partyFollow(), ...salesView() }; return p ? { ...p, ...extra } : { v: 2, days: [], ...extra }; }, get calendar() { return cal; }, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
+  return { refresh, tick, tickStatus, handleInbound, syncLabels, ordersChanged, applyPlanActions, publicPlan: () => { const p = cal.publicView(), tests = st.tests || [], extra = { tests, callList: callList(), parties: partyFollow(), ...salesView() }; return p ? { ...p, ...extra } : { v: 2, days: [], ...extra }; }, get calendar() { return cal; }, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
 }

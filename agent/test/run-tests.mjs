@@ -1209,6 +1209,37 @@ await t('photos in price order (cheapest first); you typing "Showing all models 
   eq(b.store.st.log.filter(e => e.kind === 'card').length, n, 'nothing sent');
   await fetchStub(() => b.agent.handleInbound({ phone: '919811100004', text: '#cooker', ts: b.clock.t, fromMe: true })); eq(b.store.st.log.filter(e => e.phone === '919811100004' && e.kind === 'card').map(e => e.itemId), ['C1']);
 });
+await t('polls: a payment reminder is followed by a tap-to-answer poll and a tap works like typing; photos go as one album + "Aage kya karein?"; chats get WhatsApp Business labels', async () => {
+  const b = await fetchStub(() => sBuild());
+  await act(b, 'approve', null, null, TODAY);
+  await fetchStub(async () => { for (let i = 0; i < 14; i++) { await b.agent.tick(); b.clock.t += 6 * 60000; } });
+  const pp = b.transport.polls.find(p => p.phone === '919811100005'); ok(pp, 'poll after the reminder to Due Dinesh: ' + JSON.stringify(b.transport.polls.map(p => p.phone)));
+  eq(pp.options.length, 6); ok(b.store.st.log.some(e => e.kind === 'payment' && e.phone === '919811100005'), 'the reminder itself');
+  let r = await b.agent.handleInbound({ phone: '919811100005', poll: { id: pp.id, option: '✅ Aaj payment kar dunga' }, ts: b.clock.t });
+  eq(b.store.st.promises.D, TODAY, JSON.stringify(r)); ok(b.store.st.log.some(e => e.dir === 'in' && e.text === '[tapped] ✅ Aaj payment kar dunga'));
+  r = await b.agent.handleInbound({ phone: '919811100005', poll: { id: 'nope', option: 'x' }, ts: b.clock.t }); eq(r.action, 'poll-unknown');
+  r = await b.agent.handleInbound({ phone: '919811100003', poll: { id: pp.id, option: '✅ Aaj payment kar dunga' }, ts: b.clock.t }); eq(r.action, 'poll-unknown', 'someone else\'s poll');
+  // photos: one album, then the "what next" poll (no "more" when nothing is left)
+  const nA = b.transport.albums.length, nP = b.transport.polls.length;
+  r = await fetchStub(() => b.agent.handleInbound({ phone: '919811100001', text: 'gas stove dikhao', ts: b.clock.t }));
+  eq(b.transport.albums.slice(nA), [{ phone: '919811100001', n: 2 }]); eq(b.store.st.log.filter(e => e.phone === '919811100001' && e.kind === 'card' && e.album).map(e => e.itemId), ['G1', 'G2']);
+  const cp = b.transport.polls[nP]; eq([cp.phone, cp.name, cp.options], ['919811100001', 'Aage kya karein? 👇', ['🛒 Order dena hai', '📂 Dusri cheezein dikhaiye']]);
+  b.clock.t += 120000; r = await b.agent.handleInbound({ phone: '919811100001', poll: { id: cp.id, option: '🛒 Order dena hai' }, ts: b.clock.t });
+  eq(r.intent, 'order'); ok(b.store.st.escalations.some(e => e.kind === 'order' && e.phone === '919811100001'));
+  b.clock.t += 120000; r = await b.agent.handleInbound({ phone: '919811100001', poll: { id: cp.id, option: '📂 Dusri cheezein dikhaiye' }, ts: b.clock.t }); eq(r.intent, 'categories');
+  // labels: made once, put on chats the agent has talked in; a second run within 20 minutes does nothing
+  b.clock.t += 21 * 60000; const lr = await b.agent.syncLabels(); ok(lr.changes > 0, JSON.stringify(lr));
+  eq(Object.values(b.transport.labelsMade).sort(), ['90+ days', 'Lighter buyer', 'New lead', 'Payment due', 'Promised']);
+  const idOf = n => Object.entries(b.transport.labelsMade).find(([, x]) => x === n)[0], on = ph => b.transport.labelOps.filter(o => o.phone === ph && o.on).map(o => b.transport.labelsMade[o.labelId]).sort();
+  eq(on('919811100005'), ['Payment due', 'Promised']); ok(!b.transport.labelOps.some(o => o.phone === '919811100003' && /Payment/.test(b.transport.labelsMade[o.labelId])));
+  eq((await b.agent.syncLabels()).action, 'skip');
+  // the promise passes → "Promised" comes off
+  b.store.st.promises.D = addDays(TODAY, -1); b.clock.t += 21 * 60000; await b.agent.syncLabels();
+  ok(b.transport.labelOps.some(o => o.phone === '919811100005' && !o.on && o.labelId === idOf('Promised')), 'label removed');
+  // switched off → nothing
+  b.agent.applySettings({ limits: { polls: 0, albums: 0 } }); const n2 = b.transport.polls.length;
+  await fetchStub(() => b.agent.handleInbound({ phone: '919811100004', text: 'gas stove dikhao', ts: b.clock.t })); eq(b.transport.polls.length, n2); ok(b.transport.sent.filter(m => m.phone === '919811100004' && m.image && !m.album).length >= 1);
+});
 const { buyerGroups, stripRates } = await import('../../src/agentRules.mjs');
 await t('Status audiences: lighter buyers / other products, minus people you untick, plus numbers you add; daily captions without rates', async () => {
   const R = sRows()(), S = { parties: R['data:parties'], sales: R['data:sales'], items: R['data:items'] }, g = buyerGroups(S, { todayYmd: TODAY });
