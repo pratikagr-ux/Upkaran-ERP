@@ -241,7 +241,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
         ...(tr.statement ? { statement: tr.statement } : {}), ...(tr.origin === 'promise' && tr.promised ? { promised: tr.promised } : {}), ...(tr.good ? { goodPayer: true } : {}) };
     }
     const lp = tr.lp !== undefined ? tr.lp : lastSale[tr.p.id];
-    const base = { kind: 'sales', partyId: tr.p.id, name: tr.p.name, phone: tr.phone, daysSince: lp ? daysBetween(lp, d) : null, lastSaleDate: lp, lastItem: (tr.prof && tr.prof.lastItem) || lastItem[tr.p.id] || '', lastNote: tr.note, round: tr.round || 0, tpl: tr.tpl || 'lapsed', day: d };
+    const base = { kind: 'sales', partyId: tr.p.id, name: tr.p.name, phone: tr.phone, daysSince: lp ? daysBetween(lp, d) : null, lastSaleDate: lp, lastItem: tr.prof ? tr.prof.lastItem || '' : lastItem[tr.p.id] || '', lastNote: tr.note, round: tr.round || 0, tpl: tr.tpl || 'lapsed', day: d };
     if (!book || !tr.prof) return base;
     const card = it => { const r = book.rateFor(tr.prof, it); return { itemId: it.id, cat: it.cat, rate: r, rates: book.ratesOf(r), media: it.photos[0] }; };
     if (tr.newItem) return { ...base, tpl: 'newArrival', ...card(tr.newItem) };

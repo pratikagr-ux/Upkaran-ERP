@@ -941,6 +941,22 @@ await t('sales calendar: next message 15 days later; a payment reminder carries 
   const d = b.agent.calendar.view.days.flatMap(x => x.items).find(i => i.partyId === 'D' && i.kind === 'payment'); ok(/Naya order ho to bhi bata dijiye 🙏/.test(d.text) && /— Pratik, Upkaran$/.test(d.text), d.text);
   ok(!/Naya order/.test(b.brain.templateOutreach({ ...d.cand, stage: 'frequent', round: 3 })), 'not when 90+ days overdue');
 });
+await t('payment reminders end with the product words to write back — every stage, just above the signature', async () => {
+  const b = await fetchStub(() => sBuild());
+  const d = b.agent.calendar.view.days.flatMap(x => x.items).find(i => i.partyId === 'D' && i.kind === 'payment');
+  ok(/Hamare products dekhne ke liye inme se koi naam likhiye: \*gas stove\*, \*cooker\*/.test(d.text) && /naam likhiye: .*\n— Pratik, Upkaran$/.test(d.text), d.text);
+  const late = b.brain.templateOutreach({ ...d.cand, stage: 'frequent', round: 3 }); ok(/Hamare products dekhne/.test(late) && !/Naya order/.test(late), late);
+  ok(/Hamare products dekhne/.test(b.brain.templateOutreach({ ...d.cand, promised: addDays(TODAY, 1) })), 'promise day too');
+});
+await t('a category taken out of Sales messages (Tower Fan) is never mentioned: not in lists, not as "last item"', async () => {
+  const r = sRows({ sales: [sl('f1', 'O', 10, 'F1', 'SURYA Tower Fan', 1400)] })(); r['data:items'].push(card('F1', 'Tower Fan', 'SURYA Tower Fan', 1400, { waOn: false, photos: [] }));
+  const erp = await loadErp(r), cats = DEFAULT_SALES_CATEGORIES.filter(c => c.cat !== 'Tower Fan');
+  const book = createSalesBook({ erp, cfg: cfgBase(SP), sales: sanitizeSales({ categories: cats }), todayYmd: TODAY });
+  eq(book.profile(erp.state.parties.find(p => p.id === 'O')).lastItem, 'Hawkins 5L Cooker', 'the fan is skipped');
+  ok(!book.catsOn(TODAY).some(c => c.cat === 'Tower Fan'));
+  const all = createSalesBook({ erp, cfg: cfgBase(SP), sales: sanitizeSales({}), todayYmd: TODAY });
+  eq(all.profile(erp.state.parties.find(p => p.id === 'O')).lastItem, 'SURYA Tower Fan', 'still there while the category is in the settings');
+});
 await t('sales: a new arrival goes (with its photo) to customers who buy that category, in place of their check-in', async () => {
   const b = await fetchStub(() => sBuild({}, sRows({ g2: { waNewUntil: addDays(TODAY, 14) } })));
   const r = salesItems(b, 'R'); eq(r[0].day, TODAY); eq(r[0].cand.tpl, 'newArrival'); ok(/Naya model aaya hai/.test(r[0].text)); eq(r[0].key, 'new:G2:R');

@@ -64,11 +64,15 @@ export function createBrain({ cfg, erp, client = null }) {
   // The first message of a chase is your own ERP template (the one the WhatsApp button uses); later ones rotate through
   // slightly different wordings (variants.js) chosen by how old the bill is, so nobody gets the same text twice in a row.
   // "Naya order ho to bhi bataiye" before the signature of payment reminders (not in the 90+ day stage, statements or promise day)
+  // …and on every payment reminder, a last line with the product words to write back (Settings → Sales messages)
   const withOrderLine = (text, cand) => {
-    if (!book || cand.statement || cand.promised || cand.stage === 'frequent' || /naya order|new order/i.test(text)) return text;   // your ERP template may already ask
-    const line = book.orderLine(cand.day || ist(Date.now()).ymd); if (!line) return text;
+    if (!book) return text;
+    const day = cand.day || ist(Date.now()).ymd, add = [];
+    if (!(cand.statement || cand.promised || cand.stage === 'frequent' || /naya order|new order/i.test(text))) { const l = book.orderLine(day); if (l) add.push(l); }   // your ERP template may already ask
+    const ex = book.exploreLine ? book.exploreLine(day) : ''; if (ex && !text.includes(ex)) add.push(ex);
+    if (!add.length) return text;
     const lines = text.split('\n'), sig = lines.length > 1 && /^—/.test(lines.at(-1).trim()) ? lines.pop() : null;
-    return [...lines, '', line, ...(sig ? [sig] : [])].join('\n').replace(/\n{3,}/g, '\n\n');
+    return [...lines, '', ...add, ...(sig ? [sig] : [])].join('\n').replace(/\n{3,}/g, '\n\n');
   };
   function templateOutreach(cand) {
     if (cand.kind === 'payment') return withOrderLine(paymentText(cand), cand);

@@ -27,6 +27,7 @@ export const DEFAULT_SALES_TEMPLATES = {
   leadGreet: 'Namaste 🙏 Upkaran (Raipur) se Pratik. Bataiye, aap kahan se bol rahe hain aur kya requirement hai?',
   leadRange: 'Hamare paas {categoryWords} bhi hai. Rate aur order ke liye apna naam, dukaan aur shehar bata dijiye 🙏\n— Pratik, Upkaran',
   orderLine: 'Naya order ho to bhi bata dijiye 🙏 {featured}',
+  exploreLine: 'Hamare products dekhne ke liye inme se koi naam likhiye: {categoryWords}',
 };
 export const SALES_TEMPLATE_LABELS = {
   lapsed: 'No purchase in 30+ days (1st message)', lapsed2: '… 2nd message', lapsed3: '… 3rd message onwards',
@@ -35,6 +36,7 @@ export const SALES_TEMPLATE_LABELS = {
   card: 'Product photo caption', afterCards: 'After the photos', sparesLine: 'Gas stove spares line', categoryList: 'Reply to "2" / "kya kya hai"',
   noMore: 'No more models in that category', notFound: 'Product not found (you are told)', notNow: 'Reply to "abhi nahi chahiye" (after a sales message)', orderAck: 'Order received (you are told)',
   leadGreet: 'New number: first reply', leadRange: 'New number: after photos', orderLine: 'Line added to payment reminders',
+  exploreLine: 'Last line of every payment reminder (product words to write back)',
 };
 
 // ── Categories: the words customers use for each (longest match wins, so "lakdi chulha" beats "chulha") ────────────
@@ -65,7 +67,7 @@ export function sanitizeSales(raw) {
   const templates = {};
   for (const k of Object.keys(DEFAULT_SALES_TEMPLATES)) {
     const v = r.templates && typeof r.templates[k] === 'string' ? r.templates[k].slice(0, 900) : null;
-    templates[k] = v !== null && (v.trim() || k === 'sparesLine' || k === 'orderLine') ? v : DEFAULT_SALES_TEMPLATES[k];
+    templates[k] = v !== null && (v.trim() || k === 'sparesLine' || k === 'orderLine' || k === 'exploreLine') ? v : DEFAULT_SALES_TEMPLATES[k];
   }
   const categories = (Array.isArray(r.categories) ? r.categories : DEFAULT_SALES_CATEGORIES).slice(0, 30).map(c => ({
     cat: str(c.cat, 40).trim(), emoji: str(c.emoji, 8), word: str(c.word || c.cat, 30).trim().toLowerCase(),
