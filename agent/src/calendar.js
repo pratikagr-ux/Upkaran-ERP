@@ -258,7 +258,13 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
     if (tr.prof.regular && !['intro', 'lighter'].includes(tr.tpl)) {                 // regular buyers: a product they haven't bought
       const seen = (st.salesShown || {})[tr.p.id] || {}, avoid = new Set([...tr.shown, ...Object.keys(seen).filter(id => daysBetween(seen[id], d) < 60)]);
       const it = book.recommendFor(tr.prof, avoid, tr.round || 0);
-      if (it) { tr.shown.add(it.id); return { ...base, tpl: 'recommend', ...card(it) }; }
+      if (it) {
+        tr.shown.add(it.id);
+        const more = [], av = new Set([...avoid, it.id]);
+        for (let i = 0; cfg.albums && i < Math.min(2, (cfg.maxCards || 3) - 1); i++) { const x = book.recommendFor(tr.prof, av, tr.round || 0); if (!x) break; av.add(x.id); tr.shown.add(x.id); more.push(card(x)); }
+        const main = card(it);
+        return { ...base, tpl: 'recommend', ...main, ...(more.length ? { more, rates: [...main.rates, ...more.flatMap(m => m.rates)] } : {}) };
+      }
     }
     if (base.daysSince >= 90 && base.tpl !== 'intro') base.winback = true;             // you can switch it to the win-back wording
     return base;
@@ -499,7 +505,7 @@ export function createCalendar({ cfg, st, save, event, brain, now, getErp, getBo
   const publicView = () => {
     const v = view; if (!v) return null;
     const pub = i => ({ key: i.key, kind: i.kind, partyId: i.partyId, name: i.name, text: i.text, edited: !!i.edited, ok: !!i.ok, status: i.status, reason: i.reason || null, chat: i.chat && i.chat.length ? i.chat : null,
-      tag: i.tag || null, note: i.note || null, info: i.info || null, media: i.cand?.media || null, alts: i.alts || null, tpl: i.cand?.tpl || null, origin: i.origin || null, originLabel: i.originLabel || null, movedFrom: i.movedFrom || null,
+      tag: i.tag || null, note: i.note || null, info: i.info || null, media: i.cand?.media || null, mediaMore: i.cand?.more ? i.cand.more.map(m => m.media) : null, alts: i.alts || null, tpl: i.cand?.tpl || null, origin: i.origin || null, originLabel: i.originLabel || null, movedFrom: i.movedFrom || null,
       sentAt: i.sentAt ? new Date(i.sentAt).toISOString() : null,
       ...(i.kind === 'payment' && i.partyId ? { tone: ((st.partyTone || {})[i.partyId] || {}).tone || 'normal', toneBy: ((st.partyTone || {})[i.partyId] || {}).by || null, ownLines: ((st.partyWords || {})[i.partyId] || {}).lines || null } : {}) });
     return { v: 2, today: v.t0, mode: cfg.mode, days: v.days.map(d => ({ day: d.day, off: d.off, closed: d.closed, limit: d.limit, approvedAt: d.approvedAt ? new Date(d.approvedAt).toISOString() : null, items: d.items.map(pub), skipped: d.skipped.map(pub) })),

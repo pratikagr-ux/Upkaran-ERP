@@ -653,7 +653,19 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
         if (!buf) { cal.block(today, cur.key, 'the product photo could not be downloaded', cur.name); cal.rebuild(); continue; }
         media = { type: 'image', buf, label: 'Photo: ' + (displayName(book?.byId.get(cur.cand.itemId) || {}) || 'product') };
       }
-      const sent = await deliver({ phone: cur.phone, text, kind: cur.kind, cand: { partyId: cur.partyId, name: cur.name }, key: cur.key, origin: cur.origin, media,
+      let already = null;
+      if (media && cur.cand.more?.length && cfg.albums && transport.sendAlbum && cfg.mode === 'live') {   // a recommendation of 2–3 products: one album, the message under it
+        const extra = [];
+        for (const m of cur.cand.more) { const it = book?.byId.get(m.itemId), buf = it && await photoBuf(m.media); if (buf) extra.push({ it, buf, caption: book.cardText(it, m.rate) }); }
+        if (extra.length) {
+          already = 'sent';
+          try { await transport.sendAlbum(cur.phone, [{ buf: media.buf, caption: text }, ...extra.map(x => ({ buf: x.buf, caption: x.caption }))]); failures = 0; }
+          catch (e) { already = 'failed'; event({ ts: now(), type: 'send-failed', phone: cur.phone, error: 'album: ' + String(e.message || e) }); }
+          for (const x of extra) await deliver({ phone: cur.phone, text: x.caption, kind: 'card', cand: { partyId: cur.partyId, name: cur.name }, already, media: { type: 'image', buf: x.buf, label: 'Photo: ' + displayName(x.it) }, extra: { cat: x.it.cat, itemId: x.it.id, album: true } });
+          if (already === 'sent') markShown(cur.partyId, extra.map(x => x.it.id));
+        }
+      }
+      const sent = await deliver({ phone: cur.phone, text, kind: cur.kind, cand: { partyId: cur.partyId, name: cur.name }, key: cur.key, origin: cur.origin, media, already,
         extra: cur.kind === 'sales' ? { tpl: cur.edited ? 'edited' : cur.cand.tpl || 'lapsed', ...(cur.cand.cat ? { cat: cur.cand.cat } : {}), ...(cur.cand.itemId ? { itemId: cur.cand.itemId } : {}) } : null });
       if (sent && cur.cand.itemId) markShown(cur.partyId, [cur.cand.itemId]);
       if (sent && cur.kind === 'payment') await sendPoll(cur.phone, 'pay', { cand: { partyId: cur.partyId, name: cur.name } });

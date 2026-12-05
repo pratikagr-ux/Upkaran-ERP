@@ -1240,6 +1240,21 @@ await t('polls: a payment reminder is followed by a tap-to-answer poll and a tap
   b.agent.applySettings({ limits: { polls: 0, albums: 0 } }); const n2 = b.transport.polls.length;
   await fetchStub(() => b.agent.handleInbound({ phone: '919811100004', text: 'gas stove dikhao', ts: b.clock.t })); eq(b.transport.polls.length, n2); ok(b.transport.sent.filter(m => m.phone === '919811100004' && m.image && !m.album).length >= 1);
 });
+await t('a recommendation of 2–3 products goes as one album, the message (with every model and rate) under the photos', async () => {
+  const rf = () => { const r = sRows()(); r['data:items'] = r['data:items'].map(i => i.id === 'G3' ? card('G3', 'Gas Stove', 'Sunflame 4B Brass', 4100) : i); return r; };
+  const b = await fetchStub(() => sBuild({}, rf));
+  const r = salesItems(b, 'R')[0]; eq(r.cand.tpl, 'recommend'); eq([r.cand.itemId, r.cand.more.map(m => m.itemId)], ['G2', ['G3']]);
+  ok(/Aapke liye yeh models/.test(r.text) && /1️⃣ \*Prestige 3B Steel\* — ₹3,200/.test(r.text) && /2️⃣ \*Sunflame 4B Brass\* — ₹4,100/.test(r.text), r.text);
+  ok(checkDraft(r.text, { ...r.cand, balance: 0, bills: [] }).ok, 'both rates allowed');
+  const pv = b.agent.publicPlan().days.flatMap(d => d.items).find(i => i.key === r.key); eq(pv.mediaMore, ['https://img.example/G3.jpg']);
+  b.clock.t = TUE_11 + 7 * 864e5; await fetchStub(() => b.agent.refresh(true)); b.agent.calendar.rebuild(); await act(b, 'approve', null, null, addDays(TODAY, 7));
+  await fetchStub(async () => { for (let i = 0; i < 14; i++) { await b.agent.tick(); b.clock.t += 6 * 60000; } });
+  eq(b.transport.albums.filter(a => a.phone === '919811100001'), [{ phone: '919811100001', n: 2 }]);
+  const al = b.transport.sent.filter(m => m.phone === '919811100001' && m.album); ok(/Aapke liye yeh models/.test(al[0].text) && /Sunflame/.test(al[1].text), JSON.stringify(al.map(m => m.text)));
+  ok(b.store.st.log.some(e => e.kind === 'sales' && e.phone === '919811100001' && e.itemId === 'G2' && e.status === 'sent'));
+  ok(b.store.st.salesShown.R.G2 && b.store.st.salesShown.R.G3, 'both marked as shown');
+  const b2 = await fetchStub(() => sBuild({ albums: 0 }, rf)); const r2 = salesItems(b2, 'R')[0]; eq([r2.cand.itemId, r2.cand.more], ['G2', undefined], 'albums off → one product'); ok(/Yeh model bhi dekhiye/.test(r2.text));
+});
 const { buyerGroups, stripRates } = await import('../../src/agentRules.mjs');
 await t('Status audiences: lighter buyers / other products, minus people you untick, plus numbers you add; daily captions without rates', async () => {
   const R = sRows()(), S = { parties: R['data:parties'], sales: R['data:sales'], items: R['data:items'] }, g = buyerGroups(S, { todayYmd: TODAY });

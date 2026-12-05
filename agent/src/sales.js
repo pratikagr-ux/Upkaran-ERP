@@ -132,6 +132,12 @@ export function createSalesBook({ erp, cfg, sales, todayYmd }) {
     const v = commonVars(ymd, { days: cand.daysSince ?? '', lastItem: cand.lastItem || 'pichhla maal' });
     if (cand.itemId && byId.get(cand.itemId)) Object.assign(v, cardVars(byId.get(cand.itemId), cand.rate));
     let key = cand.tpl || 'lapsed';
+    if (key === 'recommend' && cand.more && cand.more.length && T.recommendMany) {       // 2–3 products: one album, this text under it
+      const all = [{ itemId: cand.itemId, rate: cand.rate }, ...cand.more].map(x => ({ it: byId.get(x.itemId), rate: x.rate })).filter(x => x.it);
+      const nums = ['1️⃣', '2️⃣', '3️⃣', '4️⃣'];
+      v.itemsList = all.map((x, i) => { const rs = ratesOf(x.rate); return `${nums[i] || '•'} *${displayName(x.it)}*${rs.length ? ' — ' + rs.map(inr).join(' / ') : ''}`; }).join('\n');
+      key = 'recommendMany';
+    }
     if (key === 'lapsed') key = ['lapsed', 'lapsed2', 'lapsed3'][Math.min(2, cand.round || 0)];
     return fillT(T[key] || T.lapsed, v).trim();
   }
