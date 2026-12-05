@@ -164,6 +164,19 @@ function SettingsPanel({ control, toast, onSaved }) {
       {draft.alertPhone && !normPhone(draft.alertPhone) && <div style={{ fontSize: 12, color: C.red, marginTop: 4 }}>Not a valid Indian mobile number — it will be ignored</div>}
     </div>
 
+    {(() => { const oa = draft.orderAlerts || { on: true, groups: [], phones: [], photoCheck: true }, set = p => setDraft(d => ({ ...d, orderAlerts: { ...oa, ...p } })), txt = v => Array.isArray(v) ? v.join(', ') : v || '';
+      const badPh = String(txt(oa.phones)).split(/[,\n]/).map(x => x.trim()).filter(x => x && !normPhone(x));
+      return <div style={{ border: `1px solid ${C.bdr}`, borderRadius: 9, padding: 12, marginBottom: 14 }}>
+        <div style={{ fontWeight: 800, marginBottom: 2 }}>New sales orders</div>
+        <div style={{ fontSize: 11, color: C.sub, marginBottom: 8 }}>Every new Sales Order (typed in the app or sent as <b>order …</b> in WhatsApp “message yourself”) is sent as the dispatch message to these groups and numbers. Groups by their exact WhatsApp name — the agent's number must be a member.</div>
+        <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13, marginBottom: 8 }}><input type="checkbox" checked={oa.on !== false} onChange={e => set({ on: e.target.checked })} /> Send new orders</label>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+          <label><span style={{ fontSize: 12, fontWeight: 600 }}>WhatsApp groups (comma between)</span><input value={txt(oa.groups)} onChange={e => set({ groups: e.target.value })} placeholder="Upkaran Dispatch Group" style={{ width: '100%', boxSizing: 'border-box', padding: '8px 10px', border: `1px solid ${C.bdr}`, borderRadius: 7, fontFamily: 'inherit', fontSize: 13 }} /></label>
+          <label><span style={{ fontSize: 12, fontWeight: 600 }}>Numbers (comma between)</span><input value={txt(oa.phones)} inputMode="tel" onChange={e => set({ phones: e.target.value.replace(/[^\d+, ]/g, '') })} placeholder="9329102358" style={{ width: '100%', boxSizing: 'border-box', padding: '8px 10px', border: `1px solid ${C.bdr}`, borderRadius: 7, fontFamily: 'inherit', fontSize: 13 }} /></label>
+        </div>
+        {badPh.length > 0 && <div style={{ fontSize: 12, color: C.red, marginTop: 4 }}>Not a valid mobile number: {badPh.join(', ')}</div>}
+        <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13, marginTop: 8 }}><input type="checkbox" checked={oa.photoCheck !== false} onChange={e => set({ photoCheck: e.target.checked })} /> Remind me when the bill + bilty photos were not sent to the customer after a sale</label>
+      </div>; })()}
     <SalesSettings value={draft.sales} onChange={v => setDraft(d => ({ ...d, sales: v }))} />
 
     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', margin: '4px 0 4px' }}>

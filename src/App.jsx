@@ -18,6 +18,7 @@ import AgentModule from './AgentScreen.jsx';
 import AppLockPanel from './lock/AppLockPanel.jsx';
 import { useLockEnabled, lockNow } from './lock/lockStore.js';
 import BankImportModal from './BankImport.jsx';
+import { parseOrderText, qtyRateFor } from './orderText.mjs';
 import { state, save, loadAll, updatePartyPhone, getBestRate, gPS, getPrevItems, parseQty, parseResponse, getAccBal, getSupplierBal, getCustomerBal, getPartyNetBal, getPartyBills, getSupplierBills, getBestPurchRate, getAllCustomerMetrics, getAllVendorMetrics, getExpenseReport, setCategoryBiz, getCategorySubLedger, getAllItemRows, getItemMetrics, getAllItemMetrics, getExpectedStockMap, getReservedStockMap, getFifoStockMap, getItemLandingCost, getFifoSaleMarginMap, getFifoSaleCosts, getFifoProfitInRange, getExpensesInRange, hideFromDashboardOOS, unhideFromDashboardOOS, getReorderItems, setReorderLevel, getSaleProfitAnalysis, getItemMarginByParty, getProfitBreakdownInRange, getCustomerProfitSummary, getRecentModeSaleRate, getMonthlyBI, getMonthlyBIByCategory, getSalesProfitByCategory, getPnL, getBalanceSheet, getRepairExpenseTotal, splitPosNegItems, recordCityTransport, getTopTransportersForCity, getAllTransporterNames, subscribeLive, isExternalNotify, getItemCustomerName, setItemCustomerName, PARTY_INVOICES, PARTY_HISTORY, SUPPLIER_HISTORY, ACCOUNT_OB, ACCOUNT_HISTORY, applyTemplate, DEFAULT_TEMPLATES, describeOrder, getSalesFollowupCandidates, hideSalesFollowup, unhideSalesFollowup, getLastSupplierForItem, hideCategoryFromAnalytics, unhideCategoryFromAnalytics } from './store.js';
 
 // ── CONVENIENT ALIASES (same pattern as monolith) ─────────────────────────────
@@ -2387,6 +2388,11 @@ function SaleEntry({onSaved,mode='sale'}){
   const{toast,TC}=useToast();
   const mobile=useIsMobile();
   const stepInputId='sale-step-input';
+  // "Type the whole order": free text → party, lines, transport (you check the table, then save as usual)
+  const[freeOpen,setFreeOpen]=useState(false);
+  const[freeText,setFreeText]=useState('');
+  const[freeIssues,setFreeIssues]=useState(null);
+  const pendingTr=useRef(null);
 
   useEffect(()=>{
     if(step!=='item'){setTimeout(()=>{const el=document.getElementById(stepInputId);if(el)el.focus();},30);}
@@ -2421,7 +2427,8 @@ function SaleEntry({onSaved,mode='sale'}){
     if(sel){
       setCredit(sel.credit||30);
       const remembered=state.partyTransport[sel.id];
-      if(remembered)setTransport(remembered);
+      if(pendingTr.current){setTransport(pendingTr.current);pendingTr.current=null;}
+      else if(remembered)setTransport(remembered);
       else{const top=getTopTransportersForCity(sel.city)[0];if(top)setTransport(top);}
       setTimeout(()=>{const el=document.getElementById('item-search-input');if(el)el.focus();},50);
     }
@@ -2442,6 +2449,30 @@ function SaleEntry({onSaved,mode='sale'}){
       return{it,score};
     }).filter(x=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,10).map(x=>x.it);
   },[input,step,prevItemIds,itemFreq,live]);
+
+  const lineOf=(it,qty,rate)=>({id:uid('L'),itemId:it.id,itemName:it.internal||it.name||'',customerName:getItemCustomerName(it.id,it.customer||it.internal||''),dispatchName:it.dispatchName||it.internal||'',peti:it.peti,qty,rate:Number(rate)||0,warranty:DAMAGE_TRACKED_CATS.has(it.cat)?'no warranty':undefined});
+  const rateOf=(p,it)=>p?getBestRate(p.name,it.internal||'',it.customer||'',it.sale,it.id):it.sale;
+  const fillFromText=()=>{
+    if(!freeText.trim())return;
+    const r=parseOrderText(freeText,{parties:custs,items:state.items.filter(it=>it.active!==false),freq:itemFreq,
+      prevItemIds:p=>new Set(getPrevItems(p.name).map(x=>x.item.id)),rateFor:(p,it)=>rateOf(p||sel,it)});
+    const party=r.party||sel;
+    if(r.party&&r.party.id!==partyId){setPartyId(r.party.id);setPq('');}
+    const ok=r.lines.filter(l=>l.qty>0);
+    if(ok.length)setLines(p=>[...p,...ok.map(l=>lineOf(l.item,l.qty,l.rateGiven?l.rate:rateOf(party,l.item)))]);
+    if(r.transport){if(r.party&&r.party.id!==partyId)pendingTr.current=r.transport;setTransport(r.transport);}
+    if(r.bilty)setBilty(r.bilty);
+    const issues={party:!party?{text:r.partyText,alts:r.partyAlts}:null,unmatched:[...r.unmatched,...r.lines.filter(l=>!(l.qty>0)).map(l=>({raw:l.raw,alts:[l.item,...l.alts],noQty:true}))]};
+    setFreeIssues(issues.party||issues.unmatched.length?issues:null);
+    toast(`Added ${ok.length} item${ok.length===1?'':'s'}${issues.unmatched.length?` — ${issues.unmatched.length} to check below`:''}`,issues.unmatched.length||issues.party?'error':undefined);
+    if(!issues.unmatched.length&&!issues.party){setFreeText('');setFreeOpen(false);}
+  };
+  const pickFree=(u,it)=>{
+    const qr=qtyRateFor(u.raw,it);
+    if(!(qr.qty>0))return toast('No quantity in "'+u.raw+'" — add it in the table','error');
+    setLines(p=>[...p,lineOf(it,qr.qty,qr.rate??rateOf(sel,it))]);
+    setFreeIssues(f=>{const un=f.unmatched.filter(x=>x!==u);return f.party||un.length?{...f,unmatched:un}:null;});
+  };
 
   const pickItem=it=>{
     const rate=sel?getBestRate(sel.name,it.internal||'',it.customer||'',it.sale,it.id):it.sale;
@@ -2538,6 +2569,25 @@ function SaleEntry({onSaved,mode='sale'}){
     <TC/>
     {addPartyName!==null&&<QuickAddPartyModal defaultName={addPartyName} onClose={()=>setAddPartyName(null)} onAdded={p=>{setPartyId(p.id);setPq('');setAddPartyName(null);}}/>}
     {ledgerParty&&<PartyLedger party={ledgerParty} onClose={()=>setLedgerParty(null)}/>}
+    {/* Type the whole order (free style) */}
+    <div style={{marginBottom:10}}>
+      {!freeOpen?<button onClick={()=>setFreeOpen(true)} style={{background:'none',border:`1px dashed ${C.bdr}`,borderRadius:7,padding:'7px 12px',cursor:'pointer',color:C.blue,fontSize:12,fontFamily:'inherit'}}>✍️ Type the whole order</button>:
+      <div style={{border:`1px solid ${C.bdr}`,borderRadius:8,padding:10,background:C.surf}}>
+        <div style={{fontSize:11,color:C.sub,marginBottom:6}}>First line: party (name or name + city). Then one item per line or comma: <b>TNT plating 4</b>, <b>commander brass 2 peti @1025</b>, <b>sunrise 3l chiku x6</b>. Optional: <b>transport: Shree Roadlines</b>, <b>LR 5521</b>. No rate = their last rate.</div>
+        <textarea aria-label="Type the order" value={freeText} onChange={e=>setFreeText(e.target.value)} rows={5} placeholder={'Mahaveer Balod\nTNT plating 4\ncommander brass 2 peti @1025'}
+          onKeyDown={e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();fillFromText();}}}
+          style={{width:'100%',boxSizing:'border-box',padding:'8px 10px',borderRadius:6,border:`1.5px solid ${C.bdr}`,fontSize:13,fontFamily:'inherit',outline:'none',resize:'vertical'}}/>
+        <div style={{display:'flex',gap:8,marginTop:6,alignItems:'center'}}>
+          <Btn onClick={fillFromText} size="sm" disabled={!freeText.trim()}>Fill the order</Btn>
+          <Btn onClick={()=>{setFreeOpen(false);setFreeIssues(null);}} variant="secondary" size="sm">Close</Btn>
+          <span style={{fontSize:10,color:C.muted}}>⌘/Ctrl + Enter</span>
+        </div>
+        {freeIssues&&<div style={{marginTop:8,fontSize:12}}>
+          {freeIssues.party&&<div style={{marginBottom:6,color:C.red}}>Party not clear: "{freeIssues.party.text}" {freeIssues.party.alts.map(p=><button key={p.id} onClick={()=>{setPartyId(p.id);setFreeIssues(f=>f.unmatched.length?{...f,party:null}:null);}} style={{marginLeft:6,padding:'2px 8px',borderRadius:12,border:`1px solid ${C.bdr}`,background:'#fff',cursor:'pointer',fontSize:11,fontFamily:'inherit'}}>{p.name}{p.city?', '+p.city:''}</button>)}</div>}
+          {freeIssues.unmatched.map((u,i)=><div key={i} style={{marginBottom:4}}><span style={{color:C.red}}>{u.noQty?'No quantity':'Not sure'}: "{u.raw}"</span>{u.alts.slice(0,4).map(it=><button key={it.id} onClick={()=>pickFree(u,it)} style={{marginLeft:6,padding:'2px 8px',borderRadius:12,border:`1px solid ${C.bdr}`,background:'#fff',cursor:'pointer',fontSize:11,fontFamily:'inherit'}}>{it.customer||it.internal||it.name}</button>)}</div>)}
+        </div>}
+      </div>}
+    </div>
     {/* Date + Credit */}
     <div style={{display:'flex',gap:10,marginBottom:10,flexWrap:'wrap'}}>
       <div style={{flex:mobile?'1 1 140px':'0 0 155px'}}><Inp id="sale-date-input" label="Date" value={date} onChange={setDate} type="date" required

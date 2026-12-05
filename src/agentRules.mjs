@@ -123,7 +123,11 @@ export function sanitizeSettings(raw) {
   const payInfo = { account: String(pi.account || '').trim().slice(0, 600), qrUrl: /^https:\/\/\S+$/.test(String(pi.qrUrl || '')) ? String(pi.qrUrl) : '' };
   // where the agent's alerts and the evening summary go (your own WhatsApp); empty = the agent's own number
   const alertPhone = normPhone(r.alertPhone) || '';
-  return { limits: out, rules, instructions: String(r.instructions || '').slice(0, 3000), payInfo, alertPhone, sales: sanitizeSales(r.sales) };
+  // every new Sales Order goes to these WhatsApp groups (by name; the linked number must be in them) and numbers
+  const oa = r.orderAlerts && typeof r.orderAlerts === 'object' ? r.orderAlerts : {};
+  const list = v => (Array.isArray(v) ? v : String(v || '').split(/[,\n]/)).map(x => String(x).trim()).filter(Boolean);
+  const orderAlerts = { on: oa.on !== false, groups: [...new Set(list(oa.groups).map(g => g.slice(0, 80)))].slice(0, 5), phones: [...new Set(list(oa.phones).map(normPhone).filter(Boolean))].slice(0, 5), photoCheck: oa.photoCheck !== false };
+  return { limits: out, rules, instructions: String(r.instructions || '').slice(0, 3000), payInfo, alertPhone, orderAlerts, sales: sanitizeSales(r.sales) };
 }
 
 // ── Status posts: who can see them ──────────────────────────────────────────────────────────────────────

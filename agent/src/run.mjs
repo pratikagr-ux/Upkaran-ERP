@@ -6,6 +6,7 @@ import { createBrain } from './brain.js';
 import { openState } from './agentState.js';
 import { createAgent } from './agent.js';
 import { createCloud } from './cloud.js';
+import { createErpWriter } from './erpWrite.js';
 
 const cfg = loadConfig();
 const log = (...a) => console.log(new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }), '|', ...a);
@@ -25,7 +26,8 @@ if (cfg.mode === 'live') {
 }
 const store = openState(cfg.stateDir);
 const brain = createBrain({ cfg });
-const agent = createAgent({ cfg, loadRows, loadErp, transport, brain, store, log });
+const erpWriter = !cfg.exportFile && cfg.supabaseUrl && cfg.serviceKey ? createErpWriter({ url: cfg.supabaseUrl, serviceKey: cfg.serviceKey, userId: cfg.ownerUserId }) : null;
+const agent = createAgent({ cfg, loadRows, loadErp, transport, brain, store, erpWriter, log });
 log(`agent starting — mode=${cfg.mode}, AI=${brain.hasAI ? cfg.model : 'off (using your templates)'}, paused=${store.st.paused}`);
 
 if (transport) await transport.start(m => agent.handleInbound(m).catch(e => log('inbound error', e.message)));
@@ -41,10 +43,13 @@ if (!cfg.exportFile && cfg.supabaseUrl && cfg.serviceKey) {
   const cloud = createCloud({ url: cfg.supabaseUrl, serviceKey: cfg.serviceKey, userId: cfg.ownerUserId, outboxFile: cfg.stateDir + 'outbox.jsonl', log });
   let lastCloudErr = '', lastSettingsAt = '', settingsErrLogged = false, statusErrLogged = false, planErrLogged = false, lastPlanJson = '';
   cloud.resetStuckPosts().catch(() => {});
-  let syncing = false;                                   // a round (with a Status burst) can outlast the 20-second timer: never run two at once
+  let syncing = false, ordersTok = null;
+  // a new Sales Order should reach the dispatch group within seconds: watch just the orders' version (a tiny read)
+  const ordersVersion = async () => { const r = await fetch(`${cfg.supabaseUrl.replace(/\/$/, '')}/rest/v1/kv_store?select=updated_at&key=eq.data:orders${cfg.ownerUserId ? `&user_id=eq.${cfg.ownerUserId}` : ''}`, { headers: { apikey: cfg.serviceKey, Authorization: 'Bearer ' + cfg.serviceKey } }); const j = await r.json(); return Array.isArray(j) && j[0] ? j[0].updated_at : null; };                                   // a round (with a Status burst) can outlast the 20-second timer: never run two at once
   const sync = async () => {
     if (syncing) return; syncing = true;
     try {
+      try { const tok = await ordersVersion(); if (tok && tok !== ordersTok) { if (ordersTok) { await agent.ordersChanged(); log('orders changed in the ERP'); } ordersTok = tok; } } catch (e) { log('orders check problem:', String(e.message || e).slice(0, 100)); }
       const cmd = await cloud.takeCommand(); if (cmd) { agent.applyCommand(cmd); log(`command from the app: ${cmd}`); }
       let cs = null;
       try { cs = await cloud.readSettings(); } catch (e) { if (!settingsErrLogged) { log('could not read settings from the app (the rest keeps working):', String(e.message || e).slice(0, 120)); settingsErrLogged = true; } }

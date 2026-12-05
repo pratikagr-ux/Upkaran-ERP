@@ -3,5 +3,6 @@
 export {
   state, loadAll, getCustomerBal, getPartyBills, getSalesFollowupCandidates,
   applyTemplate, DEFAULT_TEMPLATES, parseResponse,
+  getBestRate, getPrevItems, getItemCustomerName, getTopTransportersForCity,
 } from '../../src/store.js';
 export { today } from '../../src/constants.js';

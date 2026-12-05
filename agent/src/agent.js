@@ -10,9 +10,10 @@ import { THANKS_VARIANT, fill } from './variants.js';
 import { createSalesBook } from './sales.js';
 import { sanitizeSales, understandSales, matchProducts, fillT, displayName, isNotNow, variantLabel } from '../../src/salesKit.mjs';
 import { normText } from '../../src/agentRules.mjs';
+import { parseOrderText, describeParsed, orderReady } from '../../src/orderText.mjs';
 import { billsPdf } from './billsPdf.js';
 
-export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, now = () => Date.now(), rnd = Math.random, log = () => {} }) {
+export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, erpWriter = null, now = () => Date.now(), rnd = Math.random, log = () => {} }) {
   const { st, save, event } = store;
   st.promises ||= {}; st.promiseAt ||= {};
   if (!st.statementSince) { st.statementSince = ist(now()).ymd; save(); }   // monthly statements start from the next 1st
@@ -77,7 +78,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
   // Limits / rules / instructions saved in the app (clamped to hard ceilings) override the .env defaults.
   function applySettings(raw, announce = true) {
     const s = sanitizeSettings(raw);
-    Object.assign(cfg, s.limits); cfg.alertPhone = s.alertPhone || ''; salesCfg = s.sales; if (erp) { book = createSalesBook({ erp, cfg, sales: salesCfg, todayYmd: ist(now()).ymd }); brain.setSalesBook?.(book); } brain.setRules?.(s.rules); brain.setInstructions?.(s.instructions); brain.setPayInfo?.(s.payInfo);
+    Object.assign(cfg, s.limits); cfg.alertPhone = s.alertPhone || ''; cfg.orderAlerts = s.orderAlerts; salesCfg = s.sales; if (erp) { book = createSalesBook({ erp, cfg, sales: salesCfg, todayYmd: ist(now()).ymd }); brain.setSalesBook?.(book); } brain.setRules?.(s.rules); brain.setInstructions?.(s.instructions); brain.setPayInfo?.(s.payInfo);
     st.settings = raw; if (announce) { dirty = true; event({ ts: now(), type: 'settings', note: 'settings updated from the app' }); save(); }   // limits may change the calendar: re-plan at the next check
   }
   if (st.settings) applySettings(st.settings, false);
@@ -89,7 +90,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     book = createSalesBook({ erp, cfg, sales: salesCfg, todayYmd: ist(now()).ymd }); brain.setSalesBook?.(book);
     cands = buildCandidates(erp, cfg, now(), { promises: st.promises });
     refreshedAt = now(); dirty = true;
-    scanPayments(); scanSales(); checkPromises();
+    scanPayments(); scanSales(); scanOrders(); checkPromises();
     log(`refreshed: ${cands.payment.length} payment and ${cands.sales.length} sales candidates`);
   }
 
@@ -194,6 +195,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
       st.saleSeen[x.id] = x.date;
       if (first || x.type === 'return' || x.date < addDays(today, -1) || !x.partyId || !(x.items || []).length) continue;   // first run: what is already there counts as sent
       st.dispatchQueue.push({ saleId: x.id, partyId: x.partyId, at: now() });
+      (st.photoWatch ||= []).push({ saleId: x.id, partyId: x.partyId, at: now() });   // the bill + bilty photos you send them
     }
     for (const [id, d] of Object.entries(st.saleSeen)) if (d < addDays(today, -15)) delete st.saleSeen[id];
     save();
@@ -229,6 +231,120 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
       return;
     }
   }
+  // ── Sales Orders (made in the app, or typed in WhatsApp "message yourself"): each new one goes to your dispatch
+  //    group(s) and number(s) as the ERP's "Dispatch order" message — at any hour (it is for your team).
+  function scanOrders() {
+    const first = !st.orderSeen; st.orderSeen ||= {}; st.orderQueue ||= [];
+    for (const o of erp.state.orders || []) {
+      if (!o.id || st.orderSeen[o.id]) continue;
+      st.orderSeen[o.id] = now();
+      if (first || !o.createdAt || now() - Date.parse(o.createdAt) > 86400000) continue;     // first run: what is already there counts as sent
+      st.orderQueue.push({ orderId: o.id, at: now(), done: [] });
+    }
+    for (const [id, t] of Object.entries(st.orderSeen)) if (now() - t > 120 * 86400000) delete st.orderSeen[id];
+    save();
+  }
+  const mergeBundled = items => { const out = []; for (const l of items || []) { if (l.bundledJaali && out.length) { const p = out[out.length - 1]; p.rate = (p.rate || 0) + (l.rate || 0); p.amount = (p.amount ?? p.qty * p.rate) + (l.amount ?? l.qty * l.rate); } else out.push({ ...l }); } return out; };
+  function orderMessage(o) {
+    const party = erp.state.parties.find(p => p.id === o.partyId), lines = mergeBundled(o.items);
+    const totalQty = lines.reduce((a, l) => a + (+l.qty || 0), 0), totalAmount = lines.reduce((a, l) => a + (l.amount ?? (l.qty * l.rate)), 0);
+    return erp.applyTemplate('dispatch', { date: fmtDate(o.date), partyName: o.partyName || party?.name || '', city: party?.city || '',
+      items: lines.map(l => '• ' + (l.dispatchName || l.itemName) + ' x ' + l.qty + ' pcs @ ' + inr(l.rate) + ' = ' + inr(l.amount ?? (l.qty * l.rate))).join('\n'),
+      totalQty, totalAmount: inr(totalAmount), transport: o.transport ? '*Transport:* ' + o.transport + (o.bilty ? ' | LR: ' + o.bilty : '') : '' });
+  }
+  async function sendOrderAlerts() {
+    if (!erp || !st.orderQueue?.length || cfg.mode === 'off') return;
+    const oa = cfg.orderAlerts || {}, targets = [...(oa.groups || []).map(g => ({ group: g })), ...(oa.phones || []).map(p => ({ phone: p }))];
+    for (const q of [...st.orderQueue]) {
+      const o = (erp.state.orders || []).find(x => x.id === q.orderId);
+      if (!o || oa.on === false || !targets.length || now() - q.at > 86400000) { st.orderQueue = st.orderQueue.filter(x => x !== q); save(); continue; }
+      const text = orderMessage(o);
+      for (const t of targets) {
+        const key = t.group ? 'g:' + t.group : t.phone; if (q.done.includes(key)) continue;
+        let status = 'would-send', err = null;
+        if (cfg.mode === 'live') { try { t.group ? await transport.sendToGroup(t.group, text) : await transport.send(t.phone, text); status = 'sent'; } catch (e) { status = 'failed'; err = String(e.message || e); } }
+        q.done.push(key);
+        st.log.push({ ts: now(), phone: t.phone || t.group, kind: 'orderAlert', dir: 'out', mode: cfg.mode, status, name: t.group || '+' + t.phone, text: text.slice(0, 500), orderId: o.id });
+        event({ ts: now(), type: 'message', dir: 'out', kind: 'orderAlert', mode: cfg.mode, status, name: t.group || '+' + t.phone, text: text.slice(0, 300), ...(err ? { note: err } : {}) });
+        if (err) await notifyOwner(`⚠️ Could not send the order for ${o.partyName} to ${t.group || '+' + t.phone}: ${err}`);
+        save();
+      }
+      st.orderQueue = st.orderQueue.filter(x => x !== q); save();
+    }
+  }
+  const ordersChanged = () => serial(async () => { await refresh(true); await sendOrderAlerts(); });
+
+  // ── The bill + bilty photos you send after a sale: if fewer than 2 reached the customer, you are reminded at the end
+  //    of the day (for up to 3 days). Photos sent from 2 hours before the sale was entered count.
+  async function checkPhotos() {
+    if (!erp || !st.photoWatch?.length || (cfg.orderAlerts && cfg.orderAlerts.photoCheck === false)) return;
+    const t = ist(now()); if (t.hour < Math.max(10, (cfg.hoursEnd || 18) - 1) || st.photoCheckYmd === t.ymd) return;
+    st.photoCheckYmd = t.ymd;
+    const missing = [], byParty = {};
+    for (const w of st.photoWatch) (byParty[w.partyId] ||= []).push(w);
+    for (const [pid, list] of Object.entries(byParty)) {
+      const party = erp.state.parties.find(p => p.id === pid), phone = party && normPhone(party.phone);
+      list.sort((a, b) => a.at - b.at);
+      const sent = phone ? ((st.ownPhotos || {})[phone] || []).filter(x => x.ts >= list[0].at - 2 * 3600e3).length : 0;
+      list.forEach((w, i) => { const sale = (erp.state.sales || []).find(x => x.id === w.saleId); w.have = Math.max(0, Math.min(2, sent - 2 * i)); w.gone = !sale || !phone; w.sale = sale; w.party = party; });
+    }
+    st.photoWatch = st.photoWatch.filter(w => !w.gone && w.have < 2 && now() - w.at < 3.5 * 86400000);
+    for (const w of st.photoWatch) missing.push(`• ${w.party.name} — sale of ${fmtDate(w.sale.date)}, ${inr(w.sale.total || 0)}: ${w.have} of 2 photos sent`);
+    for (const w of st.photoWatch) { delete w.sale; delete w.party; }
+    save();
+    if (missing.length) await notifyOwner(`📷 Bill + bilty photos not sent yet:\n${missing.join('\n')}\n\n(Counted from your WhatsApp to each customer. Send them, or switch this reminder off in Settings → New sales orders.)`);
+  }
+
+  // ── WhatsApp "message yourself": order … / ok / cancel / status / pause / resume / help
+  const HELP = 'Agent commands (type here, in "message yourself"):\n• *order* — first line the party, then one item per line:\n  order Mahaveer Balod\n  TNT plating 4\n  commander brass 2 peti @1025\n  I read it back; reply *ok* to save it as a Sales Order (it then goes to the dispatch group), *cancel* to drop it.\n• *status* — today\'s numbers\n• *pause* / *resume* — stop / restart all customer messages\n• *help* — this list';
+  async function handleSelfChat({ phone, text }) {
+    const t = String(text || '').trim(), lo = t.toLowerCase();
+    const say = msg => deliver({ phone, text: msg, kind: 'owner' });
+    if (!t) return { action: 'self' };
+    if (/^(help|commands|madad|\?)$/.test(lo)) { await say(HELP); return { action: 'self-help' }; }
+    if (/^status$/.test(lo)) { await say(statusText()); return { action: 'self-status' }; }
+    if (/^(pause|stop agent|rok do)$/.test(lo)) { st.paused = true; save(); await say('⏸ Agent paused. Send "resume" to start again.'); return { action: 'self-pause' }; }
+    if (/^(resume|start agent|chalu)$/.test(lo)) { st.paused = false; failures = 0; save(); await say('▶️ Agent resumed.'); return { action: 'self-resume' }; }
+    const P = st.pendingOrder && now() - st.pendingOrder.ts < 60 * 60000 ? st.pendingOrder : null;
+    if (P && /^(ok|okay|haan|han|yes|save|confirm|done|theek|thik)\b/.test(lo)) return saveOrder(P, say);
+    if (P && /^(cancel|no|nahi|nhi|chhodo|drop)\b/.test(lo)) { st.pendingOrder = null; save(); await say('❌ Dropped. Nothing was saved.'); return { action: 'self-cancel' }; }
+    if (/^(order|sales order|so)\b/i.test(t)) {
+      await refresh(true);
+      const S = erp.state, freq = {};
+      for (const x of S.sales || []) for (const l of x.items || []) if (l.itemId) freq[l.itemId] = (freq[l.itemId] || 0) + (+l.qty || 1);
+      const r = parseOrderText(t, { parties: S.parties.filter(p => p.type !== 'supplier' && p.type !== 'transporter'), items: (S.items || []).filter(it => it.active !== false), freq,
+        prevItemIds: p => new Set((erp.getPrevItems(p.name) || []).map(x => x.item && x.item.id)),
+        rateFor: (p, it) => p ? erp.getBestRate(p.name, it.internal || '', it.customer || '', it.sale, it.id) : +it.sale || 0 });
+      if (!orderReady(r)) { st.pendingOrder = null; save(); await say(`🧾 Not clear yet:\n${describeParsed(r, inr)}\n\nSend the order again with the ❓ lines fixed (the party's name + city, the item's name, a quantity).`); return { action: 'self-order-unclear' }; }
+      st.pendingOrder = { ts: now(), partyId: r.party.id, transport: r.transport, bilty: r.bilty, lines: r.lines.map(l => ({ itemId: l.item.id, qty: l.qty, rate: l.rate })) }; save();
+      const oa = cfg.orderAlerts || {}, to = [...(oa.groups || []), ...(oa.phones || []).map(x => '+' + x)];
+      await say(`🧾 Sales order — please check:\n${describeParsed(r, inr)}\n\nReply *ok* to save it${to.length && oa.on !== false ? ' and send it to ' + to.join(', ') : ''}, or *cancel*.`);
+      return { action: 'self-order-check' };
+    }
+    return { action: 'self' };                                   // your own notes: left alone
+  }
+  async function saveOrder(P, say) {
+    if (!erpWriter) { await say('The agent cannot write to the ERP here (no cloud connection). Please enter it in the app.'); return { action: 'self-order-failed' }; }
+    await refresh(true);
+    const S = erp.state, party = S.parties.find(p => p.id === P.partyId);
+    const items = P.lines.map(l => { const it = (S.items || []).find(x => x.id === l.itemId); if (!it) return null;
+      return { itemId: it.id, itemName: it.internal || it.name || '', customerName: erp.getItemCustomerName(it.id, it.customer || it.internal || ''), dispatchName: it.dispatchName || it.internal || '',
+        qty: l.qty, rate: l.rate, amount: l.qty * l.rate, ...(['Infrared', 'Induction Cooker'].includes(it.cat) ? { warranty: 'no warranty' } : {}),
+        availability: (it.stock || 0) < l.qty ? 'outOfStock' : 'available', linkedPoId: null }; });
+    if (!party || items.some(x => !x)) { st.pendingOrder = null; save(); await say('The party or an item is no longer in the ERP — nothing saved.'); return { action: 'self-order-failed' }; }
+    const transportName = P.transport || (S.partyTransport || {})[party.id] || (erp.getTopTransportersForCity(party.city) || [])[0] || '';
+    const total = items.reduce((a, l) => a + l.amount, 0);
+    const order = { id: 'ORD' + now().toString(36).toUpperCase(), date: ist(now()).ymd, partyId: party.id, partyName: party.name, transport: transportName, bilty: P.bilty || '',
+      freightMode: 'topay', freightAmt: 0, freightAddToInv: false, creditDays: party.credit || 30, items, total, status: 'pending', createdAt: new Date(now()).toISOString(), via: 'whatsapp' };
+    try { await erpWriter.addOrder(order); }
+    catch (e) { await say('⚠️ Could not save the order: ' + (e.message || e) + '\nNothing was saved — reply *ok* to try again.'); return { action: 'self-order-failed' }; }
+    st.pendingOrder = null; save();
+    event({ ts: now(), type: 'order', name: party.name, note: `Sales Order ${order.id} saved from WhatsApp — ${inr(total)}` });
+    await say(`✅ Saved: Sales Order for *${party.name}* — ${inr(total)}${transportName ? ' · ' + transportName : ''}. It is in the ERP under Orders (pending).`);
+    await refresh(true); await sendOrderAlerts();
+    return { action: 'self-order-saved', orderId: order.id };
+  }
+
   // "mil gaya", "sab sahi hai" after a dispatch / "maal mil gaya?" message (4 days): noted, nothing to answer or tell you
   const RECEIVED_OK = /\b(mil gaya|mil gya|mil gaye|mil gye|mil gyi|mil gayi|aa gaya|aa gya|aa gaye|aa gye|pahuch gaya|pahunch gaya|pahuch gya|received|recieved|sab sahi|sab theek|sab thik|sahi hai|sahi salamat|theek hai|thik hai)\b|मिल गया|आ गया|सब सही|ठीक है/i;
   const RECEIVED_BAD = /\b(nahi|nhi|nai|kam|tuta|toota|toot|tut|phuta|broken|damage|damaged|kharab|missing|galat|but|lekin|par)\b|नहीं|कम|टूट|खराब|गलत|\?/i;
@@ -282,7 +398,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     if (cfg.mode === 'off') return { action: 'off' };
     if (tickRunning) return { action: 'busy' };
     tickRunning = true;
-    try { return await serial(async () => { await refresh(); await sendThanks(); await sendDispatch(); return cfg.dayPlan ? tickPlan() : tickDirect(); }); } finally { tickRunning = false; }
+    try { return await serial(async () => { await refresh(); await sendThanks(); await sendDispatch(); await sendOrderAlerts(); await checkPhotos(); return cfg.dayPlan ? tickPlan() : tickDirect(); }); } finally { tickRunning = false; }
   }
 
   // The normal way: send today's approved part of the calendar, re-checked against the latest data just before each message.
@@ -514,8 +630,13 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
 
   // A message YOU typed to a customer (on the phone, or through the ERP's WhatsApp button): remembered as the last
   // conversation, so the agent waits a few days before its next reminder, and it counts as answering their open question.
-  async function handleOwnMessage({ phone, text, ts }) {
+  async function handleOwnMessage({ phone, text, ts, media = null, id = null }) {
     if (!phone || phone === cfg.ownerPhone || phone === cfg.alertPhone) return { action: 'self' };
+    if (media === 'photo' || media === 'document') {           // the bill / bilty photos you send after a sale
+      const L = ((st.ownPhotos ||= {})[phone] ||= []);
+      if (!L.some(x => (id && x.id === id) || (!id && Math.abs(x.ts - ts) < 1500))) L.push({ ts, id });
+      for (const [ph, l] of Object.entries(st.ownPhotos)) { st.ownPhotos[ph] = l.filter(x => now() - x.ts < 6 * 86400000); if (!st.ownPhotos[ph].length) delete st.ownPhotos[ph]; }
+    }
     (st.ownerChat ||= {})[phone] = ts;                         // you are talking to them: the agent keeps out of this chat for the rest of the day
     await refresh();
     const party = erp.state.parties.find(p => normPhone(p.phone) === phone);
@@ -572,8 +693,9 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     'dhanyawad', 'dhanyavad', 'dhanyawaad', 'shukriya', 'accha', 'achha', 'acha', 'achchha', 'bhaiya', 'bhai', 'sir', 'namaste', 'namaskar', 'jai', 'shree', 'shri', 'ram', 'radhe', 'sure', 'done', 'ठीक', 'है', 'जी', 'हाँ', 'हां', 'धन्यवाद', 'ओके', 'नमस्ते', 'राम']);
   const isAck = t => { const n = normText(t); if (!n) return true; const w = n.split(' '); return w.length <= 5 && w.every(x => ACK.has(x)) && !(w.length === 1 && ['hai', 'he', 'you', 'है', 'done'].includes(w[0])); };
 
-  async function handleInbound({ phone, text = '', ts = now(), fromMe = false, media = null, statusReply = null, quoted = null }) {
-    if (fromMe) return handleOwnMessage({ phone, text, ts });
+  async function handleInbound({ phone, text = '', ts = now(), fromMe = false, media = null, statusReply = null, quoted = null, selfChat = false, id = null }) {
+    if (selfChat) return handleSelfChat({ phone, text });
+    if (fromMe) return handleOwnMessage({ phone, text, ts, media, id });
     if (cfg.ownerPhone && phone === cfg.ownerPhone) { await ownerCommand(text); return { action: 'owner-command' }; }
     if (cfg.alertPhone && phone === cfg.alertPhone && await ownerCommand(text)) return { action: 'owner-command' };   // your number can also be a (test) customer
     await refresh();
@@ -801,5 +923,5 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     event({ ts: now(), type: 'control', note: `${cmd} from the app` }); save();
   }
 
-  return { refresh, tick, tickStatus, handleInbound, applyPlanActions, publicPlan: () => { const p = cal.publicView(), tests = st.tests || [], extra = { tests, callList: callList(), ...salesView() }; return p ? { ...p, ...extra } : { v: 2, days: [], ...extra }; }, get calendar() { return cal; }, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
+  return { refresh, tick, tickStatus, handleInbound, ordersChanged, applyPlanActions, publicPlan: () => { const p = cal.publicView(), tests = st.tests || [], extra = { tests, callList: callList(), ...salesView() }; return p ? { ...p, ...extra } : { v: 2, days: [], ...extra }; }, get calendar() { return cal; }, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
 }

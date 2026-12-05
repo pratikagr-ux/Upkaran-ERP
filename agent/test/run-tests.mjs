@@ -53,10 +53,10 @@ const rows = () => ({
 
 const fakeAI = () => { const c = { next: null, calls: [] }; c.messages = { create: async req => { c.calls.push(req); const v = typeof c.next === 'function' ? c.next(req) : c.next; if (v instanceof Error) throw v; return { content: [{ type: 'tool_use', input: v }] }; } }; return c; };
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'agent-test-'));
-async function build({ cfg = cfgBase(), ai = null, clock = { t: TUE_11 }, rowsFn = rows } = {}) {
+async function build({ cfg = cfgBase(), ai = null, clock = { t: TUE_11 }, rowsFn = rows, erpWriter = null } = {}) {
   const store = openState(tmp()), transport = createFakeTransport();
   const erpLoader = loadErp, brain = createBrain({ cfg, erp: await loadErp(rowsFn()), client: ai });
-  const agent = createAgent({ cfg, loadRows: async () => rowsFn(), loadErp: erpLoader, transport, brain, store, now: () => clock.t, rnd: () => 0.5 });
+  const agent = createAgent({ cfg, loadRows: async () => rowsFn(), loadErp: erpLoader, transport, brain, store, erpWriter, now: () => clock.t, rnd: () => 0.5 });
   return { agent, store, transport, brain, clock, cfg };
 }
 
@@ -851,6 +851,16 @@ await t('dispatch: marked delivered in the ERP → no "mil gaya?"; switched off 
   await c.agent.tick(); s2 = [{ id: 's9', partyId: 'X', date: TODAY, total: 500, items: [{ itemName: 'Tawa', qty: 5 }] }]; await c.agent.refresh(true); c.clock.t += 16 * 60000; await c.agent.tick();
   eq(toX(c).filter(m => /dispatch ho gaya/.test(m.text)).length, 0);
 });
+await t('bill + bilty photos: reminded at the end of the day when fewer than 2 were sent to the customer', async () => {
+  let sales = []; const b = await planBuild({ ...NEW_PACE, dispatchMsg: 0, thankYou: 0 }, () => xRows({ sales })());
+  await b.agent.tick(); sales = [{ id: 's1', partyId: 'X', date: TODAY, total: 6800, items: [{ itemName: 'Tawa', qty: 5 }] }]; await b.agent.refresh(true);
+  await b.agent.handleInbound({ phone: '919877777777', text: '', media: 'photo', fromMe: true, id: 'm1', ts: b.clock.t + 60000 });
+  await b.agent.handleInbound({ phone: '919877777777', text: '', media: 'photo', fromMe: true, id: 'm1', ts: b.clock.t + 60000 });   // the same photo reported twice
+  b.clock.t = Date.parse(TODAY + 'T11:35:00Z'); await b.agent.tick();      // 5:05 pm IST
+  const a = b.transport.sent.filter(m => m.phone === b.cfg.ownerPhone && /Bill \+ bilty photos/.test(m.text)); eq(a.length, 1); ok(/Xena Steel — sale of .*1 of 2 photos sent/.test(a[0].text), a[0].text);
+  await b.agent.handleInbound({ phone: '919877777777', text: '', media: 'photo', fromMe: true, id: 'm2', ts: b.clock.t + 60000 });
+  b.clock.t += 864e5; await b.agent.tick(); eq(b.transport.sent.filter(m => /Bill \+ bilty photos/.test(m.text)).length, 1, 'both sent → no more reminders');
+});
 await t('thank-you: a payment deleted before the 20 minutes are up is not thanked; switched off in Settings = none', async () => {
   let payments = []; const b = await planBuild({ ...NEW_PACE, thankYou: 1 }, () => xRows({ payments })());
   payments = [{ id: 'p1', partyId: 'X', date: TODAY, amount: 4000 }]; await b.agent.refresh(true); payments = []; await b.agent.refresh(true);
@@ -1095,6 +1105,43 @@ await t('Hindi words: "Kanker de hu" = paid (you are told, no reply), "dusre ka 
   let r = await b.agent.handleInbound({ phone: ph, text: 'Kanker de hu', ts: b.clock.t }); ok(r.escalated); eq(toP(b, ph).length, 0); ok(/Says already paid|Bank credits|bank credit/i.test(b.store.st.escalations.at(-1).note), b.store.st.escalations.at(-1).note);
   r = await b.agent.handleInbound({ phone: '919811100004', text: 'ye bill dusre ka hai', ts: b.clock.t }); ok(b.store.st.wrongNumbers.O, 'stopped until fixed');
   r = await b.agent.handleInbound({ phone: '919811100006', text: 'पेमेंट दे दिया है', ts: b.clock.t }); ok(r.escalated, 'Devanagari'); eq(toP(b, '919811100006').length, 0);
+});
+// ── sales orders: typed free-style, sent to the dispatch group; bill + bilty photos tracked
+const { parseOrderText, orderReady } = await import('../../src/orderText.mjs');
+await t('order text: party from the first line, items with qty / peti / rate, unclear lines listed', () => {
+  const r = sRows()(), parties = r['data:parties'], items = r['data:items'];
+  const p = parseOrderText('Regular Ramesh\nprestige 3b 4\nbutterfly 2b 2 peti @2300\nhawkins x6, sunflame brass 3\nkuch bhi 2\ntransport: Shree Roadlines', { parties, items, rateFor: (pt, it) => it.sale });
+  eq(p.party.id, 'R'); eq(p.transport, 'Shree Roadlines');
+  eq(p.lines.map(l => [l.item.id, l.qty, l.rate]), [['G2', 4, 3200], ['G1', 4, 2300], ['C1', 6, 1500], ['G3', 3, 4100]], 'peti = 2 × peti of 2; given rate kept; list rate otherwise');
+  eq(p.unmatched.map(u => u.raw), ['kuch bhi 2']); ok(!orderReady(p));
+  ok(orderReady(parseOrderText('order old om\nhawkins 5l 2', { parties, items })), 'ready when everything is clear');
+});
+const orderRows = (orders) => () => ({ ...sRows()(), 'data:orders': orders() });
+await t('order via WhatsApp "message yourself": read back, "ok" saves it in the ERP, then it goes to the dispatch group and number', async () => {
+  let orders = []; const saved = [];
+  const b = await build({ cfg: cfgBase({ ...SP, dayPlan: true }), rowsFn: orderRows(() => orders), erpWriter: { addOrder: async o => { saved.push(o); orders = [o, ...orders]; return true; } } });
+  await b.agent.tick(); b.agent.applySettings({ orderAlerts: { groups: ['Upkaran Dispatch Group'], phones: ['9329102358'] } });
+  const own = b.cfg.ownerPhone, me = text => b.agent.handleInbound({ phone: own, text, ts: b.clock.t, fromMe: true, selfChat: true });
+  let r = await me('order Regular Ramesh\nprestige 3b 4\nhawkins 5l 2'); eq(r.action, 'self-order-check');
+  const rb = b.transport.sent.at(-1); ok(rb.phone === own && /Regular Ramesh/.test(rb.text) && /Prestige 3B Steel × 4/.test(rb.text) && /Reply \*ok\*/.test(rb.text) && /Upkaran Dispatch Group, \+919329102358/.test(rb.text), rb.text);
+  eq(saved.length, 0, 'nothing saved before ok');
+  r = await me('ok'); eq(r.action, 'self-order-saved'); eq(saved.length, 1);
+  const o = saved[0]; eq(o.partyId, 'R'); eq(o.status, 'pending'); eq(o.items.map(l => [l.itemId, l.qty]), [['G2', 4], ['C1', 2]]); eq(o.total, o.items.reduce((a, l) => a + l.amount, 0));
+  const g = b.transport.sent.find(m => m.group === 'Upkaran Dispatch Group'); ok(g && /DISPATCH ORDER/.test(g.text) && /Regular Ramesh/.test(g.text) && /x 4 pcs/.test(g.text), JSON.stringify(g));
+  ok(b.transport.sent.some(m => m.phone === '919329102358' && /DISPATCH ORDER/.test(m.text)), 'and to the number');
+  r = await me('note to self: call CA'); eq(r.action, 'self', 'your own notes are left alone');
+  r = await me('order xyz unknown\nblah 2'); eq(r.action, 'self-order-unclear'); ok(/Not clear yet/.test(b.transport.sent.at(-1).text));
+  await me('help'); ok(/Agent commands/.test(b.transport.sent.at(-1).text));
+});
+await t('a Sales Order made in the app goes to the dispatch group once; existing orders are not re-sent; a missing group is reported to you', async () => {
+  let orders = [{ id: 'O0', date: TODAY, partyId: 'R', partyName: 'Regular Ramesh', items: [{ itemId: 'G1', itemName: 'Butterfly', qty: 1, rate: 2400 }], total: 2400, status: 'pending', createdAt: new Date(TUE_11 - 3600e3).toISOString() }];
+  const b = await build({ cfg: cfgBase({ ...SP, dayPlan: true }), rowsFn: orderRows(() => orders) }); await b.agent.tick();
+  b.agent.applySettings({ orderAlerts: { groups: ['Upkaran Dispatch Group', 'Old Group'], phones: ['9329102358'] } });
+  await b.agent.ordersChanged(); eq(b.transport.sent.filter(m => /DISPATCH ORDER/.test(m.text)).length, 0, 'orders already there are not sent');
+  orders = [{ id: 'O1', date: TODAY, partyId: 'O', partyName: 'Old Om', transport: 'Shree', items: [{ itemId: 'C1', itemName: 'Hawkins 5L', dispatchName: 'HK 5L', qty: 3, rate: 1500, amount: 4500 }], total: 4500, status: 'pending', createdAt: new Date(TUE_11).toISOString() }, ...orders];
+  await b.agent.ordersChanged(); await b.agent.ordersChanged();
+  const d = b.transport.sent.filter(m => /DISPATCH ORDER/.test(m.text)); eq(d.length, 2, 'group + number, once'); ok(/• HK 5L x 3 pcs @ ₹1,500 = ₹4,500/.test(d[0].text) && /\*Transport:\* Shree/.test(d[0].text), d[0].text);
+  ok(b.transport.sent.some(m => m.phone === b.cfg.ownerPhone && /not in a group called "Old Group"/.test(m.text)), 'you are told the group is missing');
 });
 await t('sales results: messages that led to a sale within 14 days, by message type and category', async () => {
   let extra = []; const rf = () => sRows({ sales: extra })(); const b = await fetchStub(() => sBuild({}, rf));
