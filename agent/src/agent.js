@@ -89,7 +89,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     book = createSalesBook({ erp, cfg, sales: salesCfg, todayYmd: ist(now()).ymd }); brain.setSalesBook?.(book);
     cands = buildCandidates(erp, cfg, now(), { promises: st.promises });
     refreshedAt = now(); dirty = true;
-    scanPayments(); checkPromises();
+    scanPayments(); scanSales(); checkPromises();
     log(`refreshed: ${cands.payment.length} payment and ${cands.sales.length} sales candidates`);
   }
 
@@ -184,6 +184,62 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
       return;                                                  // one message per tick
     }
   }
+  // ── Sales entered in the ERP: a dispatch message to the customer (15 minutes later, so a quick correction is not sent),
+  //    then after `receivedCheckDays` days "maal mil gaya?" — unless the sale was marked delivered in the ERP.
+  function scanSales() {
+    const today = ist(now()).ymd, first = !st.saleSeen;
+    st.saleSeen ||= {}; st.dispatchQueue ||= []; st.receivedQueue ||= [];
+    for (const x of erp.state.sales || []) {
+      if (!x.id || st.saleSeen[x.id] || !x.date || x.date < addDays(today, -10)) continue;
+      st.saleSeen[x.id] = x.date;
+      if (first || x.type === 'return' || x.date < addDays(today, -1) || !x.partyId || !(x.items || []).length) continue;   // first run: what is already there counts as sent
+      st.dispatchQueue.push({ saleId: x.id, partyId: x.partyId, at: now() });
+    }
+    for (const [id, d] of Object.entries(st.saleSeen)) if (d < addDays(today, -15)) delete st.saleSeen[id];
+    save();
+  }
+  const saleLines = sale => (sale.items || []).filter(l => !/^freight$/i.test(String(l.itemName || '').trim()) && !l.bundledJaali && +l.qty > 0)
+    .map(l => `• ${String(l.customerName || l.itemName || '').trim()} × ${l.qty}`).join('\n');
+  const T2 = () => ({ ...sanitizeSales(null).templates, ...(salesCfg.templates || {}) });
+  const dispatchText = sale => fillT(T2().dispatch, { items: saleLines(sale), total: inr(sale.total || 0),
+    transportLine: sale.transport ? `Transport: ${sale.transport}${sale.bilty ? ' · LR: ' + sale.bilty : ''}\n` : sale.bilty ? `LR: ${sale.bilty}\n` : '' }).trim();
+  const receivedText = sale => fillT(T2().received, { items: saleLines(sale), date: fmtDate(sale.date), total: inr(sale.total || 0), lr: sale.bilty || '' }).trim();
+  async function sendDispatch() {
+    if (!erp || st.paused || st.appPaused || cfg.mode === 'off') return;
+    const bad = party => { const phone = party && normPhone(party.phone); return !party || !phone || st.optouts.includes(phone) || st.wrongNumbers?.[party.id]?.phone === phone || party.type === 'supplier' || party.type === 'transporter'; };
+    for (const q of [...(st.dispatchQueue || [])]) {
+      const drop = () => { st.dispatchQueue = st.dispatchQueue.filter(x => x !== q); save(); };
+      const sale = (erp.state.sales || []).find(x => x.id === q.saleId), party = sale && erp.state.parties.find(p => p.id === sale.partyId);
+      if (!cfg.dispatchMsg || !sale || bad(party) || now() - q.at > 2 * 86400000) { drop(); continue; }
+      if (now() - q.at < 15 * 60000) continue;
+      const phone = normPhone(party.phone);
+      if (!canReply({ phone, now: now(), cfg, st, test: !!party.test }).ok) continue;
+      const ok = await deliver({ phone, text: dispatchText(sale), kind: 'dispatch', cand: { partyId: party.id, name: party.name }, test: !!party.test, extra: { saleId: sale.id } });
+      if (ok) { drop(); if (cfg.receivedCheckDays > 0) { st.receivedQueue.push({ saleId: sale.id, partyId: party.id, due: now() + cfg.receivedCheckDays * 86400000 }); save(); } }
+      return;                                                  // one message per tick
+    }
+    for (const q of [...(st.receivedQueue || [])]) {
+      const drop = () => { st.receivedQueue = st.receivedQueue.filter(x => x !== q); save(); };
+      if (now() < q.due) continue;
+      const sale = (erp.state.sales || []).find(x => x.id === q.saleId), party = sale && erp.state.parties.find(p => p.id === sale.partyId);
+      if (!cfg.receivedCheckDays || !sale || sale.delivered || bad(party) || st.receivedOk?.[sale.id] || now() - q.due > 3 * 86400000) { drop(); continue; }
+      const phone = normPhone(party.phone);
+      if (!canReply({ phone, now: now(), cfg, st, test: !!party.test }).ok) continue;
+      if (await deliver({ phone, text: receivedText(sale), kind: 'received', cand: { partyId: party.id, name: party.name }, test: !!party.test, extra: { saleId: sale.id } })) drop();
+      return;
+    }
+  }
+  // "mil gaya", "sab sahi hai" after a dispatch / "maal mil gaya?" message (4 days): noted, nothing to answer or tell you
+  const RECEIVED_OK = /\b(mil gaya|mil gya|mil gaye|mil gye|mil gyi|mil gayi|aa gaya|aa gya|aa gaye|aa gye|pahuch gaya|pahunch gaya|pahuch gya|received|recieved|sab sahi|sab theek|sab thik|sahi hai|sahi salamat|theek hai|thik hai)\b|मिल गया|आ गया|सब सही|ठीक है/i;
+  const RECEIVED_BAD = /\b(nahi|nhi|nai|kam|tuta|toota|toot|tut|phuta|broken|damage|damaged|kharab|missing|galat|but|lekin|par)\b|नहीं|कम|टूट|खराब|गलत|\?/i;
+  function receivedReply(phone, party, text) {
+    const e = [...st.log].reverse().find(x => x.phone === phone && x.dir === 'out' && (x.kind === 'dispatch' || x.kind === 'received') && x.saleId);
+    if (!e || now() - e.ts > 4 * 86400000 || !RECEIVED_OK.test(text) || RECEIVED_BAD.test(text)) return false;
+    (st.receivedOk ||= {})[e.saleId] = now();
+    st.receivedQueue = (st.receivedQueue || []).filter(q => q.saleId !== e.saleId);
+    event({ ts: now(), type: 'decision', name: party.name, intent: 'received', note: `Got the goods ("${String(text).slice(0, 60)}")` });
+    return true;
+  }
   // "Paid" / a screenshot: a payment recorded in the last 5 days that we haven't told them about → confirm it.
   function confirmRecentPayment(party) {
     const fresh = recentPay(party.id, 5).filter(x => !st.payTold[x.id]);
@@ -226,7 +282,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
     if (cfg.mode === 'off') return { action: 'off' };
     if (tickRunning) return { action: 'busy' };
     tickRunning = true;
-    try { return await serial(async () => { await refresh(); await sendThanks(); return cfg.dayPlan ? tickPlan() : tickDirect(); }); } finally { tickRunning = false; }
+    try { return await serial(async () => { await refresh(); await sendThanks(); await sendDispatch(); return cfg.dayPlan ? tickPlan() : tickDirect(); }); } finally { tickRunning = false; }
   }
 
   // The normal way: send today's approved part of the calendar, re-checked against the latest data just before each message.
@@ -543,6 +599,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, n
       else if (statusReply) about = 'Replied to your Status' + (statusReply.caption ? `: "${String(statusReply.caption).replace(/\s+/g, ' ').slice(0, 80)}"` : '');
     }
     if (!party) { const r = await handleLead({ phone, text, ts, shownIn, about }); save(); return r; }   // not in your parties: tell you (or the new-number flow)
+    if (!media && receivedReply(phone, party, text)) return quiet('received');
     st.unanswered[phone] = 0;
     pushConvo(st, phone, 'them', shownIn, ts);
     dirty = true;                                            // a fresh conversation re-plans their next reminder

@@ -14,7 +14,7 @@ export const DEFAULT_SALES_TEMPLATES = {
   cycle: 'Namaste Bhaiya 🙏\nAapka agla order aane ka time ho gaya hai — {lastItem} ka stock kaisa hai? Bataiye kya bhej dein.\n{seasonLine}Kuch aur dekhna ho to naam likhiye: {categoryWords}\n— Pratik, Upkaran',
   intro: 'Namaste 🙏 Main Pratik, Upkaran (Raipur) se.\nHum {categoryWords} ke wholesale supplier hain.\nKuch bhi dekhna ho to bas category ka naam likh dijiye, photo aur details bhej denge.\n— Pratik, Upkaran',
   winback: 'Namaste Bhaiya 🙏\nBahut din ho gaye aapse kaam nahi hua. Agar humse koi dikkat hui ho to zaroor bataiye, hum theek karenge.\nAbhi kuch chahiye to bataiye — {categoryWords} sab available hai.\n— Pratik, Upkaran',
-  recommend: 'Namaste Bhaiya 🙏 Aap hamare yahan se *{lastItem}* lete hain. Yeh model bhi dekhiye:\n*{itemName}*\n{desc}{rateLine}\n\n*more* = aur models · *2* = dusri category · *order* = order dena hai\n— Pratik, Upkaran',
+  recommend: 'Namaste Bhaiya 🙏 Yeh model bhi dekhiye:\n*{itemName}*\n{desc}{rateLine}\n\n*more* = aur models · *2* = dusri category · *order* = order dena hai\n— Pratik, Upkaran',
   newArrival: 'Namaste Bhaiya 🙏 *Naya model aaya hai!*\n*{itemName}*\n{desc}{rateLine}\n\n*more* = aur models · *order* = order dena hai\n— Pratik, Upkaran',
   card: '*{itemName}*\n{desc}{rateLine}',
   afterCards: 'Yeh {category} ke {n} model hain 👆\n{moreLine}Order ke liye model aur quantity likh dijiye (jaise *{example} 10 pc*).{sparesLine}\n— Pratik, Upkaran',
@@ -27,6 +27,8 @@ export const DEFAULT_SALES_TEMPLATES = {
   leadRange: 'Hamare paas {categoryWords} bhi hai. Rate aur order ke liye apna naam, dukaan aur shehar bata dijiye 🙏\n— Pratik, Upkaran',
   orderLine: 'Naya order ho to bhi bata dijiye 🙏 {featured}',
   exploreLine: 'Hamare products dekhne ke liye inme se koi naam likhiye: {categoryWords}',
+  dispatch: 'Namaste Bhaiya 🙏 Aapka maal dispatch ho gaya hai:\n{items}\n{transportLine}Bill: *{total}*\n— Pratik, Upkaran',
+  received: 'Namaste Bhaiya 🙏 {date} ko bheja maal mil gaya?\n{items}\nSab sahi salamat hai na? Kuch kam ya toota ho to bata dijiye.\n— Pratik, Upkaran',
 };
 export const SALES_TEMPLATE_LABELS = {
   lapsed: 'No purchase in 30+ days (1st message)', lapsed2: '… 2nd message', lapsed3: '… 3rd message onwards',
@@ -34,7 +36,7 @@ export const SALES_TEMPLATE_LABELS = {
   winback: 'Win-back (90+ days; you pick it case by case)', recommend: 'Recommendation (photo caption, regular buyers)', newArrival: 'New arrival (photo caption)',
   card: 'Product photo caption', afterCards: 'After the photos', sparesLine: 'Gas stove spares line', categoryList: 'Reply to "2" / "kya kya hai"',
   noMore: 'No more models in that category', notNow: 'Reply to "abhi nahi chahiye" (after a sales message)', orderAck: 'Order received (you are told)',
-  leadGreet: 'New number: first reply', leadRange: 'New number: after photos', orderLine: 'Line added to payment reminders',
+  leadGreet: 'New number: first reply', leadRange: 'New number: after photos', orderLine: 'Line added to payment reminders', dispatch: 'Dispatch message (sent when a sale is entered in the ERP)', received: 'A few days after dispatch: "maal mil gaya?"',
   exploreLine: 'Last line of every payment reminder (product words to write back)',
 };
 

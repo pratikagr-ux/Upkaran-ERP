@@ -828,6 +828,29 @@ await t('thank-you: a payment recorded in the ERP is thanked once, 20 minutes la
   eq(toX(b).filter(m => /payment mil gaya/.test(m.text)).length, 1, 'at most one thank-you a day');
   eq(b.store.st.log.filter(e => e.kind === 'thanks').length, 1); eq(sentTodayCount(b.cfg, b.store.st, b.clock.t), 0, 'does not use up the daily limit');
 });
+await t('dispatch: a sale entered in the ERP → dispatch message 15 min later; "maal mil gaya?" 2 days later; "mil gaya" is noted quietly', async () => {
+  let sales = []; const b = await planBuild({ ...NEW_PACE, dispatchMsg: 1, receivedCheckDays: 2, thankYou: 0 }, () => xRows({ sales })());
+  await b.agent.tick(); eq(toX(b).filter(m => /dispatch ho gaya/.test(m.text)).length, 0, 'sales already there are not messaged');
+  sales = [{ id: 's1', partyId: 'X', date: TODAY, total: 6800, transport: 'Shree Transport', bilty: 'LR-55', items: [{ itemId: 'i1', itemName: '3B TNT Plating Top', customerName: 'TNT 3 Burner Plating', qty: 4, rate: 1700 }, { itemName: 'Freight', qty: 1, rate: 200 }] }];
+  await b.agent.refresh(true); await b.agent.tick(); eq(toX(b).filter(m => /dispatch ho gaya/.test(m.text)).length, 0, 'not straight away');
+  b.clock.t += 16 * 60000; await b.agent.tick(); const d = toX(b).filter(m => /dispatch ho gaya/.test(m.text));
+  eq(d.length, 1); ok(/• TNT 3 Burner Plating × 4/.test(d[0].text) && !/Freight/.test(d[0].text) && /Transport: Shree Transport · LR: LR-55/.test(d[0].text) && /Bill: \*₹6,800\*/.test(d[0].text), d[0].text);
+  eq(sentTodayCount(b.cfg, b.store.st, b.clock.t), 0, 'does not use up the daily limit');
+  b.clock.t += 2 * 864e5; await b.agent.tick(); const r = toX(b).filter(m => /maal mil gaya\?/.test(m.text)); eq(r.length, 1); ok(/TNT 3 Burner Plating × 4/.test(r[0].text), r[0].text);
+  const res = await b.agent.handleInbound({ phone: '919877777777', text: 'haan mil gaya bhaiya', ts: b.clock.t + 60000 }); eq(res.action, 'received');
+  eq(b.transport.sent.filter(m => m.phone === b.cfg.ownerPhone && /mil gaya/.test(m.text)).length, 0, 'you are not bothered');
+  const bad = await b.agent.handleInbound({ phone: '919877777777', text: '2 piece toota hua aaya hai', ts: b.clock.t + 120000 }); ok(bad.escalated && !bad.sales && b.store.st.escalations.at(-1).kind !== 'order', 'a damaged delivery goes to you as a complaint, not an order: ' + JSON.stringify(bad));
+  for (const t of ['2 piece kam aaya', 'maal nahi mila']) { const x = await b.agent.handleInbound({ phone: '919877777777', text: t, ts: b.clock.t + 300000 + t.length }); ok(x.escalated && !x.sales, t); }
+});
+await t('dispatch: marked delivered in the ERP → no "mil gaya?"; switched off → no dispatch message', async () => {
+  let sales = []; const b = await planBuild({ ...NEW_PACE, dispatchMsg: 1, receivedCheckDays: 2, thankYou: 0 }, () => xRows({ sales })());
+  await b.agent.tick(); sales = [{ id: 's1', partyId: 'X', date: TODAY, total: 500, items: [{ itemName: 'Tawa', qty: 5 }] }];
+  await b.agent.refresh(true); b.clock.t += 16 * 60000; await b.agent.tick(); eq(toX(b).filter(m => /dispatch ho gaya/.test(m.text)).length, 1);
+  sales = [{ ...sales[0], delivered: true }]; await b.agent.refresh(true); b.clock.t += 2 * 864e5; await b.agent.tick(); eq(toX(b).filter(m => /mil gaya\?/.test(m.text)).length, 0);
+  let s2 = []; const c = await planBuild({ ...NEW_PACE, dispatchMsg: 0, thankYou: 0 }, () => xRows({ sales: s2 })());
+  await c.agent.tick(); s2 = [{ id: 's9', partyId: 'X', date: TODAY, total: 500, items: [{ itemName: 'Tawa', qty: 5 }] }]; await c.agent.refresh(true); c.clock.t += 16 * 60000; await c.agent.tick();
+  eq(toX(c).filter(m => /dispatch ho gaya/.test(m.text)).length, 0);
+});
 await t('thank-you: a payment deleted before the 20 minutes are up is not thanked; switched off in Settings = none', async () => {
   let payments = []; const b = await planBuild({ ...NEW_PACE, thankYou: 1 }, () => xRows({ payments })());
   payments = [{ id: 'p1', partyId: 'X', date: TODAY, amount: 4000 }]; await b.agent.refresh(true); payments = []; await b.agent.refresh(true);
@@ -935,7 +958,7 @@ await t('sales calendar: lighter every 15 days, regular buyer at their own cycle
   const b = await fetchStub(() => sBuild());
   const k = salesItems(b, 'K')[0]; eq(k.day, TODAY); eq(k.cand.tpl, 'lighter'); ok(/pichhle order ko 16 din/.test(k.text), k.text); ok(/Lighter customer/.test(k.originLabel));
   const r = salesItems(b, 'R')[0]; eq(r.day, addDays(TODAY, 7), 'last order 20 days ago, usual gap 30 → day 27'); eq(r.cand.tpl, 'recommend'); eq(r.cand.itemId, 'G2'); eq(r.media, undefined); ok(r.cand.media.endsWith('G2.jpg'));
-  ok(/Aap hamare yahan se \*Butterfly 2B Glass Top\* lete hain/.test(r.text) && /\*Prestige 3B Steel\*/.test(r.text) && /Rate: ₹3,200/.test(r.text), r.text); ok(checkDraft(r.text, { ...r.cand, balance: 0, bills: [] }).ok, 'the rate is allowed');
+  ok(/^Namaste Bhaiya 🙏 Yeh model bhi dekhiye:/.test(r.text) && !/Butterfly/.test(r.text) && /\*Prestige 3B Steel\*/.test(r.text) && /Rate: ₹3,200/.test(r.text), r.text); ok(checkDraft(r.text, { ...r.cand, balance: 0, bills: [] }).ok, 'the rate is allowed');
   const o = salesItems(b, 'O')[0]; eq(o.day, TODAY); eq(o.cand.tpl, 'lapsed'); ok(/Kaafi din ho gaye/.test(o.text) && /🔥 Gas Stove/.test(o.text) && /ka season hai/.test(o.text), o.text);
   const n = salesItems(b, 'N')[0]; eq(n.cand.tpl, 'intro'); ok(/wholesale supplier/.test(n.text)); eq(salesItems(b, 'N').length, 1, 'once a month');
   eq(salesItems(b, 'D').length, 0, 'overdue → no sales message'); const w = salesItems(b, 'W')[0]; ok(w.alts && /koi dikkat hui ho/.test(w.alts.winback), 'win-back offered');
