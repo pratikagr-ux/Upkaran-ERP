@@ -88,7 +88,9 @@ export function createCloud({ url, serviceKey, userId = '', outboxFile, log = ()
   async function duePosts(nowMs = Date.now()) {
     const user_id = await userIdOf();
     const rows = (await api('GET', `/agent_posts?select=*&user_id=eq.${user_id}&status=eq.approved&order=created_at.asc&limit=100`)) || [];
-    return rows.filter(p => isPostDue(p, nowMs));
+    // one-time posts first, then the daily-set posts that went out least recently — so a set bigger than the daily limit takes turns
+    return rows.filter(p => isPostDue(p, nowMs)).map((p, i) => [p, i])
+      .sort(([a, i], [b, j]) => (!!a.repeat - !!b.repeat) || String(a.last_day || '').localeCompare(String(b.last_day || '')) || i - j).map(([p]) => p);
   }
   async function claimPost(post, nowMs = Date.now()) {
     const id = typeof post === 'object' ? post.id : post;

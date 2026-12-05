@@ -102,6 +102,12 @@ export default function AgentPosts({ shadow }) {
     let q = supabase.from('agent_posts').update(values).eq('id', p.id); if (onlyIf) q = q.eq('status', onlyIf);
     const { error } = await q; if (error) toast(error.message, 'error'); else { toast(msg); load(); }
   };
+  const approveDrafts = async list => {
+    const people = Math.max(0, ...list.map(p => audienceParties(state.parties, p.audience || DEFAULT_AUDIENCE, []).length));
+    if (!window.confirm(`Add these ${list.length} posts to the daily set? They repeat on their days, one at a time, up to the daily limit in Settings — the ones posted least recently go first. Each reaches about ${people} people.${shadow ? '\n\nThe agent is in shadow mode, so it will only record "would post".' : ''}`)) return;
+    const { error } = await supabase.from('agent_posts').update({ status: 'approved', active: true }).in('id', list.map(p => p.id)).eq('status', 'draft');
+    if (error) toast(error.message, 'error'); else { toast(`${list.length} posts added to the daily set`); load(); }
+  };
   const remove = async p => { if (!window.confirm('Delete this post from the list?')) return; const { error } = await supabase.from('agent_posts').delete().eq('id', p.id); if (error) toast(error.message, 'error'); else load(); };
   const edit = p => { setF({ id: p.id, caption: p.caption || '', image_url: p.image_url || '', item_id: p.item_id || '', audience: p.audience || { ...DEFAULT_AUDIENCE }, when: p.repeat ? 'daily' : p.schedule_at ? 'at' : 'asap', wasDaily: !!p.repeat, days: p.repeat?.days || [...ALL_DAYS], time: p.repeat?.time || '', at: p.schedule_at ? new Date(p.schedule_at).toISOString().slice(0, 16) : '', withRate: false }); window.scrollTo?.(0, 0); };
   const again = p => { setF({ ...edit0(p), id: null }); toast('Copied into the form — edit it and approve'); };
@@ -184,7 +190,8 @@ export default function AgentPosts({ shadow }) {
         </div>
 
         {daily.length > 0 && <div style={{ marginBottom: 14 }}>
-          <div style={{ fontWeight: 700, marginBottom: 6 }}>Daily set <span style={{ fontWeight: 500, fontSize: 12, color: C.sub }}>— {daily.filter(p => p.status === 'approved' && p.active !== false).length} active</span></div>
+          <div style={{ fontWeight: 700, marginBottom: 6, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>Daily set <span style={{ fontWeight: 500, fontSize: 12, color: C.sub }}>— {daily.filter(p => p.status === 'approved' && p.active !== false).length} active</span>
+            {daily.some(p => p.status === 'draft') && <Btn size="sm" onClick={() => approveDrafts(daily.filter(p => p.status === 'draft'))}>✓ Approve all {daily.filter(p => p.status === 'draft').length} drafts</Btn>}</div>
           {daily.map(p => <div key={p.id} style={{ display: 'flex', gap: 10, padding: '8px 0', borderTop: `1px solid ${C.bdr}`, opacity: p.active === false ? 0.6 : 1 }}>
             {p.image_url ? <img src={p.image_url} alt="" loading="lazy" style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 8, flexShrink: 0 }} /> : <div style={{ width: 48, height: 48, background: C.bg, borderRadius: 8, flexShrink: 0 }} />}
             <div style={{ flex: 1, minWidth: 0 }}>
