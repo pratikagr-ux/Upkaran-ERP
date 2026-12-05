@@ -24,6 +24,7 @@ import AgentPosts from './AgentPosts.jsx';
 import AgentQueue from './AgentQueue.jsx';
 import { ProductCards, SalesSettings } from './AgentSales.jsx';
 import { ACTIONS, STARTER_RULES, DEFAULT_LIMITS, LIMIT_RANGES, sanitizeSettings, matchRule, fillTemplate, normPhone } from './agentRules.mjs';
+import { noRateCats } from './salesKit.mjs';
 
 const pad = n => String(n).padStart(2, '0');
 const localYmd = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -431,7 +432,7 @@ export default function AgentModule() {
               {timeOf(e.at)} · {e.type === 'plan' ? `📋 List · ${e.name || 'ready'}` : e.type === 'status' ? `📸 Status post ${e.status === 'posted' ? 'posted' : e.status === 'would-post' ? 'would be posted (shadow mode)' : 'failed'}${e.data && e.data.viewers ? ` to ${e.data.viewers} people` : ''}${e.text ? ': ' + String(e.text).slice(0, 60) : ''}` : e.type === 'send-failed' ? 'A message failed to send' : e.type === 'draft-rejected' ? `A draft for ${e.name || 'a customer'} was blocked by a safety rule` : e.type === 'auto-paused' ? 'Agent paused itself after repeated failures' : e.type === 'mode-change' ? 'Mode changed' : 'Control'}{e.note ? ` — ${e.note}` : ''}
             </div>)}
       </div>
-      <ProductCards toast={toast} slowDays={sanitizeSettings(control?.settings || {}).limits.slowDays} />
+      <ProductCards toast={toast} slowDays={sanitizeSettings(control?.settings || {}).limits.slowDays} noRates={noRateCats(sanitizeSettings(control?.settings || {}).sales.categories)} />
       <AgentPosts shadow={shadow} />
 
       <div style={card}>

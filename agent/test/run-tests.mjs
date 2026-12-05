@@ -1255,6 +1255,18 @@ await t('a recommendation of 2–3 products goes as one album, the message (with
   ok(b.store.st.salesShown.R.G2 && b.store.st.salesShown.R.G3, 'both marked as shown');
   const b2 = await fetchStub(() => sBuild({ albums: 0 }, rf)); const r2 = salesItems(b2, 'R')[0]; eq([r2.cand.itemId, r2.cand.more], ['G2', undefined], 'albums off → one product'); ok(/Yeh model bhi dekhiye/.test(r2.text));
 });
+await t('no rates for Infrared / Lakdi Chulha / Lighter (rates keep changing): photos, recommendations and replies show none', async () => {
+  const rf = () => { const r = sRows()(); r['data:items'].push(card('I1', 'Infrared', 'Infrared Cooker 2000W', 1800), card('LC', 'Lakdi Chulha', 'Lakdi Chulha Big', 900)); r['data:items'] = r['data:items'].map(i => i.id === 'L1' ? { ...i, waOn: true, photos: ['https://img.example/L1.jpg'] } : i); return r; };
+  const b = await fetchStub(() => sBuild({}, rf)); const book = b.agent.salesBook ? b.agent.salesBook() : null;
+  await fetchStub(() => b.agent.handleInbound({ phone: '919811100001', text: 'infrared dikhao', ts: b.clock.t }));
+  const inf = b.transport.sent.filter(m => m.phone === '919811100001' && m.image).at(-1); ok(/Infrared Cooker/.test(inf.text) && !/₹|Rate/.test(inf.text), inf.text);
+  b.clock.t += 3600e3; await fetchStub(() => b.agent.handleInbound({ phone: '919811100001', text: 'lighter ka rate', ts: b.clock.t }));
+  const li = b.transport.sent.filter(m => m.phone === '919811100001' && m.image).at(-1); ok(/Lighter/.test(li.text) && !/₹|Rate/.test(li.text), li.text);
+  b.clock.t += 3600e3; await fetchStub(() => b.agent.handleInbound({ phone: '919811100001', text: 'cooker dikhao', ts: b.clock.t }));
+  ok(/Rate: ₹1,500/.test(b.transport.sent.filter(m => m.phone === '919811100001' && m.image).at(-1).text), 'other categories keep their rate');
+  const s = sanitizeSales({ categories: [{ cat: 'Lighter', keywords: ['lighter'], noRates: true }, { cat: 'Gas Stove', keywords: ['gas'] }] }); eq(s.categories.map(c => !!c.noRates), [true, false]);
+  eq(sanitizeSales(null).categories.filter(c => c.noRates).map(c => c.cat), ['Infrared', 'Lakdi Chulha', 'Lighter']);
+});
 const { buyerGroups, stripRates } = await import('../../src/agentRules.mjs');
 await t('Status audiences: lighter buyers / other products, minus people you untick, plus numbers you add; daily captions without rates', async () => {
   const R = sRows()(), S = { parties: R['data:parties'], sales: R['data:sales'], items: R['data:items'] }, g = buyerGroups(S, { todayYmd: TODAY });

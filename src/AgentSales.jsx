@@ -37,7 +37,7 @@ const captionOf = (it, f) => fillT(DEFAULT_SALES_TEMPLATES.card, { itemName: f &
     : (f ? f.waRate : it.waRate !== false) && it.sale ? `\nRate: ${inr(it.sale)}` : '' }).trim();
 
 // ── Product cards ─────────────────────────────────────────────────────────────────────────────────────────────
-export function ProductCards({ toast, slowDays = 60 }) {
+export function ProductCards({ toast, slowDays = 60, noRates = new Set() }) {
   const mobile = useIsMobile();
   const [open, setOpen] = useState(false), [cat, setCat] = useState(''), [edit, setEdit] = useState(null), [f, setF] = useState(null), [busy, setBusy] = useState(false), [q, setQ] = useState('');
   const [, bump] = useState(0);
@@ -121,12 +121,12 @@ export function ProductCards({ toast, slowDays = 60 }) {
               </div>)}
             </div>}
             <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', margin: '10px 0', fontSize: 13 }}>
-              <label><input type="checkbox" checked={f.waRate} onChange={e => setF(x => ({ ...x, waRate: e.target.checked }))} /> Show the rate</label>
+              {noRates.has(it.cat) ? <span style={{ color: C.sub }}>No rates for {it.cat} (Settings → Sales messages → Category words)</span> : <label><input type="checkbox" checked={f.waRate} onChange={e => setF(x => ({ ...x, waRate: e.target.checked }))} /> Show the rate</label>}
               <label><input type="checkbox" checked={f.waOn} onChange={e => setF(x => ({ ...x, waOn: e.target.checked }))} /> <b>Ready for WhatsApp</b></label>
             </div>
             <div style={{ padding: '8px 10px', background: '#fff', border: `1px solid ${C.bdr}`, borderRadius: 7, fontSize: 12, whiteSpace: 'pre-wrap', marginBottom: 10 }}>
               <div style={{ color: C.sub, fontSize: 11, marginBottom: 4 }}>Preview of the caption</div>
-              {captionOf(it, f)}</div>
+              {captionOf(it, noRates.has(it.cat) ? { ...f, waRate: false } : f)}</div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <Btn size="sm" onClick={() => saveCard(it)}>Save card</Btn>
               <Btn size="sm" variant="ghost" onClick={() => setEdit(null)}>Cancel</Btn>
@@ -162,11 +162,12 @@ export function SalesSettings({ value, onChange }) {
       <textarea aria-label={'Template ' + k} value={v.templates[k]} rows={Math.min(9, String(v.templates[k]).split('\n').length + 1)} maxLength={900} onChange={e => setT(k, e.target.value)} style={{ ...inp, width: '100%', resize: 'vertical' }} />
     </div>)}
     {tab === 'categories' && <div>
-      <div style={{ fontSize: 11, color: C.sub, marginBottom: 6 }}>When a reply contains one of these words, the agent sends that category's product cards. The longest matching word wins ("lakdi chulha" beats "chulha").</div>
-      {v.categories.map((c, i) => <div key={c.cat + i} style={{ display: 'grid', gridTemplateColumns: '40px 130px 1fr', gap: 6, marginBottom: 6, alignItems: 'center' }}>
+      <div style={{ fontSize: 11, color: C.sub, marginBottom: 6 }}>When a reply contains one of these words, the agent sends that category's product cards. The longest matching word wins ("lakdi chulha" beats "chulha"). <b>No rates</b>: that category's photos and messages never show a rate (for items whose rate keeps changing).</div>
+      {v.categories.map((c, i) => <div key={c.cat + i} style={{ display: 'grid', gridTemplateColumns: '40px 130px 1fr auto', gap: 6, marginBottom: 6, alignItems: 'center' }}>
         <input value={c.emoji} maxLength={8} onChange={e => setCat(i, { emoji: e.target.value })} style={{ ...inp, textAlign: 'center' }} aria-label="emoji" />
         <b style={{ fontSize: 12 }}>{c.cat}</b>
         <input value={c.keywords.join(', ')} onChange={e => setCat(i, { keywords: e.target.value.split(',').map(x => x.trim().toLowerCase()).filter(Boolean) })} style={inp} aria-label={'words for ' + c.cat} />
+        <label style={{ fontSize: 12, whiteSpace: 'nowrap' }} title="Rates keep changing: photos, recommendations and replies never show a rate"><input type="checkbox" checked={!!c.noRates} onChange={e => setCat(i, { noRates: e.target.checked })} aria-label={'no rates for ' + c.cat} /> No rates</label>
       </div>)}
     </div>}
     {tab === 'seasons' && <div>

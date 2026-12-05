@@ -5,6 +5,7 @@ import { C, fmtD } from './constants.js';
 import { DB } from './db.js';
 import { supabase } from './supabaseClient.js';
 import { state } from './store.js';
+import { noRateCats } from './salesKit.mjs';
 import { Btn, Badge, Modal, useToast, useIsMobile } from './App.jsx';
 import { audienceParties, DEFAULT_AUDIENCE, ROLE_LABELS, STATUS_SETS, buyerGroups, setCandidates, sanitizeAudiences, sanitizeSettings, normPhone, stripRates } from './agentRules.mjs';
 
@@ -63,6 +64,8 @@ export default function AgentPosts({ shadow }) {
 
   const groups = useMemo(() => buyerGroups(state, { lighterIds: ctl?.sales?.lighterIds || [], todayYmd: istYmd() }), [ctl]);
   const actx = { groups, audiences: ctl?.statusAudiences };
+  const noRates = useMemo(() => noRateCats(sanitizeSettings(ctl || {}).sales.categories), [ctl]);   // Lighter, Infrared, Lakdi Chulha: rates keep changing
+  const rateOff = id => { const it = (state.items || []).find(i => i.id === id); return !!(it && noRates.has(it.cat)); };
   const countOf = a => audienceParties(state.parties, a || DEFAULT_AUDIENCE, [], actx).length;
   const viewers = countOf(f.audience);
   const items = (state.items || []).filter(i => i.active !== false && itemName(i)).sort((a, b) => itemName(a).localeCompare(itemName(b)));
@@ -71,7 +74,7 @@ export default function AgentPosts({ shadow }) {
     const it = items.find(x => x.id === id); setF(x => ({ ...x, item_id: id }));
     if (!it) return;
     const photo = (it.photos || [])[0];
-    setF(x => ({ ...x, image_url: photo || x.image_url, caption: x.caption.trim() ? x.caption : `*${itemName(it)}*${x.withRate && it.sale ? `\nRate: ₹${it.sale}` : ''}` }));
+    setF(x => ({ ...x, image_url: photo || x.image_url, caption: x.caption.trim() ? x.caption : `*${itemName(it)}*${x.withRate && it.sale && !noRates.has(it.cat) ? `\nRate: ₹${it.sale}` : ''}` }));
   };
   const toggleRate = on => setF(x => {
     const it = items.find(i => i.id === x.item_id);
@@ -96,7 +99,7 @@ export default function AgentPosts({ shadow }) {
     if (approve && !window.confirm(`${f.when === 'daily' ? `Add to the daily set: posted ${daysLabel(f.days)}${f.time ? ' from ' + f.time : ''}, to` : 'Post this to'} about ${viewers} people${f.audience.mode === 'all' ? ' (plus other contacts WhatsApp has told the agent about)' : ''}${shadow ? '?\n\nThe agent is in shadow mode, so it will only record "would post".' : '?'}`)) return;
     const s = await DB.getSession(); if (!s) { toast('Sign in again first', 'error'); return; }
     setBusy(true);
-    const row = { caption: f.when === 'daily' ? stripRates(f.caption) : f.caption.trim(), image_url: f.image_url, item_id: f.item_id || null, audience: f.audience,
+    const row = { caption: f.when === 'daily' || rateOff(f.item_id) ? stripRates(f.caption) : f.caption.trim(), image_url: f.image_url, item_id: f.item_id || null, audience: f.audience,
       schedule_at: approve && f.when === 'at' ? new Date(f.at).toISOString() : null, status: approve ? 'approved' : 'draft',
       ...(f.when === 'daily' ? { repeat: { days: f.days, time: f.time || null }, active: true } : f.wasDaily ? { repeat: null } : {}) };   // new columns only when used (works before the SQL is re-run)
     const { error } = f.id ? await supabase.from('agent_posts').update(row).eq('id', f.id) : await supabase.from('agent_posts').insert({ user_id: s.user.id, ...row });
@@ -160,7 +163,7 @@ export default function AgentPosts({ shadow }) {
               <select value={f.item_id} onChange={e => pickItem(e.target.value)} style={{ ...inp, width: '100%', marginBottom: 8 }}>
                 <option value="">— none —</option>{items.map(i => <option key={i.id} value={i.id}>{itemName(i)}</option>)}
               </select>
-              {f.when === 'daily' ? <div style={{ fontSize: 12, color: C.sub, marginBottom: 8 }}>Daily-set posts go without rates (any ₹ price in the caption is taken out). A customer who replies gets the photo again with <i>their</i> rate.</div> : <label style={{ fontSize: 12, display: 'flex', gap: 6, alignItems: 'center', marginBottom: 8 }}>
+              {f.when === 'daily' ? <div style={{ fontSize: 12, color: C.sub, marginBottom: 8 }}>Daily-set posts go without rates (any ₹ price in the caption is taken out). A customer who replies gets the photo again with <i>their</i> rate.</div> : rateOff(f.item_id) ? <div style={{ fontSize: 12, color: C.sub, marginBottom: 8 }}>No rate for this category — its rates keep changing (any ₹ price in the caption is taken out).</div> : <label style={{ fontSize: 12, display: 'flex', gap: 6, alignItems: 'center', marginBottom: 8 }}>
                 <input type="checkbox" checked={f.withRate} onChange={e => toggleRate(e.target.checked)} /> Show the rate in the caption <span style={{ color: C.amber }}>(everyone who sees the Status will see it)</span>
               </label>}
               <label style={{ fontSize: 12, color: C.sub }}>Caption</label>

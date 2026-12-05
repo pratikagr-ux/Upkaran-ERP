@@ -4,7 +4,7 @@
 //   catalogue    — product cards ready for WhatsApp (photo + your approved description), new arrivals, slow stock,
 //                  in-stock categories in season order.
 // It also writes the sales messages from your templates (salesKit.mjs).
-import { displayName, itemNames, activeSeasons, categoriesBlock, categoryWords, fillT, cardUnits, variantLabel, variantLines, DEFAULT_SALES_TEMPLATES } from '../../src/salesKit.mjs';
+import { displayName, itemNames, activeSeasons, categoriesBlock, categoryWords, fillT, cardUnits, variantLabel, variantLines, DEFAULT_SALES_TEMPLATES, noRateCats } from '../../src/salesKit.mjs';
 import { inr } from './plan.js';
 import { daysBetween } from './time.js';
 
@@ -98,9 +98,10 @@ export function createSalesBook({ erp, cfg, sales, todayYmd }) {
   }
 
   // a single item: one rate (the customer's last, else the list rate); a variant group: [{name, rate}] for each variant in stock
+  const noRates = noRateCats(sales && sales.categories);
   const rate1 = (pr, it) => (pr && pr.lastRate[it.id]) || (+it.sale > 0 ? +it.sale : null);
   const rateFor = (pr, it) => {
-    if (it.waRate === false) return null;
+    if (it.waRate === false || noRates.has(it.cat)) return null;
     if (!it.group) return rate1(pr, it);
     // every variant in stock is listed; one without a rate shows its name only
     const list = it.variants.map(v => ({ name: variantLabel(v, it.name), rate: rate1(pr, v) }));

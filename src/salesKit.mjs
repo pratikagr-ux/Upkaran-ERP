@@ -42,13 +42,15 @@ export const SALES_TEMPLATE_LABELS = {
 };
 
 // ── Categories: the words customers use for each (longest match wins, so "lakdi chulha" beats "chulha") ────────────
+// categories whose rates are never shown on WhatsApp
+export const noRateCats = categories => new Set((categories || []).filter(c => c.noRates).map(c => c.cat));
 export const DEFAULT_SALES_CATEGORIES = [
   { cat: 'Gas Stove', emoji: '🔥', word: 'gas stove', keywords: ['gas stove', 'gas', 'stove', 'chulha', 'gas chulha', 'burner wala', '2 burner', '3 burner', '4 burner', 'glass top', 'steel top', 'brass'] },
   { cat: 'Pressure Cooker', emoji: '🍲', word: 'cooker', keywords: ['cooker', 'pressure cooker', 'kukar', 'cookar', 'coocker'] },
   { cat: 'Induction Cooker', emoji: '⚡', word: 'induction', keywords: ['induction', 'induction cooker', 'induksan'] },
-  { cat: 'Infrared', emoji: '♨️', word: 'infrared', keywords: ['infrared', 'infra red', 'ir cooker'] },
-  { cat: 'Lakdi Chulha', emoji: '🪵', word: 'lakdi chulha', keywords: ['lakdi', 'lakdi chulha', 'lakdi ka chulha', 'wood stove', 'lakdi wala'] },
-  { cat: 'Lighter', emoji: '🔦', word: 'lighter', keywords: ['lighter', 'laiter', 'lightar', 'gas lighter'] },
+  { cat: 'Infrared', emoji: '♨️', word: 'infrared', keywords: ['infrared', 'infra red', 'ir cooker'], noRates: true },
+  { cat: 'Lakdi Chulha', emoji: '🪵', word: 'lakdi chulha', keywords: ['lakdi', 'lakdi chulha', 'lakdi ka chulha', 'wood stove', 'lakdi wala'], noRates: true },
+  { cat: 'Lighter', emoji: '🔦', word: 'lighter', keywords: ['lighter', 'laiter', 'lightar', 'gas lighter'], noRates: true },
   { cat: 'Tower Fan', emoji: '🌀', word: 'fan', keywords: ['fan', 'tower fan', 'pankha'] },
   { cat: 'Spares', emoji: '🔧', word: 'spares', keywords: ['spare', 'spares', 'parts', 'part', 'knob', 'nozzle', 'pipe', 'regulator', 'gasket', 'whistle', 'seeti', 'burner', 'pan support'] },
 ];
@@ -74,6 +76,7 @@ export function sanitizeSales(raw) {
   const categories = (Array.isArray(r.categories) ? r.categories : DEFAULT_SALES_CATEGORIES).slice(0, 30).map(c => ({
     cat: str(c.cat, 40).trim(), emoji: str(c.emoji, 8), word: str(c.word || c.cat, 30).trim().toLowerCase(),
     keywords: (Array.isArray(c.keywords) ? c.keywords : String(c.keywords || '').split(',')).map(k => String(k).trim().toLowerCase().slice(0, 40)).filter(Boolean).slice(0, 60),
+    ...(c.noRates ? { noRates: true } : {}),                                       // rates keep changing: photos and messages never show one
   })).filter(c => c.cat);
   const seasons = (Array.isArray(r.seasons) ? r.seasons : DEFAULT_SEASONS).slice(0, 20).map(s => ({
     name: str(s.name, 40), from: MMDD.test(s.from) ? s.from : '01-01', to: MMDD.test(s.to) ? s.to : '12-31',
