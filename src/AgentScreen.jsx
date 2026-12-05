@@ -122,6 +122,8 @@ function SettingsPanel({ control, toast, onSaved }) {
     const s = await DB.getSession();
     if (!s) { toast('Sign in again first', 'error'); setBusy(false); return; }
     const at = new Date().toISOString();
+    { const fresh = await supabase.from('agent_control').select('settings').eq('user_id', s.user.id).maybeSingle();     // the Status audiences are edited on their own screen: keep the saved ones
+      if (!fresh.error && fresh.data?.settings?.statusAudiences) clean.statusAudiences = sanitizeSettings(fresh.data.settings).statusAudiences; }
     const { error } = await supabase.from('agent_control').upsert({ user_id: s.user.id, settings: clean, settings_at: at }, { onConflict: 'user_id' });
     setBusy(false);
     if (error) { toast(/settings/.test(error.message) ? 'Run the updated supabase/agent_tables.sql first (it adds the settings columns)' : error.message, 'error'); return; }

@@ -127,7 +127,7 @@ export function sanitizeSettings(raw) {
   const oa = r.orderAlerts && typeof r.orderAlerts === 'object' ? r.orderAlerts : {};
   const list = v => (Array.isArray(v) ? v : String(v || '').split(/[,\n]/)).map(x => String(x).trim()).filter(Boolean);
   const orderAlerts = { on: oa.on !== false, groups: [...new Set(list(oa.groups).map(g => g.slice(0, 80)))].slice(0, 5), phones: [...new Set(list(oa.phones).map(normPhone).filter(Boolean))].slice(0, 5), photoCheck: oa.photoCheck !== false };
-  return { limits: out, rules, instructions: String(r.instructions || '').slice(0, 3000), payInfo, alertPhone, orderAlerts, sales: sanitizeSales(r.sales) };
+  return { limits: out, rules, instructions: String(r.instructions || '').slice(0, 3000), payInfo, alertPhone, orderAlerts, sales: sanitizeSales(r.sales), statusAudiences: sanitizeAudiences(r.statusAudiences) };
 }
 
 // ── Status posts: who can see them ──────────────────────────────────────────────────────────────────────
@@ -141,15 +141,69 @@ export function normPhone(raw) {
 }
 export const ROLE_LABELS = { customer: 'Customers', both: 'Customers who are also suppliers', supplier: 'Suppliers', transporter: 'Transporters' };
 export const DEFAULT_AUDIENCE = { mode: 'erp', roles: ['customer', 'both'] };
-// The people in your Parties list who may see a post: right role, a valid mobile number, not opted out, each number once.
-export function audienceParties(parties, audience, optouts = []) {
-  const roles = audience && Array.isArray(audience.roles) && audience.roles.length ? audience.roles : DEFAULT_AUDIENCE.roles;
-  const seen = new Set(), out = [];
-  for (const p of parties || []) {
-    if (!roles.includes(p.type)) continue;
-    const phone = normPhone(p.phone);
-    if (!phone || seen.has(phone) || optouts.includes(phone)) continue;
-    seen.add(phone); out.push({ id: p.id, name: p.name, phone });
+// ── Two Status audiences: lighter buyers, and everyone else (other products) — each with people you took out and
+//    numbers you added (Settings → statusAudiences). A post (or a daily set) picks one: audience.set = 'lighter' | 'main'.
+export const STATUS_SETS = { lighter: 'Lighter buyers', main: 'Other products' };
+// who buys lighters: bought from the Lighter category in the last year, marked as a lighter customer, or on 3-day (lighter) credit;
+// `other` = bought anything else in the last year
+export function buyerGroups({ parties, sales, items } = {}, { lighterIds = [], todayYmd = null, days = 365 } = {}) {
+  const cat = new Map(), byName = new Map();
+  for (const it of items || []) { cat.set(it.id, it.cat); for (const n of [it.customer, it.internal, it.name]) if (n) byName.set(String(n).toLowerCase().trim(), it.cat); }
+  const from = todayYmd ? new Date(Date.parse(todayYmd + 'T00:00:00Z') - days * 864e5).toISOString().slice(0, 10) : '0000';
+  const lighter = new Set(lighterIds), other = new Set();
+  for (const s of sales || []) {
+    if (s.type === 'return' || !s.partyId || String(s.date || '') < from) continue;
+    for (const l of s.items || []) { const c = cat.get(l.itemId) || byName.get(String(l.itemName || '').toLowerCase().trim()); if (c === 'Lighter') lighter.add(s.partyId); else if (c) other.add(s.partyId); }
+  }
+  for (const p of parties || []) if (p.credit === 3) lighter.add(p.id);
+  return { lighter, other };
+}
+// 'lighter' → the lighter buyers; 'main' → every customer except those who buy nothing but lighters
+export const inSet = (set, p, g) => set === 'lighter' ? g.lighter.has(p.id) : !(g.lighter.has(p.id) && !g.other.has(p.id));
+export function sanitizeAudiences(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {}, out = {};
+  for (const k of Object.keys(STATUS_SETS)) {
+    const a = r[k] && typeof r[k] === 'object' ? r[k] : {};
+    const exclude = [...new Set((Array.isArray(a.exclude) ? a.exclude : []).map(normPhone).filter(Boolean))].slice(0, 3000);
+    const seen = new Set(), extra = [];
+    for (const x of Array.isArray(a.extra) ? a.extra : []) { const phone = normPhone(x && x.phone); if (!phone || seen.has(phone)) continue; seen.add(phone); extra.push({ phone, name: String((x && x.name) || '').trim().slice(0, 60) }); }
+    out[k] = { exclude, extra: extra.slice(0, 1000) };
   }
   return out;
+}
+// The people who may see a post: right role (or the chosen audience list), a valid mobile number, not opted out, each number once.
+// ctx (needed for audience.set): { groups: buyerGroups(...), audiences: sanitizeAudiences(settings.statusAudiences) }
+export function audienceParties(parties, audience, optouts = [], ctx = {}) {
+  const roles = audience && Array.isArray(audience.roles) && audience.roles.length ? audience.roles : DEFAULT_AUDIENCE.roles;
+  const set = audience && STATUS_SETS[audience.set] && ctx.groups ? audience.set : null;
+  const A = set ? (ctx.audiences || sanitizeAudiences(null))[set] : null, out_ = new Set(A ? A.exclude : []);
+  const seen = new Set(), out = [];
+  for (const p of parties || []) {
+    if (!(set ? ['customer', 'both'].includes(p.type) && inSet(set, p, ctx.groups) : roles.includes(p.type))) continue;
+    const phone = normPhone(p.phone);
+    if (!phone || seen.has(phone) || optouts.includes(phone) || out_.has(phone)) continue;
+    seen.add(phone); out.push({ id: p.id, name: p.name, city: p.city || '', phone });
+  }
+  if (A) for (const x of A.extra) if (!seen.has(x.phone) && !optouts.includes(x.phone) && !out_.has(x.phone)) { seen.add(x.phone); out.push({ id: null, name: x.name || '+' + x.phone, city: '', phone: x.phone, added: true }); }
+  return out;
+}
+// Everyone a set could include (before your choices): for the tick list in the app
+export function setCandidates(set, parties, groups) {
+  const seen = new Set(), out = [];
+  for (const p of parties || []) {
+    if (!['customer', 'both'].includes(p.type) || !inSet(set, p, groups)) continue;
+    const phone = normPhone(p.phone); if (!phone || seen.has(phone)) continue;
+    seen.add(phone); out.push({ id: p.id, name: p.name, city: p.city || '', phone });
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+// A caption without its prices: "💰 Rate: ₹725/-" lines go, "⚙️ Plating Top : ₹500/-" keeps "⚙️ Plating Top", "2L – 💰 ₹475/-" keeps "2L"
+export function stripRates(caption) {
+  const PRICE = /\s*[–—:|-]?\s*(?:💰\s*)?(?:rate\s*[:-]?\s*)?\+?\s*(?:₹|rs\.?\s*)\s*\d[\d,]*(?:\.\d+)?\s*(?:\/-)?|\s*[–—:|-]?\s*(?:💰\s*)?\+?\s*\d[\d,]*\s*\/-/gi;
+  const lines = String(caption || '').split('\n').map(l => {
+    if (!/₹|\d\s*\/-|💰|\brate\b/i.test(l)) return l;
+    let x = l.replace(PRICE, '').replace(/💰\s*(rate)?\s*:?/gi, '').replace(/\brate\b\s*:?/gi, '').replace(/[\s:–—|+-]+$/, '').replace(/^\s*[|:–—-]*\s*/, l.match(/^\s*/)[0]);
+    return /[\p{L}\p{N}]/u.test(x) ? x.trimEnd() : null;
+  }).filter(l => l !== null);
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }

@@ -1351,7 +1351,7 @@ function OutstandingDetail({party,od,onClose}){
 // Mobile Inventory's expand-then-ledger pattern) — "clicking the line item
 // will open up follow up recording and send whatsapp message for payment
 // reminder" is exactly what OutstandingDetail already does.
-function MobileOutstandingTable({rows,amountOf,onRowClick}){
+function MobileOutstandingTable({rows,amountOf,onRowClick,follow,onFollow}){
   if(!rows.length)return <div style={{padding:'30px 10px',textAlign:'center',color:C.sub,fontSize:13}}>No parties match the filter</div>;
   return <table style={{width:'100%',borderCollapse:'collapse',fontSize:13}}>
     <thead><tr style={{background:'#F6F8FA'}}>
@@ -1367,6 +1367,7 @@ function MobileOutstandingTable({rows,amountOf,onRowClick}){
               {p.isLighter&&<span style={{fontSize:9,background:'#FAF5FF',color:'#7C3AED',fontWeight:700,padding:'1px 6px',borderRadius:20,border:'1px solid #DDD6FE'}}>Lighter</span>}
               {p.notRecoverable&&<span style={{fontSize:9,background:'#F3F4F6',color:C.muted,fontWeight:700,padding:'1px 6px',borderRadius:20,border:`1px solid ${C.bdr}`}}>Not Recoverable</span>}
             </div>
+            {onFollow&&<div style={{marginTop:3,fontWeight:400}}><FollowCell p={p} ag={(follow||{})[p.id]} onEdit={onFollow} compact/></div>}
           </td>
           <td style={{padding:'9px 10px',textAlign:'right',fontSize:11.5,fontWeight:700,whiteSpace:'nowrap',
             color:p.overdueDays>90?C.red:p.overdueDays>30?C.amber:p.isLighter?C.purple:C.green}}>
@@ -1429,6 +1430,101 @@ function AllResponsesModal({defaultType='all',onClose}){
 }
 
 // ── OUTSTANDING ───────────────────────────────────────────────────────────────
+// ── Follow-ups in the Outstanding list: the last WhatsApp (the agent's reminder or your own message) and the next one
+// planned (from the WhatsApp agent's calendar, or a follow-up date you set), plus a quick editor for a party's follow-ups.
+// The agent publishes the per-party facts with its calendar (agent_plan.plan.parties); without the agent only the ERP's
+// own follow-up dates show.
+function useAgentFollow(){
+  const[info,setInfo]=useState({});
+  useEffect(()=>{
+    if(!supabase)return;
+    let alive=true;
+    const load=async()=>{ try{ const{data}=await supabase.from('agent_plan').select('plan').maybeSingle(); if(alive&&data&&data.plan)setInfo(data.plan.parties||{}); }catch{} };
+    load(); const t=setInterval(()=>{ if(document.visibilityState!=='hidden')load(); },120000);
+    return()=>{alive=false;clearInterval(t);};
+  },[]);
+  return info;
+}
+const shortD=iso=>{ try{ return new Date(iso).toLocaleDateString('en-IN',{day:'numeric',month:'short'}); }catch{ return ''; } };
+const ymdShort=ymd=>ymd?new Date(ymd+'T00:00:00').toLocaleDateString('en-IN',{weekday:'short',day:'numeric',month:'short'}):'';
+// what the Outstanding list shows for one party
+function followFacts(p,ag){
+  const a=ag||{}, todayY=today();
+  const fu=state.followups.filter(f=>f.partyId===p.id&&f.status==='open'&&f.followUpDate&&f.followUpDate>=todayY).sort((x,y)=>x.followUpDate.localeCompare(y.followUpDate))[0];
+  const last=[a.lastPay&&{at:a.lastPay.at,who:'Reminder',text:a.lastPay.text},a.lastYou&&{at:a.lastYou.at,who:'You',text:a.lastYou.text}].filter(Boolean).sort((x,y)=>y.at.localeCompare(x.at))[0]||null;
+  let next=null;
+  if(a.nextPay) next={day:a.nextPay,label:'WhatsApp reminder'};
+  if(fu&&(!next||fu.followUpDate<=next.day)) next={day:fu.followUpDate,label:fu.wa?'WhatsApp (your follow-up)':'Your follow-up',fu};
+  return{last,next,held:a.held||null,why:!next&&!a.held?a.why||null:null,tone:a.tone||null};
+}
+function FollowCell({p,ag,onEdit,compact}){
+  const f=followFacts(p,ag);
+  return <div onClick={e=>e.stopPropagation()} style={{fontSize:11.5,lineHeight:1.45,minWidth:compact?0:150}}>
+    {f.last?<div title={f.last.text} style={{color:C.sub}}>Last: <b style={{color:C.txt}}>{shortD(f.last.at)}</b> · {f.last.who}</div>:<div style={{color:C.muted}}>No WhatsApp yet</div>}
+    {f.next?<div title={f.next.fu?f.next.fu.response:''}>Next: <b style={{color:f.next.day<=today()?C.green:C.blue}}>{f.next.day<=today()?'Today':ymdShort(f.next.day)}</b> <span style={{color:C.sub}}>· {f.next.label}</span></div>
+      :f.held?<div style={{color:C.amber}} title={f.held}>On hold: {f.held.length>42?f.held.slice(0,40)+'…':f.held}</div>
+      :f.why?<div style={{color:C.muted}} title={f.why}>{f.why.length>42?f.why.slice(0,40)+'…':f.why}</div>:null}
+    {f.tone==='firm'&&<span style={{fontSize:10,color:C.red,fontWeight:700}}>Firm tone </span>}
+    <button onClick={()=>onEdit(p)} style={{all:'unset',cursor:'pointer',color:C.blue,fontWeight:600,fontSize:11.5}}>✎ Follow-up</button>
+  </div>;
+}
+// add / change / close a party's follow-ups (same records as the party's detail screen and the WhatsApp agent use)
+function FollowUpEditor({party,onClose}){
+  const{toast,TC}=useToast();
+  const[,bump]=useState(0);
+  const open=state.followups.filter(f=>f.partyId===party.id&&f.status==='open'&&f.followUpDate).sort((a,b)=>a.followUpDate.localeCompare(b.followUpDate));
+  const notes=state.followups.filter(f=>f.partyId===party.id&&f.response).sort((a,b)=>(b.date||'').localeCompare(a.date||'')).slice(0,4);
+  const[edit,setEdit]=useState(null);           // {id|null, date, type, note, wa}
+  const blank=()=>({id:null,date:'',type:'payment',note:'',wa:true});
+  const saveFU=()=>{
+    if(!edit.date)return toast('Pick a date','error');
+    if(edit.wa&&edit.date<today())return toast('Pick today or a later date for the WhatsApp','error');
+    if(edit.id){
+      state.followups=state.followups.map(f=>f.id!==edit.id?f:{...f,followUpDate:edit.date,type:edit.type,response:edit.note.trim()||f.response,
+        label:edit.type==='sales'?'Sales follow-up':'Payment follow-up',tags:[edit.type==='sales'?'sales-followup':'promise'],...(edit.wa?{wa:true,waText:f.waText||null}:{wa:false})});
+    }else{
+      state.followups=[{id:uid('FU'),partyId:party.id,partyName:party.name,date:today(),response:edit.note.trim()||(edit.type==='sales'?'Sales follow-up scheduled':'Payment follow-up scheduled'),
+        tags:[edit.type==='sales'?'sales-followup':'promise'],followUpDate:edit.date,label:edit.type==='sales'?'Sales follow-up':'Payment follow-up',type:edit.type,status:'open',...(edit.wa?{wa:true,waText:null}:{})},...state.followups];
+    }
+    save.followups(); toast('Follow-up '+(edit.id?'changed':'set')+' for '+fmtD(edit.date)+(edit.wa?' · the WhatsApp goes that day after you approve it':'')+' ✓'); setEdit(null); bump(n=>n+1);
+  };
+  const closeFU=f=>{ state.followups=state.followups.map(x=>x.id===f.id?{...x,status:'done'}:x); save.followups(); toast('Follow-up closed'); bump(n=>n+1); };
+  const inp={padding:'6px 9px',border:`1px solid ${C.bdr}`,borderRadius:7,fontFamily:'inherit',fontSize:13,boxSizing:'border-box'};
+  return <Modal title={'Follow-ups — '+party.name} onClose={onClose} width={480}>
+    <TC/>
+    <div style={{fontSize:11,fontWeight:700,color:C.sub,textTransform:'uppercase',letterSpacing:.5,marginBottom:6}}>Coming up</div>
+    {!open.length&&<div style={{fontSize:13,color:C.sub,marginBottom:8}}>No follow-up date set. The WhatsApp agent follows its usual pace for them.</div>}
+    {open.map(f=><div key={f.id} style={{display:'flex',justifyContent:'space-between',gap:8,alignItems:'center',padding:'8px 0',borderTop:`1px solid ${C.bdr}`,flexWrap:'wrap'}}>
+      <div style={{minWidth:0,flex:1}}>
+        <b style={{fontSize:13}}>{ymdShort(f.followUpDate)}</b> <Badge v={f.type==='sales'?'Sales':'Payment'} color={f.type==='sales'?'purple':'amber'}/>{f.wa&&<span style={{fontSize:11,color:C.green,marginLeft:6}}>💬 WhatsApp</span>}
+        {f.response&&<div style={{fontSize:12,color:C.sub}}>{f.response}</div>}
+      </div>
+      <div style={{display:'flex',gap:6}}>
+        <Btn size="sm" variant="secondary" onClick={()=>setEdit({id:f.id,date:f.followUpDate,type:f.type||'payment',note:/scheduled$/.test(f.response||'')?'':f.response||'',wa:!!f.wa})}>Change</Btn>
+        <Btn size="sm" variant="ghost" onClick={()=>closeFU(f)}>Done</Btn>
+      </div>
+    </div>)}
+    {!edit&&<div style={{marginTop:10}}><Btn size="sm" onClick={()=>setEdit(blank())}>＋ Add a follow-up</Btn></div>}
+    {edit&&<div style={{marginTop:10,padding:10,border:`1px solid ${C.bdr}`,borderRadius:8,background:C.bg}}>
+      <div style={{fontWeight:700,fontSize:13,marginBottom:8}}>{edit.id?'Change follow-up':'New follow-up'}</div>
+      <div style={{display:'flex',gap:8,flexWrap:'wrap',alignItems:'center',marginBottom:8}}>
+        <input type="date" value={edit.date} min={today()} onChange={e=>setEdit({...edit,date:e.target.value})} style={inp}/>
+        {[[1,'Tomorrow'],[3,'+3 days'],[7,'+1 week'],[15,'+15 days']].map(([n,l])=><button key={n} onClick={()=>{const d=new Date();d.setDate(d.getDate()+n);setEdit({...edit,date:d.toISOString().slice(0,10)});}} style={{...inp,padding:'4px 8px',cursor:'pointer',background:C.surf,fontSize:12}}>{l}</button>)}
+      </div>
+      <div style={{display:'flex',gap:12,fontSize:13,marginBottom:8}}>
+        {[['payment','Payment'],['sales','Sales']].map(([v,l])=><label key={v} style={{display:'flex',gap:4,alignItems:'center'}}><input type="radio" checked={edit.type===v} onChange={()=>setEdit({...edit,type:v})}/>{l}</label>)}
+        <label style={{display:'flex',gap:4,alignItems:'center'}}><input type="checkbox" checked={edit.wa} onChange={e=>setEdit({...edit,wa:e.target.checked})}/>Send WhatsApp that day</label>
+      </div>
+      <textarea rows={2} value={edit.note} onChange={e=>setEdit({...edit,note:e.target.value})} placeholder="Note (optional) — e.g. said he will pay after Diwali" style={{...inp,width:'100%',resize:'vertical'}}/>
+      <div style={{display:'flex',gap:8,marginTop:8}}><Btn size="sm" onClick={saveFU}>Save</Btn><Btn size="sm" variant="ghost" onClick={()=>setEdit(null)}>Cancel</Btn></div>
+    </div>}
+    {notes.length>0&&<div style={{marginTop:14}}>
+      <div style={{fontSize:11,fontWeight:700,color:C.sub,textTransform:'uppercase',letterSpacing:.5,marginBottom:4}}>Recent notes</div>
+      {notes.map(f=><div key={f.id} style={{fontSize:12,padding:'4px 0',color:C.sub}}><b style={{color:C.txt}}>{fmtD(f.date)}</b> — {f.response}</div>)}
+    </div>}
+  </Modal>;
+}
+
 function Outstanding(){
   const mobile=useIsMobile();
   const[routeF,setRouteF]=useState('');   // '' | 'CG North' | 'CG South' | 'Odisha' | 'Raipur' | 'Lighter'
@@ -1439,6 +1535,8 @@ function Outstanding(){
   const[cityView,setCityView]=useState(false);
   const[showCityOrder,setShowCityOrder]=useState(false);
   const[showResponses,setShowResponses]=useState(false);
+  const agFollow=useAgentFollow();
+  const[fuFor,setFuFor]=useState(null);
 
   // All parties with OD (full unfiltered list for summary cards)
   const allOD=useMemo(()=>{
@@ -1608,6 +1706,7 @@ function Outstanding(){
     {detail&&<OutstandingDetail party={detail.party} od={detail.od} onClose={()=>setDetail(null)}/>}
     {showCityOrder&&<CityOrderModal cities={byCity.map(c=>c.city)} onClose={()=>setShowCityOrder(false)}/>}
     {showResponses&&<AllResponsesModal defaultType="payment" onClose={()=>setShowResponses(false)}/>}
+    {fuFor&&<FollowUpEditor party={fuFor} onClose={()=>setFuFor(null)}/>}
 
     <SectionHead title="Outstanding"
       sub={(routeF||ageF)?`${odList.length} parties · ${fmtL(total)} (filtered)`:  `${allOD.length} parties · ${fmtL(grandTotal)}`}
@@ -1706,7 +1805,7 @@ function Outstanding(){
               📲 Share
             </button>
           </div>
-          {mobile?<MobileOutstandingTable rows={c.parties} amountOf={partyAmt} onRowClick={p=>setDetail({party:p,od:p.ob})}/>:
+          {mobile?<MobileOutstandingTable rows={c.parties} amountOf={partyAmt} onRowClick={p=>setDetail({party:p,od:p.ob})} follow={agFollow} onFollow={setFuFor}/>:
           <CardTable mobile={mobile} rows={c.parties} keyFn={p=>p.id} onRowClick={p=>setDetail({party:p,od:p.ob})}
             rowStyle={p=>({background:p.isLighter?'#FAF5FF':p.overdueDays>90?C.redSoft:p.overdueDays>30?C.amberSoft:'transparent'})}
             columns={[
@@ -1725,6 +1824,7 @@ function Outstanding(){
               {key:'overdue',label:'Overdue',render:p=>p.overdueDays>0
                 ?<span style={{fontWeight:700,fontSize:12,color:p.overdueDays>90?C.red:p.overdueDays>30?C.amber:C.sub}}>{p.overdueDays}d overdue</span>
                 :<span style={{fontSize:12,color:p.isLighter?C.purple:C.green,fontWeight:600}}>{p.isLighter?'3d credit':'In credit'}</span>},
+              {key:'follow',label:'Follow-up',render:p=><FollowCell p={p} ag={agFollow[p.id]} onEdit={setFuFor}/>},
               {key:'amt',label:'Outstanding',align:'right',render:p=>
                 <span style={{fontWeight:800,color:p.isLighter?'#7C3AED':C.red,fontVariantNumeric:'tabular-nums',fontSize:14,whiteSpace:'nowrap'}}>{fmt(partyAmt(p))}</span>},
             ]}/>}
@@ -1734,7 +1834,7 @@ function Outstanding(){
     :<>
     {/* Party table */}
     <div style={{background:C.surf,borderRadius:8,border:`1px solid ${C.bdr}`,overflow:'hidden'}}>
-      {mobile?<MobileOutstandingTable rows={odList} amountOf={partyAmt} onRowClick={p=>setDetail({party:p,od:p.ob})}/>:
+      {mobile?<MobileOutstandingTable rows={odList} amountOf={partyAmt} onRowClick={p=>setDetail({party:p,od:p.ob})} follow={agFollow} onFollow={setFuFor}/>:
       <CardTable mobile={mobile} rows={odList} keyFn={(p,i)=>p.id||i} emptyLabel="No parties match the filter"
         onRowClick={p=>setDetail({party:p,od:p.ob})}
         rowStyle={p=>({background:p.isLighter?'#FAF5FF':p.overdueDays>90?C.redSoft:p.overdueDays>30?C.amberSoft:'transparent'})}
@@ -1756,6 +1856,7 @@ function Outstanding(){
           {key:'overdue',label:'Overdue',render:p=>p.overdueDays>0
             ?<span style={{fontWeight:700,fontSize:12,color:p.overdueDays>90?C.red:p.overdueDays>30?C.amber:C.sub}}>{p.overdueDays}d overdue</span>
             :<span style={{fontSize:12,color:p.isLighter?C.purple:C.green,fontWeight:600}}>{p.isLighter?'3d credit':'In credit'}</span>},
+          {key:'follow',label:'Follow-up',render:p=><FollowCell p={p} ag={agFollow[p.id]} onEdit={setFuFor}/>},
           {key:'amt',label:'Outstanding',align:'right',render:p=><>
             <span style={{fontWeight:800,color:p.isLighter?'#7C3AED':C.red,fontVariantNumeric:'tabular-nums',fontSize:14}}>{fmt(isAmountBucket(ageF)?bucketAmt(p,ageF):p.od)}</span>
             {isAmountBucket(ageF)&&p.od!==bucketAmt(p,ageF)&&<div style={{fontSize:10,fontWeight:600,color:C.muted}}>of {fmt(p.od)}</div>}

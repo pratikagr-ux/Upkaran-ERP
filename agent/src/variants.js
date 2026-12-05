@@ -19,6 +19,12 @@ export const PAYMENT_VARIANTS = {
     'Bhaiya namaste 🙏\n*{partyName}* ka *{amount}* pending hai, sabse purana bill {oldest} din ka ho gaya hai.\nKripya payment karwa kar screenshot bhej dijiye.\n\n{bills}{payHint}\n— Pratik, Upkaran',
   ],
 };
+// A firm tone — for customers you marked "Firm" (or whose reminders you made firmer yourself). Direct, still respectful.
+export const FIRM_VARIANTS = [
+  'Namaste Bhaiya 🙏\n*{amount}* ka payment {ageText} se pending hai. Kai baar yaad dila chuke hain — ab ise aur nahi rok sakte.\nKripya is hafte poora payment clear kar dijiye.\n\n*{partyName}*\n{bills}{payHint}\n— Pratik, Upkaran',
+  'Bhaiya namaste 🙏\n*{partyName}* ka *{amount}* abhi tak baaki hai. Aaj-kal mein payment karwa dijiye, nahi to aage ka maal bhejna mushkil hoga.\n\n{bills}{payHint}\n— Pratik, Upkaran',
+  'Namaste Bhaiya 🙏\nPayment ke liye yeh hamara aakhri yaad dilana hai — *{amount}* ({ageText} se) pending hai.\nTurant payment karke screenshot bhej dijiye, ya aaj hi phone par baat kar lijiye.\n\n*{partyName}*\n{bills}{payHint}\n— Pratik, Upkaran',
+];
 export const SALES_VARIANTS = [
   'Namaste Bhaiya 🙏\nKaafi din ho gaye, *{lastItem}* ke baad koi order nahi aaya. Kuch chahiye ho to bataiye, stock taiyaar hai.\n— Pratik, Upkaran',
   'Namaste Bhaiya 🙏\n*{partyName}* — naye maal ki zarurat ho to bata dijiye, hum turant bhej denge.\n— Pratik, Upkaran',

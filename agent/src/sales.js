@@ -39,7 +39,10 @@ export function createSalesBook({ erp, cfg, sales, todayYmd }) {
   const soldOf = it => it.group ? it.memberIds.reduce((a, id) => a + (sold180[id] || 0), 0) : sold180[it.id] || 0;
   const rank = it => (isNew(it) ? 2000 : 0) + (isSlow(it) ? 1000 : 0) + Math.min(999, soldOf(it));
   const readyItems = cards.filter(ready);
-  const cardsIn = cat => readyItems.filter(it => it.cat === cat).sort((a, b) => rank(b) - rank(a) || displayName(a).localeCompare(displayName(b)));
+  // photos go cheapest first (a variant card counts at its cheapest variant); suggestions to regular buyers go by rank
+  const priceOf = it => { const r = (it.group ? it.variants : [it]).map(v => +v.sale || 0).filter(x => x > 0); return r.length ? Math.min(...r) : Infinity; };
+  const cardsIn = cat => readyItems.filter(it => it.cat === cat).sort((a, b) => priceOf(a) - priceOf(b) || displayName(a).localeCompare(displayName(b)));
+  const rankedIn = cat => readyItems.filter(it => it.cat === cat).sort((a, b) => rank(b) - rank(a) || displayName(a).localeCompare(displayName(b)));
 
   // categories with stock, the season's first (on a given day)
   const stockCats = new Set(items.filter(it => (it.stock || 0) > 0).map(it => it.cat));
@@ -110,7 +113,7 @@ export function createSalesBook({ erp, cfg, sales, todayYmd }) {
   function recommendFor(pr, avoid = new Set(), round = 0) {
     const cats = [...pr.cats];
     if (cats.includes('Gas Stove') && round % 2 === 1 && !cats.includes('Spares')) cats.unshift('Spares');
-    for (const c of cats) { const it = cardsIn(c).find(x => !bought(pr, x) && !avoid.has(x.id)); if (it) return it; }
+    for (const c of cats) { const it = rankedIn(c).find(x => !bought(pr, x) && !avoid.has(x.id)); if (it) return it; }
     return null;
   }
   const newArrivals = () => readyItems.filter(isNew);
@@ -139,6 +142,6 @@ export function createSalesBook({ erp, cfg, sales, todayYmd }) {
   // the last line of payment reminders: the words to write back to see our products (categories in stock)
   const exploreLine = ymd => { const cs = catsOn(ymd); return T.exploreLine && cs.length ? fillT(T.exploreLine, { categoryWords: categoryWords(cs.slice(0, 6)) }).trim() : ''; };
 
-  return { profile, rateFor, ratesOf, bought, cards, recommendFor, newArrivals, cardsIn, catsOn, readyItems, byId, isNew, isSlow, render, cardText, orderLine, exploreLine, commonVars, T, catCfg,
+  return { profile, rateFor, ratesOf, bought, cards, recommendFor, newArrivals, cardsIn, priceOf, catsOn, readyItems, byId, isNew, isSlow, render, cardText, orderLine, exploreLine, commonVars, T, catCfg,
     slowItems: () => items.filter(isSlow), sold180, lastSold };
 }

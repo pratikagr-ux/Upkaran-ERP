@@ -3,7 +3,7 @@ import { buildCandidates, pickNext, inr, fmtDate } from './plan.js';
 import { canSendOutreach, canReply, nextGapMs, checkDraft, dailyLimit, canPostStatus } from './policy.js';
 import { pushConvo } from './agentState.js';
 import { normPhone, jidOf } from './phone.js';
-import { sanitizeSettings, audienceParties, DEFAULT_AUDIENCE } from '../../src/agentRules.mjs';
+import { sanitizeSettings, audienceParties, DEFAULT_AUDIENCE, buyerGroups } from '../../src/agentRules.mjs';
 import { ist } from './time.js';
 import { createCalendar, addDays } from './calendar.js';
 import { THANKS_VARIANT, fill } from './variants.js';
@@ -79,7 +79,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
   // Limits / rules / instructions saved in the app (clamped to hard ceilings) override the .env defaults.
   function applySettings(raw, announce = true) {
     const s = sanitizeSettings(raw);
-    Object.assign(cfg, s.limits); cfg.alertPhone = s.alertPhone || ''; cfg.orderAlerts = s.orderAlerts; salesCfg = s.sales; if (erp) { book = createSalesBook({ erp, cfg, sales: salesCfg, todayYmd: ist(now()).ymd }); brain.setSalesBook?.(book); } brain.setRules?.(s.rules); brain.setInstructions?.(s.instructions); brain.setPayInfo?.(s.payInfo);
+    Object.assign(cfg, s.limits); cfg.alertPhone = s.alertPhone || ''; cfg.orderAlerts = s.orderAlerts; cfg.statusAudiences = s.statusAudiences; salesCfg = s.sales; if (erp) { book = createSalesBook({ erp, cfg, sales: salesCfg, todayYmd: ist(now()).ymd }); brain.setSalesBook?.(book); } brain.setRules?.(s.rules); brain.setInstructions?.(s.instructions); brain.setPayInfo?.(s.payInfo);
     st.settings = raw; if (announce) { dirty = true; event({ ts: now(), type: 'settings', note: 'settings updated from the app' }); save(); }   // limits may change the calendar: re-plan at the next check
   }
   if (st.settings) applySettings(st.settings, false);
@@ -799,6 +799,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     (st.ownerChat ||= {})[phone] = ts;                         // you are talking to them: the agent keeps out of this chat for the rest of the day
     await refresh();
     const party = erp.state.parties.find(p => normPhone(p.phone) === phone);
+    if (!media && text) await ownerPhotoCommand(phone, String(text), party);
     if (!party) { save(); return { action: 'unknown-number' }; }
     st.log.push({ ts, phone, kind: 'manual', dir: 'out', manual: true, mode: cfg.mode, status: 'sent', partyId: party.id, name: party.name, text: String(text || '').slice(0, 500) });
     pushConvo(st, phone, 'you', text, ts);
@@ -806,6 +807,27 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     event({ ts, type: 'message', dir: 'out', kind: 'manual', phone, name: party.name, text: String(text || '').slice(0, 300), note: 'sent by you' });
     dirty = true; save();
     return { action: 'manual-out' };
+  }
+
+  // You, typing in a customer's chat: "Showing all models of gas stove 👇", "Commander brass ka photo", "#cooker" — the agent
+  // sends those product cards (cheapest first, with that customer's rates) right after your message.
+  // Needs a photo word (photo / pic / model / design / range / catalogue / 👇 / 📸 / #) AND a product or category; a question is left alone.
+  const PHOTO_WORDS = /(^|\s)#|📸|👇|\b(photos?|pics?|pictures?|images?|models?|designs?|range|catalog(?:ue)?|varieties|variety)\b|फोटो|मॉडल/i;
+  async function ownerPhotoCommand(phone, text, party) {
+    if (!book || !PHOTO_WORDS.test(text) || /\?\s*$/.test(text.trim())) return null;
+    const body = text.replace(/#/g, ' ');
+    const prods = matchProducts(body, book.cards, salesCfg.categories), cat = matchCategory(body, salesCfg.categories);
+    let items = [];
+    if (prods.length && prods[0].score >= 5) { const top = prods[0].score; items = prods.filter(x => x.score >= top - 0.01).slice(0, 4).map(x => x.item); }
+    else if (cat) items = book.cardsIn(cat.cat);
+    if (!items.length) { if (/(^|\s)#|📸/.test(text)) await notifyOwner(`📸 No product card matches "${text.slice(0, 80)}" (WhatsApp Agent → Product cards).`); return null; }
+    const cand = party ? { kind: 'sales', partyId: party.id, name: party.name, phone } : { kind: 'sales', name: '+' + phone, phone };
+    const r = await sendCards({ phone, party, cand, test: !!(party && party.test), items, lead: !party, max: 10 });
+    const conv = ((st.salesConv ||= {})[phone] ||= { cat: null, shown: [] });
+    conv.cat = cat ? cat.cat : items[0].cat || conv.cat; conv.shown = [...new Set([...(conv.shown || []), ...r.sent.map(it => it.id)])].slice(-60); conv.ts = now();
+    event({ ts: now(), type: 'decision', name: party ? party.name : '+' + phone, intent: 'photos', note: `You asked in their chat ("${text.slice(0, 60)}") — ${r.n} photo(s) sent` });
+    if (!r.n) await notifyOwner(`📸 Could not send the photos to ${party ? party.name : '+' + phone}${r.full ? ' (today\'s photo limit for this chat is used up)' : ''}.`);
+    save(); return r;
   }
 
   // Customers whose name looks like this one's (shares a word of 4+ letters): where a wrong number most likely came from.
@@ -997,8 +1019,9 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     if (!post.image_url || !/^https:\/\//.test(post.image_url)) return fail('This post has no photo');
     if (caption.length > 1000) return fail('The caption is too long');
     const audience = post.audience || DEFAULT_AUDIENCE;
-    let phones = audienceParties(erp.state.parties, audience, st.optouts).map(p => p.phone);
-    if (audience.mode === 'all' && cfg.mode === 'live' && transport && transport.knownContacts) phones = [...new Set([...phones, ...transport.knownContacts().filter(x => !st.optouts.includes(x))])];
+    const groups = audience.set ? buyerGroups(erp.state, { lighterIds: salesCfg.lighterIds || [], todayYmd: ist(now()).ymd }) : null;
+    let phones = audienceParties(erp.state.parties, audience, st.optouts, { groups, audiences: cfg.statusAudiences }).map(p => p.phone);
+    if (!audience.set && audience.mode === 'all' && cfg.mode === 'live' && transport && transport.knownContacts) phones = [...new Set([...phones, ...transport.knownContacts().filter(x => !st.optouts.includes(x))])];
     if (!phones.length) return fail('Nobody in the chosen audience has a usable WhatsApp number');
     st.statusLog ||= [];
     if (cfg.mode !== 'live') {                                  // shadow: show what would have been posted, touch nothing
@@ -1034,6 +1057,11 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
         if (a.op === 'testReset') { if (testReset(a.key)) { await refreshTests(); n++; } continue; }
         if (a.op === 'handled') { let k = 0; for (const e of st.escalations) if (!e.done && e.phone === a.key) { e.done = true; k++; } if (k) { save(); cal.rebuild(); n++; } continue; }
         if (a.op === 'learnDone') { const k = String(a.key || ''); const before = (st.learn || []).length; st.learn = (st.learn || []).filter(x => String(x.ts) !== k && k !== 'all'); if (st.learn.length !== before) { save(); n++; } continue; }
+        if (a.op === 'tone') {                                     // payment reminders' tone for one customer: gentle / normal / firm
+          const t = String(a.text || ''); if (!['gentle', 'normal', 'firm'].includes(t) || !a.key) continue;
+          (st.partyTone ||= {})[a.key] = { tone: t, by: 'you', at: now() }; save(); cal.rebuild(); n++; continue;
+        }
+        if (a.op === 'words') { if (st.partyWords && st.partyWords[a.key]) { delete st.partyWords[a.key]; save(); cal.rebuild(); n++; } continue; }   // stop carrying your lines
         if (a.op === 'leadDone') { const L = st.leads?.[a.key]; if (L) { L.done = true; save(); n++; } continue; }
         if (a.op === 'resume') {
           const key = String(a.key || ''), pid = key.split(':')[1];
@@ -1051,6 +1079,23 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     });
   }
 
+  // For the ERP's Outstanding list: per customer, the last WhatsApp (agent or you) and the next one planned
+  function partyFollow() {
+    const out = {}, v = cal.view, byPhone = new Map((erp?.state.parties || []).map(p => [normPhone(p.phone), p.id]));
+    for (const e of st.log) {
+      if (e.dir !== 'out' || e.test || e.status === 'failed') continue;
+      const pid = e.partyId || byPhone.get(e.phone); if (!pid) continue;
+      const k = e.kind === 'payment' ? 'lastPay' : e.kind === 'sales' ? 'lastSales' : e.manual ? 'lastYou' : null;
+      if (!k || (e.kind !== 'manual' && e.mode !== cfg.mode)) continue;
+      const o = (out[pid] ||= {}); if (!o[k] || o[k].at < e.ts) o[k] = { at: e.ts, text: String(e.text || '').slice(0, 220) };
+    }
+    for (const [pid, n] of Object.entries((v && v.next) || {})) Object.assign((out[pid] ||= {}), { nextPay: n.payment || null, nextSales: n.sales || null });
+    for (const h of (v && v.held) || []) if (h.partyId && h.kind === 'payment') (out[h.partyId] ||= {}).held = h.reason;
+    for (const [pid, why] of Object.entries((v && v.excluded) || {})) if (out[pid] && !out[pid].nextPay && !out[pid].held) out[pid].why = why;
+    for (const o of Object.values(out)) for (const k of ['lastPay', 'lastSales', 'lastYou']) if (o[k]) o[k] = { at: new Date(o[k].at).toISOString(), text: o[k].text };
+    for (const [pid, t] of Object.entries(st.partyTone || {})) if (t.tone && t.tone !== 'normal') (out[pid] ||= {}).tone = t.tone;
+    return out;
+  }
   // sales screens in the app: results, new numbers, replies to learn from, which products are slow / new
   function salesView() {
     const cut = now() - 30 * 86400000;
@@ -1083,5 +1128,5 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     event({ ts: now(), type: 'control', note: `${cmd} from the app` }); save();
   }
 
-  return { refresh, tick, tickStatus, handleInbound, ordersChanged, applyPlanActions, publicPlan: () => { const p = cal.publicView(), tests = st.tests || [], extra = { tests, callList: callList(), ...salesView() }; return p ? { ...p, ...extra } : { v: 2, days: [], ...extra }; }, get calendar() { return cal; }, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
+  return { refresh, tick, tickStatus, handleInbound, ordersChanged, applyPlanActions, publicPlan: () => { const p = cal.publicView(), tests = st.tests || [], extra = { tests, callList: callList(), parties: partyFollow(), ...salesView() }; return p ? { ...p, ...extra } : { v: 2, days: [], ...extra }; }, get calendar() { return cal; }, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
 }

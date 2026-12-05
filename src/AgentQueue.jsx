@@ -37,6 +37,7 @@ export function applyOptimistic(plan, a) {
     d.skipped.push({ ...it, status: o ? 'dropped' : 'skipped', reason: o === 'stop' ? 'Stopped by you' : to ? 'Moved by you to ' + dateShort(to) : 'Skipped by you' });
   }
 
+  else if (a.op === 'move' && (it || sk)) { const x = it || sk, to = String(a.text || '').replace(/^date:/, ''); d.items = d.items.filter(y => y !== x); d.skipped = d.skipped.filter(y => y !== x); d.skipped.push({ ...x, status: 'dropped', reason: 'Rescheduled by you to ' + dateShort(to) }); }
   else if (a.op === 'unskip' && sk && sk.status === 'skipped') { d.skipped = d.skipped.filter(x => x !== sk); d.items.push({ ...sk, status: 'queued', ok: !!d.approvedAt, reason: null }); }
   else if (a.op === 'edit' && it && ['queued', 'review'].includes(it.status) && a.text) { it.text = a.text; it.edited = true; it.status = 'queued'; it.note = null; }
   else if (a.op === 'keep' && it && it.status === 'review') { it.status = 'queued'; it.note = null; }
@@ -97,6 +98,7 @@ export default function AgentQueue({ shadow }) {
   const [sel, setSel] = useState(null);
   const [edit, setEdit] = useState(null);               // { key, text }
   const [skipFor, setSkipFor] = useState(null);         // { key, date } — the skip choices are open for this customer
+  const [moveFor, setMoveFor] = useState(null);         // { key, date } — the reschedule choices are open for this message
   const [showDone, setShowDone] = useState(false);
   const [, bump] = useState(0);
   const pending = useRef([]);                           // my actions not yet confirmed by the agent: { op, key, text, day, at }
@@ -200,6 +202,16 @@ export default function AgentQueue({ shadow }) {
       </div>
       {(i.originLabel || i.movedFrom) && <div style={{ fontSize: 12, color: C.sub, margin: `3px 0 0 ${ind}px` }}>{i.originLabel}{i.movedFrom ? `${i.originLabel ? ' · ' : ''}moved from ${dateShort(i.movedFrom)} (that day was full or closed)` : ''}</div>}
       {infoLine(i) && <div style={{ fontSize: 12, color: C.sub, margin: `2px 0 0 ${ind}px` }}>{infoLine(i)}</div>}
+      {!dim && !past && i.kind === 'payment' && i.tone && <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', margin: `4px 0 0 ${ind}px`, fontSize: 12 }}>
+        <span style={{ color: C.sub }}>Tone for {i.name.split(/[ ,]/)[0]}:</span>
+        {['gentle', 'normal', 'firm'].map(t => <button key={t} onClick={async () => { if (t !== i.tone && await send('tone', i.partyId, t)) toast(`${i.name}: ${t} tone from now on — the message updates in a few seconds`); }}
+          style={{ padding: '2px 10px', borderRadius: 12, cursor: 'pointer', fontFamily: 'inherit', fontSize: 12, border: `1.5px solid ${i.tone === t ? (t === 'firm' ? C.red : t === 'gentle' ? C.green : C.blue) : C.bdr}`, background: i.tone === t ? (t === 'firm' ? C.redSoft : t === 'gentle' ? C.greenSoft || '#F0FDF4' : C.blue + '12') : 'transparent', color: i.tone === t ? C.txt : C.sub, fontWeight: i.tone === t ? 700 : 400 }}>{t === 'gentle' ? 'Gentle' : t === 'normal' ? 'Normal' : 'Firm'}</button>)}
+        {i.toneBy === 'edit' && i.tone === 'firm' && <span style={{ color: C.sub }}>(from the firm words in your edit)</span>}
+      </div>}
+      {!dim && !past && i.kind === 'payment' && i.ownLines && i.ownLines.length > 0 && <div style={{ margin: `4px 0 0 ${ind}px`, fontSize: 12, color: C.sub }}>
+        ✍️ Your lines from your last edit are in this message: {i.ownLines.map((l, k) => <i key={k}>“{l}” </i>)}
+        <button onClick={async () => { if (await send('words', i.partyId)) toast('Your lines will no longer be added for ' + i.name); }} style={{ all: 'unset', cursor: 'pointer', color: C.blue, fontWeight: 600, marginLeft: 4 }}>Stop adding them</button>
+      </div>}
       {!dim && i.chat && <details style={{ margin: `4px 0 0 ${ind}px`, fontSize: 12 }}><summary style={{ cursor: 'pointer', color: C.blue }}>Last conversation ({i.chat.length})</summary>
         {i.chat.map((c, k) => <div key={k} style={{ margin: '3px 0', color: C.sub }}><b style={{ color: C.txt }}>{c.who === 'them' ? i.name.split(/[ ,]/)[0] : c.who === 'you' ? 'You' : 'Agent'}</b>{c.at ? ` · ${new Date(c.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}: {c.text}</div>)}
       </details>}
@@ -220,11 +232,23 @@ export default function AgentQueue({ shadow }) {
       {!editing && !past && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', margin: `8px 0 0 ${ind}px` }}>
         {canAct && <Btn size="sm" variant="secondary" onClick={() => setEdit({ key: i.key, text: i.text })}>Edit message</Btn>}
         {canAct && i.alts && i.alts.winback && <Btn size="sm" variant="secondary" onClick={async () => { if (await send('edit', i.key, i.alts.winback, day.day)) toast('Win-back message set for ' + i.name); }}>Use win-back message</Btn>}
-        {canAct && <Btn size="sm" variant="secondary" onClick={() => setSkipFor(skipFor && skipFor.key === i.key ? null : { key: i.key, date: '' })}>Skip…</Btn>}
+        {(canAct || i.status === 'skipped') && <Btn size="sm" variant="secondary" onClick={() => { setSkipFor(null); setMoveFor(moveFor && moveFor.key === i.key ? null : { key: i.key, date: '' }); }}>📅 Reschedule</Btn>}
+        {canAct && <Btn size="sm" variant="secondary" onClick={() => { setMoveFor(null); setSkipFor(skipFor && skipFor.key === i.key ? null : { key: i.key, date: '' }); }}>Skip…</Btn>}
         {i.status === 'review' && <Btn size="sm" onClick={() => send('keep', i.key, null, day.day)}>Keep my message</Btn>}
         {i.status === 'review' && <Btn size="sm" variant="secondary" onClick={() => send('reset', i.key, null, day.day)}>Use updated message</Btn>}
         {i.status === 'queued' && !i.ok && day.approvedAt && <Btn size="sm" variant="success" onClick={() => send('approveItem', i.key, null, day.day)}>Approve this one</Btn>}
         {i.status === 'skipped' && <Btn size="sm" variant="secondary" onClick={() => send('unskip', i.key, null, day.day)}>Undo skip</Btn>}
+      </div>}
+      {moveFor && moveFor.key === i.key && <div style={{ margin: `8px 0 0 ${ind}px`, padding: 10, border: `1px solid ${C.blue}55`, borderRadius: 8, background: C.blue + '0d' }}>
+        <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>Send {i.name}'s message on another day{i.edited ? ' (your edited text moves with it)' : ''}</div>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          {[[0, 'Today'], [1, 'Tomorrow'], [2, 'In 2 days'], [7, 'In a week']].map(([n, l]) => { const to = addDays(today, n); return to === day.day ? null
+            : <Btn key={n} size="sm" variant="secondary" onClick={async () => { if (await send('move', i.key, 'date:' + to, day.day)) { setMoveFor(null); toast(`Rescheduled to ${dateShort(to)} — approve that day for it to go`); } }}>{l}</Btn>; })}
+          <input type="date" value={moveFor.date} min={today} onChange={e => setMoveFor({ ...moveFor, date: e.target.value })} style={{ padding: '4px 8px', border: `1px solid ${C.bdr}`, borderRadius: 7, fontFamily: 'inherit', fontSize: 12 }} />
+          <Btn size="sm" disabled={!moveFor.date || moveFor.date === day.day || moveFor.date < today} onClick={async () => { if (await send('move', i.key, 'date:' + moveFor.date, day.day)) { setMoveFor(null); toast('Rescheduled to ' + dateShort(moveFor.date) + ' — approve that day for it to go'); } }}>Move to this date</Btn>
+          <Btn size="sm" variant="ghost" onClick={() => setMoveFor(null)}>Cancel</Btn>
+        </div>
+        <div style={{ fontSize: 11, color: C.sub, marginTop: 6 }}>It goes on that day (if the day is full, the next one). After it is sent, their reminders follow the usual pace again.</div>
       </div>}
       {canAct && skipFor && skipFor.key === i.key && <div style={{ margin: `8px 0 0 ${ind}px`, padding: 10, border: `1px solid ${C.bdr}`, borderRadius: 8, background: C.bg }}>
         <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>Skip {i.name} — and then?</div>

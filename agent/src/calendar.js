@@ -24,7 +24,7 @@ import { inr, fmtDate } from './plan.js';
 import { payStage, STAGE_LABEL } from './variants.js';
 import { ist, daysBetween } from './time.js';
 import { normPhone } from './phone.js';
-import { rampLimit } from './policy.js';
+import { rampLimit, checkDraft } from './policy.js';
 
 const DAY = 86400000;
 export const HORIZON = 14;
@@ -126,7 +126,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
     if (f.followUpDate < t0 && !(f.followUpDate === addDays(t0, -1))) continue;   // long past: not sent automatically any more
     const h = holds['sched:' + f.id];
     if (h && h.stop) { held.push({ key: 'sched:' + f.id, kind: f.type, partyId: p.id, name: p.name, reason: 'Scheduled WhatsApp stopped by you', resume: true }); continue; }
-    const on = nextOpen(later(f.followUpDate < t0 ? t0 : f.followUpDate, h && h.until));
+    const on = h && h.on ? nextOpen(later(h.on, t0)) : nextOpen(later(f.followUpDate < t0 ? t0 : f.followUpDate, h && h.until));
     scheduled.push({ f, p, phone, on, movedFrom: on !== f.followUpDate ? f.followUpDate : null });
   }
   const schedOn = {}; for (const s of scheduled) (schedOn[s.p.id + ':' + s.f.type] ||= []).push(s.on);
@@ -146,6 +146,8 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       if (wa) { held.push({ key, kind, partyId: p.id, name: p.name, reason: `Their message of ${fmtDate(ymdOf(wa.ts))} is waiting for your answer (Needs you)`, resume: false }); return null; }
       let note = null;
       if (h && h.until && h.until > due) { due = h.until; setOrigin('moved'); note = (h.why ? h.why + ' — next on ' : 'You moved it to ') + fmtDate(h.until); }
+      // "Reschedule" to an exact day (earlier or later than the rules): holds until the next message of this kind goes out
+      if (h && h.on && !(last[kind] && last[kind] > h.at)) { due = later(h.on, t0); setOrigin('moved'); note = 'You rescheduled it to ' + fmtDate(h.on); }
       if (ch && quiet > 0) {
         const q = addDays(ymdOf(ch.ts), quiet);
         if (q > due) { due = q; note = `Waiting ${quiet} days after the chat on ${fmtDate(ymdOf(ch.ts))} (${ch.who === 'you' ? 'you messaged them' : 'they messaged'})`; if (q > t0) held.push({ key, kind, partyId: p.id, name: p.name, reason: note, until: q, resume: false }); }
@@ -234,6 +236,8 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
     }
   }
   const byParty = new Map(); for (const tr of trackers) if (tr.kind === 'payment') byParty.set(tr.p.id, tr);
+  // the tone you chose for a customer (or that your edits showed), and the lines you added to their last reminder
+  const toneOf = pid => { const t = (st.partyTone || {})[pid], w = (st.partyWords || {})[pid]; return { ...(t && t.tone && t.tone !== 'normal' ? { tone: t.tone } : {}), ...(w && w.lines && w.lines.length ? { ownLines: w.lines } : {}) }; };
 
   const candFor = (tr, d) => {
     const k = shift(d);
@@ -243,7 +247,8 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       return { kind: 'payment', partyId: tr.p.id, name: tr.p.name, phone: tr.phone, balance: tr.bal, overdueAmount: od.reduce((a, b) => a + b.remaining, 0),
         maxOverdueDays: od.length ? Math.max(...od.map(b => b.overdue)) : 0, bills: bills.slice(0, 14), promiseDue: ['followup', 'promise'].includes(tr.origin) ? tr.due : null, lastNote: tr.note,
         day: d, round: tr.statement ? 0 : tr.round || 0, stage: tr.round && !tr.statement ? payStage(tr.ageOn(d), cfg) : 'due', planned: true,
-        ...(tr.statement ? { statement: tr.statement } : {}), ...(tr.origin === 'promise' && tr.promised ? { promised: tr.promised } : {}), ...(tr.good ? { goodPayer: true } : {}) };
+        ...(tr.statement ? { statement: tr.statement } : {}), ...(tr.origin === 'promise' && tr.promised ? { promised: tr.promised } : {}), ...(tr.good ? { goodPayer: true } : {}),
+        ...toneOf(tr.p.id) };
     }
     const lp = tr.lp !== undefined ? tr.lp : lastSale[tr.p.id];
     const base = { kind: 'sales', partyId: tr.p.id, name: tr.p.name, phone: tr.phone, daysSince: lp ? daysBetween(lp, d) : null, lastSaleDate: lp, lastItem: tr.prof ? tr.prof.lastItem || '' : lastItem[tr.p.id] || '', lastNote: tr.note, round: tr.round || 0, tpl: tr.tpl || 'lapsed', day: d };
@@ -345,10 +350,15 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
     out.push(day);
   }
   const seenHeld = new Set(), heldList = held.filter(h => { const k = h.partyId + '|' + (h.resume ? h.key : h.reason); if (seenHeld.has(k)) return false; seenHeld.add(k); return true; });
-  return { t0, days: out, excluded, placed, held: heldList, brokenPromises };
+  const next = {};                                            // partyId → { payment, sales }: the next day a message is planned
+  for (const D of out) for (const i of D.items) if (i.status !== 'sent' && (i.kind === 'payment' || i.kind === 'sales')) { const n = (next[i.partyId] ||= {}); n[i.kind] ||= D.day; }
+  for (const tr of trackers) { if (tr.statement || tr.newItem) continue; const n = (next[tr.p.id] ||= {}); if (!n[tr.kind] && tr.due) n[tr.kind] = tr.due; }
+  return { t0, days: out, excluded, placed, held: heldList, brokenPromises, next };
 }
 
 const ORIGIN = { overdue: 'First reminder (bill just became due)', repeat: 'Reminder', afterPayment: '15 days after their last payment', followup: 'Follow-up date you set', promise: 'The day the customer promised to pay', monthly: 'Monthly statement', intro: 'Introduction (never bought from us)', newArrival: 'New arrival in a category they buy', sales: 'Sales check-in', scheduled: 'Scheduled WhatsApp', moved: 'Moved here by you' };
+
+export const FIRM_WORDS = /\b(turant|fauran|aaj hi|immediately|urgent|jaldi se jaldi|last reminder|last time|last baar|aakhri|akhri|antim|legal|court|notice|maal band|maal rok\w*|supply band|supply rok\w*|band kar\w*|warna|otherwise|strict|serious|bahut ho gaya|kitni baar|kai baar|no more)\b/i;
 
 const ordinal = n => n + (n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 === 2 && n % 100 !== 12 ? 'nd' : n % 10 === 3 && n % 100 !== 13 ? 'rd' : 'th');
 
@@ -359,11 +369,32 @@ export function createCalendar({ cfg, st, save, event, brain, now, getErp, getBo
   const ovOf = d => (st.cal.days[d] ||= {});
   const preview = cand => { try { return brain.templateOutreach(cand); } catch { return ''; } };
 
+  // Your edit of a payment reminder teaches the agent about this customer: lines you added are carried into their next
+  // reminders (figures kept up to date), and firm words ("turant", "aakhri baar", "maal rokna padega"…) set a firm tone.
+  function learnFromEdit(it, text) {
+    const c = it.cand, auto = preview({ ...c, ownLines: null });
+    const norm = l => l.replace(/\s+/g, ' ').trim().toLowerCase();
+    const autoSet = new Set(auto.split('\n').map(norm));
+    const money = [[inr(c.balance), '{amount}'], [inr(c.overdueAmount), '{overdue}']].filter(([a]) => a !== '₹0');
+    const lines = [];
+    for (const raw of text.split('\n')) {
+      const l = raw.trim(), n = norm(l);
+      if (!l || autoSet.has(n) || /^[•*-]\s/.test(l) || /^—\s*pratik/i.test(l) || /^(namaste|namaskar|bhaiya namaste|ram ram|jai shree ram)\b[^a-z]*(bhaiya|ji|sir)?[^a-z]*$/i.test(l)) continue;
+      let x = l; for (const [a, b] of money) x = x.split(a).join(b);
+      if (/₹\s*\d/.test(x) || /\b\d{1,2}\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b|\b\d{1,2}[\/.-]\d{1,2}\b|\b(aaj|kal|parso|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i.test(x)) continue;   // other amounts / dates go stale
+      if (!checkDraft(x.replace(/\{\w+\}/g, ''), { balance: 0, overdueAmount: 0, bills: [] }).ok) continue;   // a word the agent never sends on its own
+      lines.push(x.slice(0, 200));
+    }
+    (st.partyWords ||= {})[c.partyId] = { lines: lines.slice(0, 3), at: now() };
+    const t = (st.partyTone ||= {})[c.partyId];
+    if (FIRM_WORDS.test(text) && !(t && t.by === 'you')) st.partyTone[c.partyId] = { tone: 'firm', by: 'edit', at: now() };
+  }
+
   function rebuild() {
     const erp = getErp(); if (!erp) return view;
     const t0 = ist(now()).ymd;
     for (const d of Object.keys(st.cal.days)) if (d < addDays(t0, -3)) delete st.cal.days[d];
-    for (const [k, h] of Object.entries(st.holds || {})) if (h.until && h.until < addDays(t0, -30)) delete st.holds[k];
+    for (const [k, h] of Object.entries(st.holds || {})) if ((h.until || h.on) && (h.until || h.on) < addDays(t0, -30)) delete st.holds[k];
     const p = project({ erp, cfg, st, nowTs: now(), overrides: st.cal.days, book: getBook() });
     for (const day of p.days) {
       const ov = st.cal.days[day.day] || {}, snap = ov.snap || {}, edits = ov.edits || {}, okKeys = new Set(ov.okKeys || []);
@@ -437,11 +468,22 @@ export function createCalendar({ cfg, st, save, event, brain, now, getErp, getBo
         if (until) { holds[it.key] = { until, at: now() }; log('skipped', 'Moved by you to ' + fmtDate(until)); break; }
         (ov.skips ||= {})[it.key] = true; log('skipped', 'Skipped by you on ' + fmtDate(a.day)); break;
       }
+      case 'move': {                                                // reschedule this message to an exact day (earlier or later); your edit moves with it
+        if (!it || !['queued', 'review', 'skipped'].includes(it.status)) return false;
+        const to = String(a.text || '').replace(/^date:/, '');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(to) || to < ist(now()).ymd || to === a.day) return false;
+        (st.holds ||= {})[it.key] = { on: to, at: now(), why: 'Rescheduled by you' };
+        if (ov.skips) delete ov.skips[it.key];
+        if (ov.edits && ov.edits[it.key]) { const tov = ovOf(to); (tov.edits ||= {})[it.key] = ov.edits[it.key]; delete ov.edits[it.key]; }
+        log('moved', 'Rescheduled by you to ' + fmtDate(to)); break;
+      }
       case 'unskip': if (!ov.skips || !ov.skips[a.key]) return false; delete ov.skips[a.key]; log('restored', 'Skip undone'); break;
       case 'edit': {
         const text = String(a.text || '').trim();
         if (!it || !['queued', 'review'].includes(it.status) || !text || text.length > 1000) return false;
-        (ov.edits ||= {})[it.key] = { text, amountSig: it.amountSig }; log('edited', 'Message edited by you'); break;
+        (ov.edits ||= {})[it.key] = { text, amountSig: it.amountSig }; log('edited', 'Message edited by you');
+        if (it.kind === 'payment' && it.cand) learnFromEdit(it, text);
+        break;
       }
       case 'keep': if (!it || it.status !== 'review' || !ov.edits?.[it.key]) return false; ov.edits[it.key].amountSig = it.amountSig; break;
       case 'reset': if (!ov.edits || !ov.edits[a.key]) return false; delete ov.edits[a.key]; break;
@@ -458,7 +500,8 @@ export function createCalendar({ cfg, st, save, event, brain, now, getErp, getBo
     const v = view; if (!v) return null;
     const pub = i => ({ key: i.key, kind: i.kind, partyId: i.partyId, name: i.name, text: i.text, edited: !!i.edited, ok: !!i.ok, status: i.status, reason: i.reason || null, chat: i.chat && i.chat.length ? i.chat : null,
       tag: i.tag || null, note: i.note || null, info: i.info || null, media: i.cand?.media || null, alts: i.alts || null, tpl: i.cand?.tpl || null, origin: i.origin || null, originLabel: i.originLabel || null, movedFrom: i.movedFrom || null,
-      sentAt: i.sentAt ? new Date(i.sentAt).toISOString() : null });
+      sentAt: i.sentAt ? new Date(i.sentAt).toISOString() : null,
+      ...(i.kind === 'payment' && i.partyId ? { tone: ((st.partyTone || {})[i.partyId] || {}).tone || 'normal', toneBy: ((st.partyTone || {})[i.partyId] || {}).by || null, ownLines: ((st.partyWords || {})[i.partyId] || {}).lines || null } : {}) });
     return { v: 2, today: v.t0, mode: cfg.mode, days: v.days.map(d => ({ day: d.day, off: d.off, closed: d.closed, limit: d.limit, approvedAt: d.approvedAt ? new Date(d.approvedAt).toISOString() : null, items: d.items.map(pub), skipped: d.skipped.map(pub) })),
       held: (v.held || []).map(h => ({ key: h.key, kind: h.kind, partyId: h.partyId, name: h.name, reason: h.reason, until: h.until || null, resume: !!h.resume })) };
   };

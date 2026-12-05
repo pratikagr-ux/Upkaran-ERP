@@ -1106,6 +1106,33 @@ await t('Hindi words: "Kanker de hu" = paid (you are told, no reply), "dusre ka 
   r = await b.agent.handleInbound({ phone: '919811100004', text: 'ye bill dusre ka hai', ts: b.clock.t }); ok(b.store.st.wrongNumbers.O, 'stopped until fixed');
   r = await b.agent.handleInbound({ phone: '919811100006', text: 'पेमेंट दे दिया है', ts: b.clock.t }); ok(r.escalated, 'Devanagari'); eq(toP(b, '919811100006').length, 0);
 });
+// ── reschedule, tone, your words; the Outstanding list's per-party facts
+await t('reschedule: a message moves to another day (later, or earlier than the rules), with your edit', async () => {
+  const b = await planBuild();
+  await act(b, 'edit', keyOf(b, 'Alpha Traders'), 'Bhaiya payment kar dijiye — Pratik'); await act(b, 'move', keyOf(b, 'Alpha Traders'), 'date:2026-12-10');
+  ok(!names(b).includes('Alpha Traders'), 'gone from today'); const a = item(b, 'Alpha Traders', '2026-12-10'); ok(a && a.edited && /Bhaiya payment kar dijiye/.test(a.text), JSON.stringify(a && a.text));
+  ok(!item(b, 'Epsilon Promised', '2026-12-10')); const k = 'payment:E';
+  await b.agent.applyPlanActions([{ op: 'move', key: k, text: 'date:2026-12-10', day: '2026-12-21' }]);
+  ok(item(b, 'Epsilon Promised', '2026-12-10'), 'earlier than its follow-up date'); ok(!item(b, 'Epsilon Promised', '2026-12-21') || item(b, 'Epsilon Promised', '2026-12-21').status === 'dropped');
+  eq((await b.agent.applyPlanActions([{ op: 'move', key: k, text: 'date:2026-12-01', day: '2026-12-10' }])), 0, 'not into the past');
+});
+await t('tone: Firm for a customer → firm wording; firm words in your edit set it, and your added line is carried (with new figures) into the next reminder', async () => {
+  const b = await planBuild();
+  await b.agent.applyPlanActions([{ op: 'tone', key: 'G', text: 'firm' }]);
+  const g = item(b, 'Eta Both'); ok(/Kai baar yaad dila chuke|aage ka maal|aakhri/.test(g.text), g.text); ok(!/naya order/i.test(g.text), 'no "naya order" line in a firm reminder');
+  eq(b.agent.publicPlan().days[0].items.find(i => i.partyId === 'G').tone, 'firm');
+  const a = item(b, 'Alpha Traders'), amt = a.text.match(/₹[\d,]+/)[0];
+  await act(b, 'edit', a.key, a.text.replace(/\n/, `\nBhaiya ${amt} bahut din se ruka hai, ab turant clear kijiye.\n`));
+  eq(b.store.st.partyTone.A.tone, 'firm'); eq(b.store.st.partyTone.A.by, 'edit'); eq(b.store.st.partyWords.A.lines, ['Bhaiya {amount} bahut din se ruka hai, ab turant clear kijiye.']);
+  const next = item(b, 'Alpha Traders', '2026-12-12'); ok(next && next.text.includes(`Bhaiya ${amt} bahut din se ruka hai, ab turant clear kijiye.`), next && next.text);
+  await b.agent.applyPlanActions([{ op: 'words', key: 'A' }]); ok(!item(b, 'Alpha Traders', '2026-12-12').text.includes('bahut din se ruka'), 'stop adding them');
+  await b.agent.applyPlanActions([{ op: 'tone', key: 'A', text: 'normal' }]); eq(b.store.st.partyTone.A.by, 'you');
+});
+await t('Outstanding list facts: last reminder sent and the next one planned, per customer', async () => {
+  const b = await planBuild(); await act(b, 'approve'); await b.agent.tick();
+  const P = b.agent.publicPlan().parties; ok(P.A.lastPay && P.A.lastPay.at && /Alpha|₹/.test(P.A.lastPay.text), JSON.stringify(P.A)); eq(P.A.nextPay, '2026-12-12', 'next after today');
+  eq(P.E.nextPay, '2026-12-21'); ok(!P.D, 'no supplier');
+});
 // ── sales orders: typed free-style, sent to the dispatch group; bill + bilty photos tracked
 const { parseOrderText, orderReady } = await import('../../src/orderText.mjs');
 await t('order text: party from the first line, items with qty / peti / rate, unclear lines listed', () => {
@@ -1170,6 +1197,29 @@ await t('"message yourself": follow-up and note go into the ERP; payment is read
   r = await me('hold old om till ' + '15 ' + ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'][+addDays(TODAY, 20).slice(5, 7) - 1]); eq(r.action, 'self-hold'); ok(b.store.st.holds['payment:O'].until && b.store.st.holds['sales:O'].until);
   r = await me('stop old om'); ok(b.store.st.holds['payment:O'].stop); r = await me('unhold old om'); ok(!b.store.st.holds['payment:O']);
   r = await me('help'); ok(/follow up/.test(last()) && /mm 5000/.test(last()), last());
+});
+await t('photos in price order (cheapest first); you typing "Showing all models of gas stove 👇" in a customer chat sends them; a question or a payment talk does not', async () => {
+  const b = await fetchStub(() => sBuild({}, sRows({ g2: { sale: 1000 } })));
+  const book = b.agent.salesBook ? b.agent.salesBook() : null;
+  let r = await fetchStub(() => b.agent.handleInbound({ phone: '919811100001', text: 'Showing all models of gas stove 👇', ts: b.clock.t, fromMe: true }));
+  const cards = b.store.st.log.filter(e => e.phone === '919811100001' && e.kind === 'card').map(e => e.itemId); eq(cards, ['G2', 'G1'], 'cheapest first');
+  const n = b.store.st.log.filter(e => e.kind === 'card').length;
+  await fetchStub(() => b.agent.handleInbound({ phone: '919811100004', text: 'dekhiye gas stove ka payment kab tak', ts: b.clock.t, fromMe: true }));
+  await fetchStub(() => b.agent.handleInbound({ phone: '919811100004', text: 'gas stove ki photo chahiye?', ts: b.clock.t, fromMe: true }));
+  eq(b.store.st.log.filter(e => e.kind === 'card').length, n, 'nothing sent');
+  await fetchStub(() => b.agent.handleInbound({ phone: '919811100004', text: '#cooker', ts: b.clock.t, fromMe: true })); eq(b.store.st.log.filter(e => e.phone === '919811100004' && e.kind === 'card').map(e => e.itemId), ['C1']);
+});
+const { buyerGroups, stripRates } = await import('../../src/agentRules.mjs');
+await t('Status audiences: lighter buyers / other products, minus people you untick, plus numbers you add; daily captions without rates', async () => {
+  const R = sRows()(), S = { parties: R['data:parties'], sales: R['data:sales'], items: R['data:items'] }, g = buyerGroups(S, { todayYmd: TODAY });
+  const ctx = { groups: g, audiences: { lighter: { exclude: [], extra: [{ phone: '919700000001', name: 'New Shop' }] }, main: { exclude: ['919811100004'], extra: [] } } };
+  eq(audienceParties(S.parties, { set: 'lighter' }, [], ctx).map(p => p.name), ['Lighter Kamal', 'New Shop']);
+  const main = audienceParties(S.parties, { set: 'main' }, [], ctx).map(p => p.name); ok(!main.includes('Lighter Kamal') && !main.includes('Old Om') && main.includes('Regular Ramesh'), JSON.stringify(main));
+  const b = await build({ cfg: cfgBase({ mode: 'live' }), rowsFn: sRows() }); b.agent.applySettings({ statusAudiences: ctx.audiences });
+  const { cloud } = fakePosts([{ audience: { set: 'lighter' } }]); await b.agent.tickStatus(cloud, async () => okImg());
+  eq(b.transport.statuses[0].jids.sort(), ['919700000001@s.whatsapp.net', '919811100002@s.whatsapp.net']);
+  eq(stripRates('*GAS STOVE*\n🔥 Mini\n\n💰 Rate\n⚙️ Plating Top : ₹500/-\n⚙️ Brass Top : ₹550/-'), '*GAS STOVE*\n🔥 Mini\n\n⚙️ Plating Top\n⚙️ Brass Top');
+  eq(stripRates('🔥 2 Burner\n💰 Rate: ₹725/-'), '🔥 2 Burner'); eq(stripRates('✨ Cookstar\n1️⃣ 2L – 💰 ₹475/-'), '✨ Cookstar\n1️⃣ 2L');
 });
 await t('a Sales Order made in the app goes to the dispatch group once; existing orders are not re-sent; a missing group is reported to you', async () => {
   let orders = [{ id: 'O0', date: TODAY, partyId: 'R', partyName: 'Regular Ramesh', items: [{ itemId: 'G1', itemName: 'Butterfly', qty: 1, rate: 2400 }], total: 2400, status: 'pending', createdAt: new Date(TUE_11 - 3600e3).toISOString() }];
