@@ -5,6 +5,7 @@ import { openState } from '../src/agentState.js';
 import { createAgent } from '../src/agent.js';
 import { isPostDue } from '../src/cloud.js';
 import { project, addDays } from '../src/calendar.js';
+import { createSalesBook } from '../src/sales.js';
 import { PAYMENT_VARIANTS } from '../src/variants.js';
 import { createBrain } from '../src/brain.js';
 import { createFakeTransport } from '../src/transport/fake.js';
@@ -1011,6 +1012,28 @@ await t('payment priority: promise day first; fresh overdue money before 90+ day
 await t('sales priority: lighter customers, then lapsed (under 90 days before 90+), introductions last', async () => {
   const b = await sBuild({ maxNewPerDay: 4, rampStart: 4, salesSharePct: 100 });
   eq(calDay(b).items.filter(i => i.kind === 'sales').map(i => i.name), ['Lighter Kamal', 'Old Om', 'Winback Wasim', 'New Naresh']);
+});
+
+// ── variant groups
+const grpRows = () => { const r = sRows({ sales: [sl('o2', 'O', 40, 'SR3', '3ltr Sunrise Handi', 650)] })();
+  const g = { waGroup: 'Sunrise Pressure Cooker' };
+  r['data:items'].push(card('SR2', 'Pressure Cooker', '2ltr Sunrise Chiku', 500, { ...g, waDesc: 'ISI mark, 5 saal guarantee' }), card('SR3', 'Pressure Cooker', '3ltr Sunrise Handi', 675, { ...g, waOn: false, photos: [], stock: 9 }),
+    card('SR5', 'Pressure Cooker', '5ltr Sunrise Chiku Induction', 830, { ...g, waOn: false, photos: [], stock: 0 }));
+  return r; };
+await t('variant groups: one card for the group — one photo, every variant in stock with the customer\'s own rate', async () => {
+  const b = await sBuild({}, grpRows); const ph = '919811100004', inb = text => fetchStub(() => b.agent.handleInbound({ phone: ph, text, ts: b.clock.t }));
+  let r = await inb('sunrise cooker 3 ltr'); eq(r.intent, 'product'); let imgs = toP(b, ph).filter(x => x.image);
+  eq(imgs.length, 1, 'one photo for the whole group'); const c = imgs[0].text;
+  ok(/\*Sunrise Pressure Cooker\*/.test(c) && /ISI mark/.test(c), c); ok(/2 ltr Chiku – ₹500/.test(c) && /3 ltr Handi – ₹650/.test(c), 'list rate, and his own last rate: ' + c); ok(!/5 ltr/.test(c), 'out of stock variant left out');
+  r = await inb('cooker dikhao'); eq(r.intent, 'category'); imgs = toP(b, ph).filter(x => x.image); ok(imgs.length === 2 && /Hawkins/.test(imgs[1].text), 'the group already shown is not sent again: ' + imgs.map(x => x.text.split('\n')[0]).join());
+});
+await t('variant groups: bought any variant = bought the group (not recommended again); new numbers see the sizes without rates', async () => {
+  const erp = await loadErp(grpRows()), cfg = cfgBase(SP), book = createSalesBook({ erp, cfg, sales: sanitizeSales({}), todayYmd: TODAY });
+  const grp = book.cardsIn('Pressure Cooker').find(x => x.group); ok(grp && grp.id === 'g:sunrise-pressure-cooker', 'group card ready via its main item');
+  const om = book.profile(erp.state.parties.find(p => p.id === 'O')); ok(book.bought(om, grp), 'Om bought the 3 ltr'); ok(!book.recommendFor(om, new Set([])) || book.recommendFor(om).id !== grp.id);
+  const ram = book.profile(erp.state.parties.find(p => p.id === 'R')); ok(!book.bought(ram, grp));
+  const t0 = book.cardText(grp, null); ok(/• 2 ltr Chiku\n• 3 ltr Handi/.test(t0) && !/₹/.test(t0), t0);
+  eq(book.ratesOf(book.rateFor(om, grp)), [500, 650]);
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -220,7 +220,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
     // ── new arrivals: to customers who buy that category, within its 14 days (takes the place of their next check-in)
     if (book && prof && salesTr) for (const it of book.newArrivals()) {
       const key = `new:${it.id}:${p.id}`;
-      if (!prof.cats.includes(it.cat) || prof.bought.has(it.id) || newSent.has(key)) continue;
+      if (!prof.cats.includes(it.cat) || book.bought(prof, it) || newSent.has(key)) continue;
       let nd = t0; for (const k of ['sales', 'payment']) if (last[k]) nd = later(nd, addDays(ymdOf(last[k]), 5));
       if (ch && quiet > 0) nd = later(nd, addDays(ymdOf(ch.ts), quiet));
       if (nd > it.waNewUntil) continue;
@@ -243,7 +243,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
     const lp = tr.lp !== undefined ? tr.lp : lastSale[tr.p.id];
     const base = { kind: 'sales', partyId: tr.p.id, name: tr.p.name, phone: tr.phone, daysSince: lp ? daysBetween(lp, d) : null, lastSaleDate: lp, lastItem: (tr.prof && tr.prof.lastItem) || lastItem[tr.p.id] || '', lastNote: tr.note, round: tr.round || 0, tpl: tr.tpl || 'lapsed', day: d };
     if (!book || !tr.prof) return base;
-    const card = it => { const r = book.rateFor(tr.prof, it); return { itemId: it.id, cat: it.cat, rate: r, rates: r ? [r] : [], media: it.photos[0] }; };
+    const card = it => { const r = book.rateFor(tr.prof, it); return { itemId: it.id, cat: it.cat, rate: r, rates: book.ratesOf(r), media: it.photos[0] }; };
     if (tr.newItem) return { ...base, tpl: 'newArrival', ...card(tr.newItem) };
     if (tr.prof.regular && !['intro', 'lighter'].includes(tr.tpl)) {                 // regular buyers: a product they haven't bought
       const seen = (st.salesShown || {})[tr.p.id] || {}, avoid = new Set([...tr.shown, ...Object.keys(seen).filter(id => daysBetween(seen[id], d) < 60)]);

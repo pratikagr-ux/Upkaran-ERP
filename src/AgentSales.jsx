@@ -14,7 +14,7 @@ import { state, save } from './store.js';
 import { Btn, Badge, useIsMobile } from './App.jsx';
 import { shrinkImage } from './AgentPosts.jsx';
 import { DEFAULT_AUDIENCE, sanitizeSettings } from './agentRules.mjs';
-import { DEFAULT_SALES_TEMPLATES, SALES_TEMPLATE_LABELS, fillT, displayName } from './salesKit.mjs';
+import { DEFAULT_SALES_TEMPLATES, SALES_TEMPLATE_LABELS, fillT, displayName, cardUnits, variantLabel, variantLines } from './salesKit.mjs';
 
 const card = { background: C.surf, border: `1px solid ${C.bdr}`, borderRadius: 10, padding: 16, marginBottom: 14 };
 const inp = { padding: '7px 9px', border: `1px solid ${C.bdr}`, borderRadius: 7, fontFamily: 'inherit', fontSize: 13, boxSizing: 'border-box' };
@@ -29,26 +29,36 @@ function lastSoldMap() {
   for (const s of state.sales || []) { if (s.type === 'return') continue; for (const l of s.items || []) if (l.itemId && (!m[l.itemId] || s.date > m[l.itemId])) m[l.itemId] = s.date; }
   return m;
 }
-export const isSlow = (it, last, slowDays = 60) => (it.stock || 0) >= Math.max(5, it.peti || 0) && !(last[it.id] && daysSince(last[it.id]) < slowDays) && !(it.lastPurchDate && daysSince(it.lastPurchDate) < slowDays);
-export const isReady = it => !!(it.waOn && (it.photos || []).length && (it.stock || 0) > 0);
+const slowOne = (it, last, slowDays) => (it.stock || 0) >= Math.max(5, it.peti || 0) && !(last[it.id] && daysSince(last[it.id]) < slowDays) && !(it.lastPurchDate && daysSince(it.lastPurchDate) < slowDays);
+export const isSlow = (it, last, slowDays = 60) => it.group ? it.members.some(m => slowOne(m, last, slowDays)) : slowOne(it, last, slowDays);
+export const isReady = it => !!(it.waOn && (it.photos || []).length && (it.group ? it.variants.length > 0 : (it.stock || 0) > 0));
+const captionOf = (it, f) => fillT(DEFAULT_SALES_TEMPLATES.card, { itemName: f && f.waGroup ? f.waGroup : displayName(it), desc: f ? f.waDesc : it.waDesc || '',
+  rateLine: it.group ? '\n' + variantLines((f ? f.waRate : it.waRate !== false) ? it.variants.map(v => ({ name: variantLabel(v, it.name), rate: +v.sale || null })).filter(x => x.rate) : null, it)
+    : (f ? f.waRate : it.waRate !== false) && it.sale ? `\nRate: ${inr(it.sale)}` : '' }).trim();
 
 // ── Product cards ─────────────────────────────────────────────────────────────────────────────────────────────
 export function ProductCards({ toast, slowDays = 60 }) {
   const mobile = useIsMobile();
   const [open, setOpen] = useState(false), [cat, setCat] = useState(''), [edit, setEdit] = useState(null), [f, setF] = useState(null), [busy, setBusy] = useState(false), [q, setQ] = useState('');
   const [, bump] = useState(0);
-  const items = (state.items || []).filter(it => it.active !== false);
+  const items = (state.items || []).filter(it => it.active !== false), units = cardUnits(items);
+  const groupNames = [...new Set(items.map(it => String(it.waGroup || '').trim()).filter(Boolean))];
   const last = useMemo(lastSoldMap, [state.sales.length]);     // eslint-disable-line react-hooks/exhaustive-deps
   const cats = [...new Set(items.map(it => it.cat || 'Other'))];
   const shownCat = cat || cats[0] || '';
-  const list = items.filter(it => (it.cat || 'Other') === shownCat && (!q || displayName(it).toLowerCase().includes(q.toLowerCase())))
+  const hit = it => !q || [displayName(it), ...(it.members || []).map(displayName)].some(n => n.toLowerCase().includes(q.toLowerCase()));
+  const list = units.filter(it => (it.cat || 'Other') === shownCat && hit(it))
     .sort((a, b) => ((b.stock || 0) > 0) - ((a.stock || 0) > 0) || displayName(a).localeCompare(displayName(b)));
-  const ready = items.filter(isReady).length;
-  const start = it => { setEdit(it.id); setF({ photos: [...(it.photos || [])], waDesc: it.waDesc ?? draftDesc(it), waRate: it.waRate !== false, waOn: !!it.waOn, waAlias: it.waAlias || '', waNewUntil: it.waNewUntil || '' }); };
-  const store = (id, patch) => { state.items = state.items.map(x => x.id === id ? { ...x, ...patch } : x); save.items(); bump(n => n + 1); };
-  const saveCard = () => {
+  const ready = units.filter(isReady).length;
+  // editing a group edits its main item (the one whose photo is used); the group name is kept on every variant
+  const leadOf = it => it.group ? it.lead : it;
+  const start = it => { const L = leadOf(it); setEdit(it.id); setF({ photos: [...(L.photos || [])], waDesc: L.waDesc ?? draftDesc(L), waRate: L.waRate !== false, waOn: !!L.waOn, waAlias: L.waAlias || '', waNewUntil: L.waNewUntil || '', waGroup: String(L.waGroup || '').trim() }); };
+  const store = (ids, patch) => { const set = new Set([].concat(ids)); state.items = state.items.map(x => set.has(x.id) ? { ...x, ...patch } : x); save.items(); bump(n => n + 1); };
+  const saveCard = it => {
     if (f.waOn && !f.photos.length) { toast('Add a photo first — a card without a photo is not sent', 'error'); return; }
-    store(edit, { photos: f.photos, waDesc: f.waDesc.trim(), waRate: f.waRate, waOn: f.waOn, waAlias: f.waAlias.trim(), waNewUntil: f.waNewUntil || undefined });
+    const L = leadOf(it), g = f.waGroup.trim();
+    store(L.id, { photos: f.photos, waDesc: f.waDesc.trim(), waRate: f.waRate, waOn: f.waOn, waAlias: f.waAlias.trim(), waNewUntil: f.waNewUntil || undefined, waGroup: g || undefined });
+    if (it.group && g !== it.name) store(it.memberIds.filter(id => id !== L.id), { waGroup: g || undefined });   // renamed / ungrouped: all variants follow
     toast(f.waOn ? 'Saved — ready for WhatsApp' : 'Saved (not sent on WhatsApp until you tick "Ready")'); setEdit(null);
   };
   const addPhoto = async e => {
@@ -60,8 +70,8 @@ export function ProductCards({ toast, slowDays = 60 }) {
   };
   const postStatus = async it => {
     const s = await DB.getSession(); if (!s) { toast('Sign in again first', 'error'); return; }
-    const caption = fillT(DEFAULT_SALES_TEMPLATES.card, { itemName: displayName(it), desc: it.waDesc || '', rateLine: '' }).trim();
-    const { error } = await supabase.from('agent_posts').insert({ user_id: s.user.id, caption, image_url: it.photos[0], item_id: it.id, audience: DEFAULT_AUDIENCE, status: 'draft' });
+    const caption = fillT(DEFAULT_SALES_TEMPLATES.card, { itemName: displayName(it), desc: it.waDesc || '', rateLine: it.group ? '\n' + variantLines(null, it) : '' }).trim();
+    const { error } = await supabase.from('agent_posts').insert({ user_id: s.user.id, caption, image_url: it.photos[0], item_id: leadOf(it).id, audience: DEFAULT_AUDIENCE, status: 'draft' });
     toast(error ? error.message : 'Status post drafted — approve it under Status posts', error ? 'error' : undefined);
   };
 
@@ -72,7 +82,7 @@ export function ProductCards({ toast, slowDays = 60 }) {
     {open && <div style={{ marginTop: 10 }}>
       <div style={{ fontSize: 12, color: C.sub, marginBottom: 10 }}>What the agent sends when a customer asks for a category or a product, and in recommendations. Only cards marked <b>Ready</b>, with a photo and in stock, are sent. Rates: a customer sees the rate they last paid for that item (or your sale rate); new numbers never see rates.</div>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
-        {cats.map(c => { const n = items.filter(it => (it.cat || 'Other') === c), r = n.filter(isReady).length;
+        {cats.map(c => { const n = units.filter(it => (it.cat || 'Other') === c), r = n.filter(isReady).length;
           return <button key={c} onClick={() => { setCat(c); setEdit(null); }} style={{ padding: '5px 10px', borderRadius: 14, border: `1px solid ${c === shownCat ? C.blue : C.bdr}`, background: c === shownCat ? C.blueSoft : '#fff', color: c === shownCat ? C.blue : C.txt, fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>{c} <span style={{ color: C.sub }}>{r}/{n.length}</span></button>; })}
         <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search…" style={{ ...inp, width: 130 }} />
       </div>
@@ -82,8 +92,8 @@ export function ProductCards({ toast, slowDays = 60 }) {
             <div style={{ width: 44, height: 44, borderRadius: 7, background: C.bg, overflow: 'hidden', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 10, color: C.sub }}>
               {(it.photos || [])[0] ? <img src={it.photos[0]} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : 'no photo'}</div>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontWeight: 700, fontSize: 13 }}>{displayName(it)} {isReady(it) ? <Badge v="Ready" color="green" /> : it.waOn ? <Badge v={(it.stock || 0) > 0 ? 'Needs a photo' : 'Out of stock'} color="amber" /> : null} {slow && <Badge v="Slow stock" color="amber" />} {fresh && <Badge v="New arrival" color="blue" />}</div>
-              <div style={{ fontSize: 11, color: C.sub }}>Stock {it.stock || 0} · Rate {inr(it.sale)}{last[it.id] ? ` · last sold ${daysSince(last[it.id])} days ago` : ' · not sold in the app yet'}</div>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>{displayName(it)} {it.group && <Badge v={`${it.members.length} variants · ${it.variants.length} in stock`} color="blue" />} {isReady(it) ? <Badge v="Ready" color="green" /> : it.waOn ? <Badge v={(it.stock || 0) > 0 ? 'Needs a photo' : 'Out of stock'} color="amber" /> : null} {slow && <Badge v="Slow stock" color="amber" />} {fresh && <Badge v="New arrival" color="blue" />}</div>
+              <div style={{ fontSize: 11, color: C.sub }}>{it.group ? `Stock ${it.stock || 0} · from ${inr(it.sale)}` : <>Stock {it.stock || 0} · Rate {inr(it.sale)}{last[it.id] ? ` · last sold ${daysSince(last[it.id])} days ago` : ' · not sold in the app yet'}</>}</div>
             </div>
             {edit !== it.id && <Btn size="sm" variant="secondary" onClick={() => start(it)}>{it.waOn ? 'Edit' : 'Make card'}</Btn>}
           </div>
@@ -100,18 +110,28 @@ export function ProductCards({ toast, slowDays = 60 }) {
             <textarea value={f.waDesc} rows={3} maxLength={400} onChange={e => setF(x => ({ ...x, waDesc: e.target.value }))} style={{ ...inp, width: '100%', resize: 'vertical' }} placeholder="e.g. Toughened glass top, 2 brass burners, 2 saal warranty" />
             <div style={{ fontSize: 11, color: C.sub, margin: '8px 0 3px' }}>Other names customers use for it (comma separated) — helps match "woh steel wala"</div>
             <input value={f.waAlias} maxLength={200} onChange={e => setF(x => ({ ...x, waAlias: e.target.value }))} style={{ ...inp, width: '100%' }} placeholder="e.g. 2 burner glass, butterfly glass" />
+            <div style={{ fontSize: 11, color: C.sub, margin: '8px 0 3px' }}>Variant group — items with the same group name share ONE card: this photo and description, and every size / type in stock listed with its rate</div>
+            <input value={f.waGroup} maxLength={60} list="wa-groups" onChange={e => setF(x => ({ ...x, waGroup: e.target.value }))} style={{ ...inp, width: '100%' }} placeholder="e.g. Sunrise Pressure Cooker (leave empty for a card of its own)" />
+            <datalist id="wa-groups">{groupNames.map(g => <option key={g} value={g} />)}</datalist>
+            {it.group && <div style={{ marginTop: 8, fontSize: 12 }}>
+              <div style={{ color: C.sub, fontSize: 11, marginBottom: 3 }}>Variants in this group</div>
+              {it.members.map(m => <div key={m.id} style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '2px 0' }}>
+                <span style={{ flex: 1 }}>{displayName(m)}</span><span style={{ color: (m.stock || 0) > 0 ? C.txt : C.sub }}>stock {m.stock || 0} · {inr(m.sale)}</span>
+                {m.id !== it.lead.id && <button onClick={() => store(m.id, { waGroup: undefined })} title="Take out of the group (it gets a card of its own)" style={{ border: 'none', background: 'none', color: C.sub, cursor: 'pointer' }}>✕</button>}
+              </div>)}
+            </div>}
             <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', margin: '10px 0', fontSize: 13 }}>
               <label><input type="checkbox" checked={f.waRate} onChange={e => setF(x => ({ ...x, waRate: e.target.checked }))} /> Show the rate</label>
               <label><input type="checkbox" checked={f.waOn} onChange={e => setF(x => ({ ...x, waOn: e.target.checked }))} /> <b>Ready for WhatsApp</b></label>
             </div>
             <div style={{ padding: '8px 10px', background: '#fff', border: `1px solid ${C.bdr}`, borderRadius: 7, fontSize: 12, whiteSpace: 'pre-wrap', marginBottom: 10 }}>
               <div style={{ color: C.sub, fontSize: 11, marginBottom: 4 }}>Preview of the caption</div>
-              {fillT(DEFAULT_SALES_TEMPLATES.card, { itemName: displayName(it), desc: f.waDesc, rateLine: f.waRate && it.sale ? `\nRate: ${inr(it.sale)}` : '' }).trim()}</div>
+              {captionOf(it, f)}</div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <Btn size="sm" onClick={saveCard}>Save card</Btn>
+              <Btn size="sm" onClick={() => saveCard(it)}>Save card</Btn>
               <Btn size="sm" variant="ghost" onClick={() => setEdit(null)}>Cancel</Btn>
-              {isReady(it) && !fresh && <Btn size="sm" variant="secondary" onClick={() => { if (window.confirm(`Announce ${displayName(it)} as a new arrival? For the next 14 days, customers who buy ${it.cat} get its photo (in place of their next check-in, after you approve the day).`)) { store(it.id, { waNewUntil: ymdIn(14) }); setEdit(null); toast('Announced — it will appear in the calendar'); } }}>📣 Announce as new arrival</Btn>}
-              {fresh && <Btn size="sm" variant="ghost" onClick={() => { store(it.id, { waNewUntil: undefined }); setEdit(null); }}>Stop new-arrival messages</Btn>}
+              {isReady(it) && !fresh && <Btn size="sm" variant="secondary" onClick={() => { if (window.confirm(`Announce ${displayName(it)} as a new arrival? For the next 14 days, customers who buy ${it.cat} get its photo (in place of their next check-in, after you approve the day).`)) { store(leadOf(it).id, { waNewUntil: ymdIn(14) }); setEdit(null); toast('Announced — it will appear in the calendar'); } }}>📣 Announce as new arrival</Btn>}
+              {fresh && <Btn size="sm" variant="ghost" onClick={() => { store(it.group ? it.memberIds : it.id, { waNewUntil: undefined }); setEdit(null); }}>Stop new-arrival messages</Btn>}
               {isReady(it) && <Btn size="sm" variant="secondary" onClick={() => postStatus(it)}>📸 Draft a Status post</Btn>}
             </div>
           </div>}

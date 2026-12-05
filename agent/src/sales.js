@@ -4,7 +4,7 @@
 //   catalogue    — product cards ready for WhatsApp (photo + your approved description), new arrivals, slow stock,
 //                  in-stock categories in season order.
 // It also writes the sales messages from your templates (salesKit.mjs).
-import { displayName, itemNames, activeSeasons, categoriesBlock, categoryWords, fillT, DEFAULT_SALES_TEMPLATES } from '../../src/salesKit.mjs';
+import { displayName, itemNames, activeSeasons, categoriesBlock, categoryWords, fillT, cardUnits, variantLabel, variantLines, DEFAULT_SALES_TEMPLATES } from '../../src/salesKit.mjs';
 import { inr } from './plan.js';
 import { daysBetween } from './time.js';
 
@@ -28,12 +28,17 @@ export function createSalesBook({ erp, cfg, sales, todayYmd }) {
       if (!lastSold[it.id] || s.date > lastSold[it.id]) lastSold[it.id] = s.date;
       if (s.date >= from180) sold180[it.id] = (sold180[it.id] || 0) + (+l.qty || 1); }
   }
-  const ready = it => !!(it.waOn && (it.photos || []).length && (it.stock || 0) > 0);
+  // product cards: single items, and variant groups (one card for e.g. all Sunrise cookers)
+  const cards = cardUnits(items);
+  for (const c of cards) if (c.group) byId.set(c.id, c);
+  const ready = it => !!(it.waOn && (it.photos || []).length && (it.group ? it.variants.length > 0 : (it.stock || 0) > 0));
   const isNew = it => !!(it.waNewUntil && it.waNewUntil >= todayYmd);
-  const isSlow = it => (it.stock || 0) >= Math.max(5, it.peti || 0) && !(lastSold[it.id] && daysBetween(lastSold[it.id], todayYmd) < cfg.slowDays)
+  const slowItem = it => (it.stock || 0) >= Math.max(5, it.peti || 0) && !(lastSold[it.id] && daysBetween(lastSold[it.id], todayYmd) < cfg.slowDays)
     && !(it.lastPurchDate && daysBetween(it.lastPurchDate, todayYmd) < cfg.slowDays);
-  const rank = it => (isNew(it) ? 2000 : 0) + (isSlow(it) ? 1000 : 0) + Math.min(999, sold180[it.id] || 0);
-  const readyItems = items.filter(ready);
+  const isSlow = it => it.group ? it.members.some(slowItem) : slowItem(it);
+  const soldOf = it => it.group ? it.memberIds.reduce((a, id) => a + (sold180[id] || 0), 0) : sold180[it.id] || 0;
+  const rank = it => (isNew(it) ? 2000 : 0) + (isSlow(it) ? 1000 : 0) + Math.min(999, soldOf(it));
+  const readyItems = cards.filter(ready);
   const cardsIn = cat => readyItems.filter(it => it.cat === cat).sort((a, b) => rank(b) - rank(a) || displayName(a).localeCompare(displayName(b)));
 
   // categories with stock, the season's first (on a given day)
@@ -79,19 +84,30 @@ export function createSalesBook({ erp, cfg, sales, todayYmd }) {
     profiles.set(p.id, pr); return pr;
   }
 
-  const rateFor = (pr, it) => it.waRate === false ? null : (pr && pr.lastRate[it.id]) || (+it.sale > 0 ? +it.sale : null);
+  // a single item: one rate (the customer's last, else the list rate); a variant group: [{name, rate}] for each variant in stock
+  const rate1 = (pr, it) => (pr && pr.lastRate[it.id]) || (+it.sale > 0 ? +it.sale : null);
+  const rateFor = (pr, it) => {
+    if (it.waRate === false) return null;
+    if (!it.group) return rate1(pr, it);
+    // every variant in stock is listed; one without a rate shows its name only
+    const list = it.variants.map(v => ({ name: variantLabel(v, it.name), rate: rate1(pr, v) }));
+    return list.some(x => x.rate) ? list : null;
+  };
+  const ratesOf = r => Array.isArray(r) ? r.map(x => x.rate) : r ? [r] : [];
+  const bought = (pr, it) => it.group ? it.memberIds.some(id => pr.bought.has(id)) : pr.bought.has(it.id);
   // what to show a regular buyer next: something in the categories they buy that they haven't bought, not shown lately;
   // new arrivals and slow stock first; a gas stove buyer is offered spares every other time
   function recommendFor(pr, avoid = new Set(), round = 0) {
     const cats = [...pr.cats];
     if (cats.includes('Gas Stove') && round % 2 === 1 && !cats.includes('Spares')) cats.unshift('Spares');
-    for (const c of cats) { const it = cardsIn(c).find(x => !pr.bought.has(x.id) && !avoid.has(x.id)); if (it) return it; }
+    for (const c of cats) { const it = cardsIn(c).find(x => !bought(pr, x) && !avoid.has(x.id)); if (it) return it; }
     return null;
   }
   const newArrivals = () => readyItems.filter(isNew);
 
   // ── message text
-  const cardVars = (it, rate) => ({ itemName: displayName(it), desc: String(it.waDesc || '').trim(), rateLine: rate ? `\nRate: ${inr(rate)}` : '' });
+  const cardVars = (it, rate) => ({ itemName: displayName(it), desc: String(it.waDesc || '').trim(),
+    rateLine: it.group ? '\n' + variantLines(Array.isArray(rate) ? rate : null, it) : rate ? `\nRate: ${inr(rate)}` : '' });
   const cardText = (it, rate) => fillT(T.card, cardVars(it, rate)).trim();
   const commonVars = (ymd, extra = {}) => {
     const cs = catsOn(ymd), sl = seasonLine(ymd);
@@ -111,6 +127,6 @@ export function createSalesBook({ erp, cfg, sales, todayYmd }) {
     return T.orderLine ? fillT(T.orderLine, { featured: sl || (cs.length ? cs.join(', ') + ' sab available hai.' : '') }).trim() : '';
   };
 
-  return { profile, rateFor, recommendFor, newArrivals, cardsIn, catsOn, readyItems, byId, isNew, isSlow, render, cardText, orderLine, commonVars, T, catCfg,
+  return { profile, rateFor, ratesOf, bought, cards, recommendFor, newArrivals, cardsIn, catsOn, readyItems, byId, isNew, isSlow, render, cardText, orderLine, commonVars, T, catCfg,
     slowItems: () => items.filter(isSlow), sold180, lastSold };
 }

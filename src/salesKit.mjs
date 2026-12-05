@@ -104,6 +104,42 @@ const tokensOf = s => normText(s).trim().split(' ').filter(w => w && !STOP.has(w
 export const itemNames = it => [it.customer, it.internal, it.name, it.waAlias, ...(it.mergedNames || [])].filter(Boolean);
 export const displayName = it => String(it.customer || it.internal || it.name || '').trim();
 
+// ── Variant groups: items with the same `waGroup` (e.g. all 12 Sunrise cookers: 2/3/5 ltr, Chiku/Handi, induction)
+// make ONE product card — the photo, description, "show rate" and "ready" of the group's main item (the one with a
+// photo) — and the caption lists every variant in stock (with each one's rate when rates are shown).
+export const groupKey = it => String(it.waGroup || '').trim().toLowerCase();
+const sizeOf = s => { const m = String(s).match(/(\d+(?:\.\d+)?)/); return m ? +m[1] : 0; };
+// the variant's own words: its name without the group's words ("2ltr Sunrise Chiku Induction" in "Sunrise" → "2 ltr Chiku Induction")
+export function variantLabel(it, group) {
+  const g = new Set(normText(group).split(' ').filter(Boolean));
+  // a word goes when all its parts are in the group's name ("2.4kg" in "… 2.4kg"); "3B" goes in a "3 Burner …" group
+  const inGroup = w => { const parts = normText(w).trim().split(' ').filter(Boolean); const b = parts.length === 1 && parts[0].match(/^(\d+)b$/);
+    return b ? g.has('burner') && (g.has(b[1]) || (b[1] === '1' && g.has('single'))) : parts.length > 0 && parts.every(p => g.has(p)); };
+  const words = displayName(it).split(/\s+/).filter(w => w && !inGroup(w));
+  return (words.join(' ') || displayName(it)).replace(/^(\d+(?:\.\d+)?)(ltr|l|kg|b)\b/i, '$1 $2');
+}
+function groupCard(members) {
+  const photo = m => (m.photos || []).length > 0;
+  const lead = members.find(m => m.waOn && photo(m)) || members.find(photo) || members[0];
+  const name = String(lead.waGroup || '').trim() || displayName(lead);
+  const order = (a, b) => sizeOf(displayName(a)) - sizeOf(displayName(b)) || displayName(a).localeCompare(displayName(b));
+  const variants = members.filter(m => (m.stock || 0) > 0).sort(order);
+  const maxOf = k => members.map(m => m[k]).filter(Boolean).sort().at(-1);
+  return { id: 'g:' + groupKey(lead).replace(/\s+/g, '-'), group: true, name, customer: name, cat: lead.cat, lead, members: [...members].sort(order), variants, memberIds: members.map(m => m.id),
+    photos: lead.photos || [], waDesc: lead.waDesc, waRate: lead.waRate, waOn: lead.waOn, waNewUntil: maxOf('waNewUntil'), lastPurchDate: maxOf('lastPurchDate'),
+    waAlias: [lead.waAlias, ...members.map(displayName)].filter(Boolean).join(', '), stock: variants.reduce((a, m) => a + (m.stock || 0), 0), peti: lead.peti,
+    sale: variants.length ? Math.min(...variants.map(m => +m.sale || Infinity)) : +lead.sale || 0 };
+}
+// items → product cards: a variant group becomes one card (in the place of its first item), the rest stay as they are
+export function cardUnits(items) {
+  const groups = new Map(), out = [];
+  for (const it of items || []) { const k = groupKey(it); if (!k) { out.push(it); continue; } if (!groups.has(k)) { groups.set(k, []); out.push(k); } groups.get(k).push(it); }
+  return out.map(x => typeof x === 'string' ? groupCard(groups.get(x)) : x);
+}
+// the variant lines of a group card: with rates [{name, rate}] or names only
+export const variantLines = (rates, card) => Array.isArray(rates) && rates.length ? rates.map(r => `• ${r.name}${r.rate ? ' – ₹' + Math.round(r.rate).toLocaleString('en-IN') : ''}`).join('\n')
+  : card && card.group ? card.variants.map(v => '• ' + variantLabel(v, card.name)).join('\n') : '';
+
 // Products that match the words of a message. Returns [{item, score}] best first; only items you made ready for WhatsApp.
 export function matchProducts(text, items, categories) {
   const words = tokensOf(text);
