@@ -7,7 +7,7 @@ import { inr, fmtDate } from './plan.js';
 import { ist } from './time.js';
 import { parsePromise } from './promise.js';
 import { STARTER_RULES, matchAllRules, fillTemplate, ATTACH_ACTIONS } from '../../src/agentRules.mjs';
-import { PAYMENT_VARIANTS, SALES_VARIANTS, PAY_HINT, PROMISE_VARIANT, STATEMENT_VARIANT, fill } from './variants.js';
+import { PAYMENT_VARIANTS, SALES_VARIANTS, PAY_HINT, PROMISE_VARIANT, STATEMENT_VARIANT, fill, ageText } from './variants.js';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -93,7 +93,7 @@ export function createBrain({ cfg, erp, client = null }) {
       if (!round) return E.applyTemplate('payment', { partyName: cand.name, amount: inr(cand.balance), invoiceDetails: lines });
       const pool = PAYMENT_VARIANTS[cand.stage] || PAYMENT_VARIANTS.early;
       const oldest = Math.max(0, ...cand.bills.filter(b => b.date >= '2000').map(b => b.daysSince));
-      return fill(pool[(round - 1) % pool.length], { partyName: cand.name, amount: inr(cand.balance), bills: lines, oldest, payHint: hint });
+      return fill(pool[(round - 1) % pool.length], { partyName: cand.name, amount: inr(cand.balance), bills: lines, oldest, ageText: ageText(oldest), payHint: hint });
     }
   }
 

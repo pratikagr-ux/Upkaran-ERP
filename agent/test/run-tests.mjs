@@ -6,7 +6,7 @@ import { createAgent } from '../src/agent.js';
 import { isPostDue } from '../src/cloud.js';
 import { project, addDays } from '../src/calendar.js';
 import { createSalesBook } from '../src/sales.js';
-import { PAYMENT_VARIANTS } from '../src/variants.js';
+import { PAYMENT_VARIANTS, ageText } from '../src/variants.js';
 import { createBrain } from '../src/brain.js';
 import { createFakeTransport } from '../src/transport/fake.js';
 import { sentTodayCount, canPostStatus, dailyLimit, canSendOutreach, canReply, checkDraft, isStopRequest, needsOwner, withinOutreachHours, amountsIn } from '../src/policy.js';
@@ -1001,6 +1001,12 @@ await t('new numbers: namaste first and you are told; then photos WITHOUT rates 
   ok(/apna naam, dukaan aur shehar/.test(toP(b, ph).at(-1).text)); eq(b.agent.publicPlan().leads[0].phone, ph);
   r = await b.agent.handleInbound({ phone: '919800000000', text: 'bhai ghar kab aa rahe ho', ts: b.clock.t }); eq(r.action, 'saved-contact'); eq(toP(b, '919800000000').length, 0);
   b.transport.saved.clear(); r = await b.agent.handleInbound({ phone: '919855555555', text: 'hi', ts: b.clock.t }); eq(r.action, 'lead-told-owner'); eq(toP(b, '919855555555').length, 0);
+});
+await t('90+ day reminder says how old the bill really is: 1 saal / 6 mahine / 3 mahine se zyada', async () => {
+  eq([394, 800, 200, 95, 61, 45].map(ageText), ['1 saal se zyada', '2 saal se zyada', '6 mahine se zyada', '3 mahine se zyada', '2 mahine se zyada', '45 din se']);
+  const b = await fetchStub(() => sBuild()); const d = b.agent.calendar.view.days.flatMap(x => x.items).find(i => i.partyId === 'D' && i.kind === 'payment');
+  const txt = b.brain.templateOutreach({ ...d.cand, stage: 'frequent', round: 1, bills: [{ date: '2025-11-12', remaining: 2350, daysSince: 394, overdue: 364 }] });
+  ok(/ka payment 1 saal se zyada se pending hai/.test(txt), txt);
 });
 // ── replies: no holding lines, your chats, acks, not-now, orders, Status replies (owner's review of 5 Dec)
 const tntRows = () => { const r = sRows()(); r['data:items'].push(card('TP', 'Gas Stove', '3B TNT Plating Top', 1700, { waGroup: '3 Burner TNT Gas Stove 3.9 kg' }), card('TB', 'Gas Stove', '3B TNT Brass Top', 2000, { waGroup: '3 Burner TNT Gas Stove 3.9 kg', photos: [] })); return r; };
