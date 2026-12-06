@@ -31,7 +31,7 @@ Follows up on **overdue payments** and **quiet customers** over WhatsApp, in Pra
 3. Put `.env` in `agent\` (copy `.env.example`; keep `MODE=live`). Never send it by email or chat.
 4. Move the agent from the Mac: stop it there (`./scripts/mac-service.sh stop`), then copy the Mac's `agent/state/` (and, to avoid scanning the QR again, `agent/auth/`) into `agent\` on the PC. Without `auth/`, run `node src/run.mjs`, open `state\qr\index.html` and scan it (WhatsApp → Linked devices). Never run it on both computers at once.
 5. As Administrator, in `agent\`: `powershell -ExecutionPolicy Bypass -File .\scripts\windows-service.ps1 install`. It starts with the PC, restarts after a crash, and stops the PC sleeping. Also `status`, `logs`, `stop`, `start`, `uninstall`.
-6. After code changes: run `scripts\windows-update.cmd` as Administrator. Settings made in the app need no update.
+6. **Code updates are automatic:** every night at 3:30 the PC pulls the latest code from GitHub, rebuilds, checks the agent loads, restarts it, and goes back to the old version if anything fails (`state\update.log`; `windows-service.ps1 status` shows it; `update` does it now). Needs Git. Settings made in the app need no update. `scripts\windows-update.cmd` is the manual version.
 
 ## Check / preview
 - `npm test` — 122 checks with pretend customers, pretend WhatsApp and a pretend AI.

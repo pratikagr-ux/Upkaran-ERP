@@ -2,7 +2,7 @@
 # if it crashes or WhatsApp drops, and the PC is kept from sleeping.
 # Open PowerShell AS ADMINISTRATOR in the agent folder and run (the first words let the script run once):
 #   powershell -ExecutionPolicy Bypass -File .\scripts\windows-service.ps1 install
-# Other words: start | stop | status | logs | uninstall
+# Other words: start | stop | status | logs | update (check for new code now) | uninstall
 param([Parameter(Position = 0)][string]$Action = '')
 $ErrorActionPreference = 'Stop'
 $Name = 'UpkaranAgent'
@@ -42,6 +42,14 @@ goto loop
     # never sleep or hibernate while plugged in (the screen may still turn off)
     powercfg /change standby-timeout-ac 0 | Out-Null; powercfg /change hibernate-timeout-ac 0 | Out-Null
     Start-ScheduledTask -TaskName $Name
+    # every night at 3:30: fetch newer code from GitHub (needs Git); what it did is in state\update.log
+    if (Get-Command git -ErrorAction SilentlyContinue) {
+      $ua = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $Dir 'scripts\windows-autoupdate.ps1')`""
+      $ut = New-ScheduledTaskTrigger -Daily -At '03:30'
+      $us = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 1)
+      Register-ScheduledTask -TaskName "$Name-Update" -Action $ua -Trigger $ut -Principal $pri -Settings $us -Force | Out-Null
+      Write-Host 'Nightly self-update is on (3:30 am).'
+    } else { Write-Host 'Git is not installed, so there is NO nightly self-update. Install Git and run install again.' }
     Write-Host "Installed and started. It starts by itself whenever this PC starts. Logs: $Log"
   }
   'start' { Start-ScheduledTask -TaskName $Name; Write-Host 'started' }
@@ -52,8 +60,10 @@ goto loop
     $p = Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.CommandLine -like '*src\run.mjs*' }
     if ($p) { Write-Host ("agent running, pid " + ($p.ProcessId -join ',')) } else { Write-Host 'agent NOT running' }
     if (Test-Path $Log) { Get-Content $Log -Tail 8 }
+    $u = Join-Path $Dir 'state\update.log'; if (Test-Path $u) { Write-Host '--- last updates'; Get-Content $u -Tail 5 }
   }
   'logs' { Get-Content $Log -Tail 60 -Wait }
-  'uninstall' { Stop-Agent; Unregister-ScheduledTask -TaskName $Name -Confirm:$false -ErrorAction SilentlyContinue; Write-Host 'removed' }
+  'update' { & (Join-Path $PSScriptRoot 'windows-autoupdate.ps1'); $u = Join-Path $Dir 'state\update.log'; if (Test-Path $u) { Get-Content $u -Tail 5 } }
+  'uninstall' { Stop-Agent; Unregister-ScheduledTask -TaskName $Name -Confirm:$false -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName "$Name-Update" -Confirm:$false -ErrorAction SilentlyContinue; Write-Host 'removed' }
   default { Write-Host 'usage: windows-service.ps1 install | start | stop | status | logs | uninstall' }
 }
