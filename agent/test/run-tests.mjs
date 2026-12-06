@@ -1326,6 +1326,17 @@ await t('a Sales Order made in the app goes to the dispatch group once; existing
   const d = b.transport.sent.filter(m => /DISPATCH ORDER/.test(m.text)); eq(d.length, 2, 'group + number, once'); ok(/• HK 5L x 3 pcs @ ₹1,500 = ₹4,500/.test(d[0].text) && /\*Transport:\* Shree/.test(d[0].text), d[0].text);
   ok(b.transport.sent.some(m => m.phone === b.cfg.ownerPhone && /not in a group called "Old Group"/.test(m.text)), 'you are told the group is missing');
 });
+await t('a dispatch order is kept and sent later when WhatsApp is still connecting (not dropped)', async () => {
+  let orders = [];
+  const b = await build({ cfg: cfgBase({ ...SP, dayPlan: true }), rowsFn: orderRows(() => orders) }); await b.agent.tick();
+  b.agent.applySettings({ orderAlerts: { groups: ['Upkaran Dispatch Group'], phones: ['9329102358'] } });
+  orders = [{ id: 'O9', date: TODAY, partyId: 'O', partyName: 'Old Om', items: [{ itemId: 'C1', itemName: 'Hawkins 5L', dispatchName: 'HK 5L', qty: 3, rate: 1500, amount: 4500 }], total: 4500, status: 'pending', createdAt: new Date(TUE_11).toISOString() }];
+  let down = true; const real = b.transport.sendToGroup.bind(b.transport); b.transport.sendToGroup = async (n, t) => { if (down) throw new Error('WhatsApp is not connected'); return real(n, t); };
+  await b.agent.ordersChanged(); eq(b.transport.sent.filter(m => /DISPATCH ORDER/.test(m.text)).length, 0, 'nothing could be sent yet');
+  ok(b.store.st.orderQueue.length === 1, 'the order is still waiting'); ok(!b.transport.sent.some(m => /Could not send the order/.test(m.text || '')), 'no false alarm');
+  down = false; await b.agent.ordersChanged();
+  eq(b.transport.sent.filter(m => /DISPATCH ORDER/.test(m.text)).length, 2, 'group + number once connected'); eq(b.store.st.orderQueue.length, 0);
+});
 await t('sales results: messages that led to a sale within 14 days, by message type and category', async () => {
   let extra = []; const rf = () => sRows({ sales: extra })(); const b = await fetchStub(() => sBuild({}, rf));
   await act(b, 'approve', null, null, TODAY); await fetchStub(async () => { for (let i = 0; i < 10; i++) { await b.agent.tick(); b.clock.t += 6 * 60000; } });

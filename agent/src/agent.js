@@ -358,6 +358,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     if (!erp || !st.orderQueue?.length || cfg.mode === 'off') return;
     const oa = cfg.orderAlerts || {}, targets = [...(oa.groups || []).map(g => ({ group: g })), ...(oa.phones || []).map(p => ({ phone: p }))];
     for (const q of [...st.orderQueue]) {
+      let waiting = false;
       const o = (erp.state.orders || []).find(x => x.id === q.orderId);
       if (!o || oa.on === false || !targets.length || now() - q.at > 86400000) { st.orderQueue = st.orderQueue.filter(x => x !== q); save(); continue; }
       const text = orderMessage(o);
@@ -365,12 +366,14 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
         const key = t.group ? 'g:' + t.group : t.phone; if (q.done.includes(key)) continue;
         let status = 'would-send', err = null;
         if (cfg.mode === 'live') { try { t.group ? await transport.sendToGroup(t.group, text) : await transport.send(t.phone, text); status = 'sent'; } catch (e) { status = 'failed'; err = String(e.message || e); } }
+        if (err && /not connected/i.test(err)) { waiting = true; break; }               // WhatsApp is still connecting: keep the order and try again at the next tick
         q.done.push(key);
         st.log.push({ ts: now(), phone: t.phone || t.group, kind: 'orderAlert', dir: 'out', mode: cfg.mode, status, name: t.group || '+' + t.phone, text: text.slice(0, 500), orderId: o.id });
         event({ ts: now(), type: 'message', dir: 'out', kind: 'orderAlert', mode: cfg.mode, status, name: t.group || '+' + t.phone, text: text.slice(0, 300), ...(err ? { note: err } : {}) });
         if (err) await notifyOwner(`⚠️ Could not send the order for ${o.partyName} to ${t.group || '+' + t.phone}: ${err}`);
         save();
       }
+      if (waiting) { save(); continue; }
       st.orderQueue = st.orderQueue.filter(x => x !== q); save();
     }
   }
