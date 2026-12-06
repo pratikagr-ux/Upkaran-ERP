@@ -1422,7 +1422,7 @@ await t('a customer says "paid" with an amount: you are asked to record it; ok s
   await fetchStub(() => b.agent.handleInbound({ phone: ph9, text: '4000 ka payment kar diya', ts: b.clock.t }));
   const ask = mine().find(m => /record it\?/.test(m.text)); ok(ask, 'asked: ' + mine().map(m => m.text).join(' | '));
   ok(/\*₹4,000\* recvd from \*Xena Steel\* in \*MM \(Mahamaya\)\*/.test(ask.text) && /Balance now ₹9,500 → after ₹5,500/.test(ask.text) && /e\.g\. \*4000 recvd from xena steel in cash\*/.test(ask.text), ask.text);
-  eq(writes.length, 0, 'nothing saved before your ok');
+  eq(writes.filter(k => k !== 'data:followups').length, 0, 'no payment saved before your ok (the reply itself is noted in the follow-ups)');
   let r = await me('4000 recvd from xena steel in cash'); eq(r.action, 'self-pay-check'); ok(/in \*Cash\*|into \*Cash\*/.test(mine().at(-1).text), mine().at(-1).text);
   r = await me('ok'); eq(r.action, 'self-pay-saved'); const pm = rows['data:payments'][0]; eq([pm.partyId, pm.amount, pm.account], ['X', 4000, 'cash']);
   const before = mine().length; await fetchStub(() => b.agent.handleInbound({ phone: ph9, text: 'bhej diya 4000', ts: b.clock.t + 1000 }));
@@ -1533,6 +1533,17 @@ await t('sales desk: enquiries are logged, converted when ordered, open then los
   const erp2 = await loadErp(r2); v = createSalesDesk({ erp: erp2, st: st2, book: createSalesBook({ erp: erp2, cfg: cfgBase(SP), sales: sanitizeSales({}), todayYmd: TODAY }), cfg: cfgBase(SP), todayYmd: TODAY }).view();
   eq(v.enquiries.converted, 1, 'ordered it two days later → converted'); eq(v.enquiries.open.length, 0);
   ok(Array.isArray(v.margins.top) && Array.isArray(v.customers.due), 'margin and next-order lists exist');
+});
+
+await t('replies are written into the ERP follow-up history: a promise stays open on its date, other replies are information only, thanks/ok are not noted, no duplicates', async () => {
+  const rows = xRows()(); const erpWriter = { update: async (key, change) => { const next = change(rows[key] || []); if (!next) return false; rows[key] = next; return true; }, addOrder: async () => true };
+  const b = await fetchStub(() => build({ cfg: cfgBase({ ...NEW_PACE, dayPlan: true }), rowsFn: () => rows, erpWriter })); await fetchStub(() => b.agent.tick());
+  const say = (text, dt = 0) => fetchStub(() => b.agent.handleInbound({ phone: ph9, text, ts: b.clock.t + dt }));
+  await say('20 tareekh ko dunga'); const fu = () => (rows['data:followups'] || []).filter(f => f.via === 'whatsapp-reply');
+  eq(fu().length, 1); eq(fu()[0].partyId, 'X'); eq(fu()[0].status, 'open'); ok(/^Promised /.test(fu()[0].label) && fu()[0].followUpDate && /20 tareekh ko dunga/.test(fu()[0].response), JSON.stringify(fu()[0]));
+  await say('20 tareekh ko dunga', 90000); eq(fu().length, 1, 'the same words the same day: one note');
+  await say('thanks bhaiya', 200000); await say('ok', 300000); eq(fu().length, 1, 'thanks / ok are not noted');
+  await say('bill me rate galat hai, ye maal wapas karna hai', 400000); const last = fu()[0]; ok(fu().length === 2 && last.status === 'done' && last.followUpDate === null, JSON.stringify(fu().map(f => [f.label, f.status])));
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

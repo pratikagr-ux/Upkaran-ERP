@@ -26,7 +26,7 @@ export function loadConfig(env = process.env) {
     payFrequentFromDays: n(env.PAY_FREQUENT_FROM_DAYS, 90), payFrequentGapDays: n(env.PAY_FREQUENT_GAP_DAYS, 2),
     afterPaymentDays: n(env.AFTER_PAYMENT_DAYS, 15), chatQuietDays: n(env.CHAT_QUIET_DAYS, 3),
     lighterGapDays: n(env.LIGHTER_GAP_DAYS, 15), introGapDays: n(env.INTRO_GAP_DAYS, 30), cycleNudge: n(env.CYCLE_NUDGE, 1), leadReplies: n(env.LEAD_REPLIES, 0), maxCards: n(env.MAX_CARDS, 4), slowDays: n(env.SLOW_DAYS, 60),
-    thankYou: n(env.THANK_YOU, 1), standingOn: n(env.STANDING_ON, 1), thankOfferPct: n(env.THANK_OFFER_PCT, 50), readScreenshots: n(env.READ_SCREENSHOTS, 1), dispatchMsg: n(env.DISPATCH_MSG, 1), polls: n(env.POLLS, 1), albums: n(env.ALBUMS, 1), waLabels: n(env.WA_LABELS, 1), catalog: n(env.CATALOG, 0), receivedCheckDays: n(env.RECEIVED_CHECK_DAYS, 2), goodPayerSlow: n(env.GOOD_PAYER_SLOW, 1), monthlyStatement: n(env.MONTHLY_STATEMENT, 0),
+    thankYou: n(env.THANK_YOU, 1), standingOn: n(env.STANDING_ON, 1), noteReplies: n(env.NOTE_REPLIES, 1), thankOfferPct: n(env.THANK_OFFER_PCT, 50), readScreenshots: n(env.READ_SCREENSHOTS, 1), dispatchMsg: n(env.DISPATCH_MSG, 1), polls: n(env.POLLS, 1), albums: n(env.ALBUMS, 1), waLabels: n(env.WA_LABELS, 1), catalog: n(env.CATALOG, 0), receivedCheckDays: n(env.RECEIVED_CHECK_DAYS, 2), goodPayerSlow: n(env.GOOD_PAYER_SLOW, 1), monthlyStatement: n(env.MONTHLY_STATEMENT, 0),
     minBalance: n(env.MIN_BALANCE, 500), smallLeftover: n(env.SMALL_LEFTOVER, 2000),   // an old bill below this (and below 10% of the balance) doesn't speed up reminders
     maxRepliesPerCustomerPerDay: n(env.MAX_REPLIES_PER_CUSTOMER_PER_DAY, 6),
     model: env.CLAUDE_MODEL || 'claude-sonnet-5-5',

@@ -536,6 +536,20 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     try { return await erpWriter.update(key, change); }
     catch (e) { await say('⚠️ Could not save: ' + (e.message || e) + '\nNothing was saved.'); return false; }
   }
+  // What a customer wrote back, kept in the party's follow-up history in the ERP (done = information only; a promise stays open
+  // on its date). Never alerts; a failed save is only logged.
+  async function noteReply(party, { text, ts, label, type = 'payment', tags = ['reply'], followUpDate = null, extra = '' }) {
+    if (!cfg.noteReplies || !erpWriter || !party || party.test) return false;
+    const resp = (`"${String(text || '').replace(/\s+/g, ' ').trim().slice(0, 160)}"` + (extra ? ' — ' + extra.slice(0, 140) : '')).slice(0, 320), day = ist(ts || now()).ymd;
+    const fu = { id: newId('FU'), partyId: party.id, partyName: party.name, date: day, response: resp, tags, followUpDate, label, type, status: followUpDate ? 'open' : 'done', via: 'whatsapp-reply' };
+    try {
+      const saved = await erpWriter.update('data:followups', list => { const l = Array.isArray(list) ? list : []; return l.some(x => x.via === 'whatsapp-reply' && x.partyId === party.id && x.date === day && x.response === resp) ? null : [fu, ...l]; });
+      if (saved) event({ ts: now(), type: 'note', partyId: party.id, name: party.name, note: `Reply noted in the ERP: ${label}` });
+      return !!saved;
+    } catch (e) { event({ ts: now(), type: 'error', note: 'could not note a reply in the ERP: ' + (e.message || e) }); return false; }
+  }
+  const REPLY_LABEL = { promise_to_pay: 'Customer replied: promise', paid_claim: 'Customer says paid', dispute: 'Customer replied: dispute', question: 'Customer replied: question', stop: 'Asked to stop messages', wrong_number: 'Wrong number', other: 'Customer replied' };
+
   async function runCommand(c, say, forced = null) {
     await refresh(true);
     const today = ist(now()).ymd;
@@ -937,12 +951,14 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       if (!again && !lead) await say(fillT(T.orderAck, v));
       const what = u.variant ? displayName(u.variant) : u.items.length ? u.items.map(displayName).join(' / ') : u.cat || '';
       const note = `🛒 ${again ? 'More about the order' : 'Order'} from ${who}:\n"${text}"${u.about ? `\n${u.about}` : ''}${what ? `\nLooks like: ${what}` : '\nProduct not clear — please ask them'}${u.qty ? ` · qty ${u.qty}` : ''}${lead ? '\n(New number — the agent did not reply.)' : ''}`;
+      if (!test && party) await noteReply(party, { text, ts: now(), label: 'Order: ' + (what || 'product not clear'), type: 'sales', tags: ['order-ask'] });
       if (!test) recordEnquiry(st, { ts: now(), ymd: today, phone, partyId: party?.id, name: party?.name, kind: 'order', itemIds: u.variant ? [u.variant.id] : (u.items || []).map(i => i.id), cat: u.cat || null, text });
       st.escalations.push({ ts: now(), partyId: party?.id, name: party?.name || '+' + phone, phone, text, kind: 'order', note: `🛒 Order: ${what || 'product not clear'}${u.qty ? ' × ' + u.qty : ''}`, done: false });
       event({ ts: now(), type: 'escalation', partyId: party?.id, name: party?.name, phone, text, note: 'Order', intent: 'order' });
       await notifyOwner(note); return { intent: 'order', escalated: true };
     }
     let cat = u.cat || conv.cat, items;
+    if (!test && party && (u.kind === 'product' || u.kind === 'category')) await noteReply(party, { text, ts: now(), label: 'Enquiry: ' + (u.kind === 'product' ? (u.items || []).slice(0, 2).map(displayName).join(' / ') : cat || ''), type: 'sales', tags: ['enquiry'] });
     if (!test && (u.kind === 'product' || u.kind === 'category')) { recordEnquiry(st, { ts: now(), ymd: today, phone, partyId: party?.id, name: party?.name, kind: u.kind, itemIds: u.kind === 'product' ? (u.items || []).map(i => i.id) : [], cat: u.kind === 'product' ? ((u.items || [])[0] || {}).cat || null : cat, text }); }
     if (u.kind === 'product') items = u.items;
     else {
@@ -1253,6 +1269,11 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     if (d.promiseDate) {
       st.promises[party.id] = d.promiseDate; st.promiseAt[party.id] = ts; st.notes.push({ ts, partyId: party.id, name: party.name, type: 'payment', response: text, followUpDate: d.promiseDate, status: 'open' });
       event({ ts: now(), type: 'promise', partyId: party.id, name: party.name, phone, response: text, followUpDate: d.promiseDate });
+    }
+    // every reply that says something about money goes into the party's history (not thanks / ok / QR requests)
+    if (d.intent !== 'thanks' && (d.intent !== 'rule' || d.escalate || d.ruleAction === 'escalate') && d.intent !== 'order_interest' && (d.promiseDate || cand.balance >= cfg.minBalance || ['stop', 'wrong_number', 'dispute'].includes(d.intent))) {
+      const label = d.promiseDate ? 'Promised ' + fmtDate(d.promiseDate) : REPLY_LABEL[d.intent] || REPLY_LABEL.other;
+      await noteReply(party, { text, ts, label, followUpDate: d.promiseDate || null, tags: d.promiseDate ? ['promise'] : d.intent === 'paid_claim' ? ['paid-claim'] : ['reply'], extra: d.note && d.note !== text ? d.note : '' });
     }
     if (d.reply) {
       const can = d.optout ? { ok: true } : canReply({ phone, now: now(), cfg, st, test: !!party.test });
