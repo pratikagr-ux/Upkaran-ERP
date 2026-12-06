@@ -22,6 +22,7 @@
 //   month's reminder, so the next payment reminder comes after the usual gap.
 import { inr, fmtDate } from './plan.js';
 import { payStage, STAGE_LABEL } from './variants.js';
+import { createStanding, gapFor } from './standing.js';
 import { ist, daysBetween } from './time.js';
 import { normPhone } from './phone.js';
 import { rampLimit, checkDraft } from './policy.js';
@@ -73,6 +74,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
   // `smallLeftover` rupees AND under 10% of what they owe. It still shows in the message's bill list.
   const paceBills = bills => { const bal = bills.reduce((a, b) => a + b.remaining, 0), small = b => b.remaining < (cfg.smallLeftover || 0) && b.remaining < 0.1 * bal;
     const big = bills.filter(b => !small(b)); return big.length ? big : bills; };
+  const stand = cfg.standingOn ? createStanding({ erp, cfg, st, todayYmd: realToday }) : null;   // how each customer is treated: big buyer / small late payer …
   const goodPayer = (p, credit) => {
     if (!cfg.goodPayerSlow) return false;
     const all = erp.getPartyBills(p), cr = (credits[p.id] || []).slice().sort((a, b) => a.date.localeCompare(b.date));
@@ -138,6 +140,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
     const w = wrong[p.id];
     if (w && w.phone === phone) { excluded[p.id] = 'said "not mine / wrong number" — check the phone number in party details'; held.push({ key: 'wrong:' + p.id, kind: 'payment', partyId: p.id, name: p.name, reason: `Said this is not theirs on ${fmtDate(ymdOf(w.ts))} ("${String(w.text || '').slice(0, 60)}") — fix the phone number in party details`, resume: true }); continue; }
     const bal = erp.getCustomerBal(p.id), credit = p.credit || 30, last = st.lastOut[phone] || {};
+    let sd = null;
     const ch = chat[phone], wa = waitingAnswer[phone];
     // common to payment and sales: your holds, an unanswered message, a recent chat
     const applyHolds = (key, kind, due, setOrigin) => {
@@ -160,13 +163,16 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
     if (bal < cfg.minBalance) excluded[p.id] = bal > 0.5 ? `balance ${inr(bal)} is below the ${inr(cfg.minBalance)} minimum` : lastSale[p.id] ? 'paid in full' : 'no bills yet';
     else if ((st.unanswered?.[phone] || 0) >= cfg.maxUnansweredPayment) { excluded[p.id] = 'no reply to several reminders — better to call'; held.push({ key: 'payment:' + p.id, kind: 'payment', partyId: p.id, name: p.name, reason: `No reply to ${st.unanswered[phone]} reminders in a row — better to call them. Resume sends reminders again.`, resume: true }); }
     else if (bills.length) {
-      const good = goodPayer(p, credit), G = g => good ? Math.ceil(g * 1.5) : g;
-      const k0 = Math.min(...bills.map(b => Math.max(0, credit - b.daysSince + 1))) + (good ? 7 : 0);
+      sd = stand ? stand.of(p) : null;
+      const byStance = !!sd && ['cooperative', 'recovery', 'light-sales'].includes(sd.stance);       // their own pace; otherwise the normal stages
+      const good = !byStance && goodPayer(p, credit), G = g => good ? Math.ceil(g * 1.5) : g;
+      const k0 = Math.min(...bills.map(b => Math.max(0, credit - b.daysSince + 1))) + (good || (byStance && sd.stance === 'cooperative') ? 7 : 0);
       const pb = paceBills(bills), ageOn = d => Math.max(...pb.map(b => b.daysSince)) + shift(d);   // the pace: oldest bill that isn't a small leftover
-      const gapAt = d => { const a = ageOn(d); return G(a >= cfg.payFrequentFromDays ? cfg.payFrequentGapDays : a >= cfg.payWeeklyFromDays ? cfg.payWeeklyGapDays : cfg.paymentGapDays); };
+      const gapAt = d => { const a = ageOn(d); if (byStance) return gapFor(sd.stance, a, cfg); return G(a >= cfg.payFrequentFromDays ? cfg.payFrequentGapDays : a >= cfg.payWeeklyFromDays ? cfg.payWeeklyGapDays : cfg.paymentGapDays); };
       // the next reminder after one on day d; when the bill crosses into a faster stage, the faster pace starts then
       const nextAfter = d => {
         let n = addDays(d, gapAt(d));
+        if (byStance) return n;
         for (const [from, g] of [[cfg.payWeeklyFromDays, cfg.payWeeklyGapDays], [cfg.payFrequentFromDays, cfg.payFrequentGapDays]]) {
           const a = ageOn(d); if (a >= from) continue;
           const c = later(addDays(d, from - a), addDays(d, G(g))); if (c < n) n = c;
@@ -186,7 +192,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       const paidSince = lastPay[p.id] || '0000';
       let payTr = null;
       if (hh) trackers.push(payTr = { key: 'payment:' + p.id, kind: 'payment', p, phone, bal, bills, credit, due: hh.due, origin, holdNote: hh.note, note: fu ? fu.response : null, eligible: overdueOn,
-        gap: nextAfter, ageOn, good, promised: origin === 'promise' ? pr : null, round: (sentCount['payment:' + p.id] || []).filter(d => d > paidSince).length,
+        gap: nextAfter, ageOn, good, stance: byStance ? sd.stance : null, promised: origin === 'promise' ? pr : null, round: (sentCount['payment:' + p.id] || []).filter(d => d > paidSince).length,
         frRound: (sentCount['payment:' + p.id] || []).filter(d => d > paidSince && ageOn(realToday) - daysBetween(d, realToday) >= cfg.payFrequentFromDays).length });   // how many 90+ day reminders went already: picks the next step of the series
       else excluded[p.id] = held.at(-1).reason;
       // ── monthly statement (also to customers not yet overdue)
@@ -217,13 +223,14 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       else if (prof && cfg.cycleNudge && prof.cycle && prof.cycle <= (cfg.salesCycleDays ?? 30)) { tpl = 'cycle'; first = addDays(lp, Math.max(7, Math.round(prof.cycle * 0.9))); }
       let due = later(first, t0), origin = tpl === 'intro' ? 'intro' : 'sales';
       if (last.sales) due = later(due, addDays(ymdOf(last.sales), gapDays));
-      if (last.payment) due = later(due, addDays(ymdOf(last.payment), 14));                 // don't pile a sales pitch onto a payment chase
+      const salesOK = !!sd && ['push', 'light'].includes(sd.salesMode);                      // a big buyer / a small amount: sales may go on while a bill is overdue
+      if (last.payment) due = later(due, addDays(ymdOf(last.payment), salesOK ? 5 : 14));                 // don't pile a sales pitch onto a payment chase
       if (lastPay[p.id]) due = later(due, addDays(lastPay[p.id], 3));                          // they just paid: the thank-you goes first
       const fu = openFU.sales[p.id];
       if (fu && fu.followUpDate && fu.followUpDate > t0 && fu.followUpDate >= due) { due = fu.followUpDate; origin = 'followup'; }
       for (const d of schedOn[p.id + ':sales'] || []) if (d >= due && daysBetween(due, d) < cfg.salesGapDays) due = addDays(d, cfg.salesGapDays);
       const hh = applyHolds('sales:' + p.id, 'sales', due, o => { origin = o; });
-      if (hh) trackers.push(salesTr = { key: 'sales:' + p.id, kind: 'sales', p, phone, due: hh.due, rawDue: first, origin, holdNote: hh.note, note: fu ? fu.response : null, eligible: d => !overdueOn(d), gap: d => addDays(d, gapDays),
+      if (hh) trackers.push(salesTr = { key: 'sales:' + p.id, kind: 'sales', p, phone, due: hh.due, rawDue: first, origin, holdNote: hh.note, note: fu ? fu.response : null, eligible: d => salesOK || !overdueOn(d), gap: d => addDays(d, gapDays), salesOK,
         tpl, prof, lp, shown: new Set(), round: (sentCount['sales:' + p.id] || []).filter(d => !lp || d > lp).length });
     }
     // ── new arrivals: to customers who buy that category, within its 14 days (takes the place of their next check-in)
@@ -249,6 +256,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       return { kind: 'payment', partyId: tr.p.id, name: tr.p.name, phone: tr.phone, balance: tr.bal, overdueAmount: od.reduce((a, b) => a + b.remaining, 0),
         maxOverdueDays: od.length ? Math.max(...od.map(b => b.overdue)) : 0, bills: bills.slice(0, 14), promiseDue: ['followup', 'promise'].includes(tr.origin) ? tr.due : null, lastNote: tr.note,
         day: d, round: tr.statement ? 0 : tr.round || 0, frRound: tr.frRound || 0, stage: tr.round && !tr.statement ? payStage(tr.ageOn(d), cfg) : 'due', planned: true,
+        ...(tr.stance && tr.stance !== 'recovery' ? { tone: 'gentle' } : {}), stance: tr.stance || null,
         ...(tr.statement ? { statement: tr.statement } : {}), ...(tr.origin === 'promise' && tr.promised ? { promised: tr.promised } : {}), ...(tr.good ? { goodPayer: true } : {}),
         ...toneOf(tr.p.id) };
     }

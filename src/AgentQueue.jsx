@@ -74,14 +74,23 @@ export function CallList({ list }) {
 
 const STANCE_COLOR = { recovery: '#c62828', cooperative: '#16a34a', 'light-sales': '#d97706', standard: '#6b7280' };
 const VALUE_WORD = { key: 'Key buyer', regular: 'Regular', small: 'Small' }, HABIT_WORD = { prompt: 'pays on time', slow: 'pays a bit late', chronic: 'pays very late', unknown: 'no history' };
-// Preview only (phase 1): how the recovery and sales sides would treat each customer with a balance. Nothing here changes what is sent.
+// Recovery desk + how each customer is treated: from what they buy and how they pay (Settings → Payment reminders → standing).
+const deskRow = r => <div key={r.partyId} style={{ padding: '5px 0', borderTop: `1px dashed ${C.bdr}` }}><PartyLink id={r.partyId} name={r.name} style={{ fontSize: 13 }} /> <span style={{ fontSize: 12, fontWeight: 700 }}>{inr(r.bal)}</span>{r.call && <span style={{ fontSize: 11, color: C.red }}> · 📞 call</span>}<div style={{ fontSize: 11, color: C.sub }}>{r.reason}</div></div>;
+function DeskGroup({ title, hint, rows }) {
+  const [o, setO] = useState(false);
+  if (!rows || !rows.length) return null;
+  return <div style={{ borderTop: `1px solid ${C.bdr}`, padding: '6px 0' }}><button onClick={() => setO(v => !v)} style={{ all: 'unset', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', width: '100%', fontSize: 13, fontWeight: 700 }}><span>{title} · {rows.length}</span><span style={{ color: C.sub, fontWeight: 600 }}>{inr(rows.reduce((a, r) => a + r.bal, 0))} {o ? '▲' : '▼'}</span></button><div style={{ fontSize: 11, color: C.sub }}>{hint}</div>{o && rows.map(deskRow)}</div>;
+}
 export function StandingCard({ standing }) {
   const [open, setOpen] = useState(null);
   if (!standing || !standing.rows || !standing.rows.length) return null;
   const order = ['recovery', 'cooperative', 'light-sales', 'standard'], labels = standing.labels || {};
   return <div style={card}>
-    <div style={{ fontWeight: 800, marginBottom: 2 }}>🧭 Customer standing <Badge v="preview" color="gray" /></div>
-    <div style={{ fontSize: 12, color: C.sub, marginBottom: 6 }}>How the recovery and sales sides would treat each customer, from what they buy and how they pay. This is only a preview — nothing here changes what is sent yet. "Now → new" is the days between reminders.</div>
+    <div style={{ fontWeight: 800, marginBottom: 2 }}>🧭 Recovery desk {!standing.applied && <Badge v="off" color="gray" />}</div>
+    <div style={{ fontSize: 12, color: C.sub, marginBottom: 6 }}>Customers are treated by what they buy and how they pay: big buyers get patient reminders and keep getting sales; small late payers are chased faster with no sales (unless they reply). {standing.applied ? '' : 'Switched off in Settings — this is only a preview.'}</div>
+    {standing.desk && <div style={{ fontSize: 13, margin: '4px 0 6px' }}>Last 30 days: <b>{inr(standing.desk.recovered)}</b> came in from {standing.desk.recoveredFrom} customers we chased · promises kept {standing.desk.promisesKept}, broken {standing.desk.promisesBroken} · total due {inr(standing.desk.owed)}</div>}
+    {standing.desk && <><DeskGroup title="Much delayed, not responding" hint="Recovery first — better to call or visit" rows={standing.desk.stuck} /><DeskGroup title="Big buyers running late" hint="Patient and polite; a personal call works better than reminders" rows={standing.desk.keyLate} /><DeskGroup title="Delayed, small amounts" hint="Gentle reminder; a little sales goes on so they keep buying" rows={standing.desk.small} /></>}
+    <div style={{ fontSize: 12, fontWeight: 700, margin: '8px 0 2px' }}>Everyone, by treatment</div>
     {order.filter(k => standing.counts[k]).map(k => { const rows = standing.rows.filter(r => r.stance === k), isOpen = open === k;
       return <div key={k} style={{ borderTop: `1px solid ${C.bdr}`, padding: '6px 0' }}>
         <button onClick={() => setOpen(isOpen ? null : k)} style={{ all: 'unset', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', width: '100%', fontSize: 13, fontWeight: 700 }}>
@@ -91,7 +100,7 @@ export function StandingCard({ standing }) {
           <PartyLink id={r.partyId} name={r.name} style={{ fontSize: 13 }} /> <span style={{ fontSize: 12, fontWeight: 700 }}>{inr(r.bal)}</span>{r.call && <span style={{ fontSize: 11, color: C.red }}> · 📞 call</span>}
           <div style={{ fontSize: 11, color: C.sub }}>{VALUE_WORD[r.value]} ({inr(r.y1)}/yr) · {HABIT_WORD[r.habit]}{r.paceAge ? ` · oldest ${r.paceAge} days` : ''}{r.nDelayed ? ` · ${r.nDelayed} late bills` : ''}</div>
           <div style={{ fontSize: 12 }}>{r.reason}</div>
-          <div style={{ fontSize: 11, color: C.sub }}>Reminder every {r.gapNow} → {r.gapNew} days · tone {r.tone} · sales {r.salesMode}</div>
+          <div style={{ fontSize: 11, color: C.sub }}>Reminder every {r.gapNew} days (was {r.gapNow}) · tone {r.tone} · sales {r.salesMode}</div>
         </div>)}
       </div>; })}
   </div>;

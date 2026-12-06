@@ -725,7 +725,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
   }
 
   // Customers to phone today: no reply to several reminders, or a broken payment promise — with what they owe.
-  function callList() {
+  function callList(standing) {
     if (!erp) return [];
     const out = [], cut = addDays(ist(now()).ymd, -60);
     for (const p of erp.state.parties) {
@@ -740,6 +740,11 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       const open = erp.getPartyBills(p).filter(b => b.remaining > 0.5 && b.date >= '2000');
       out.push({ partyId: p.id, name: p.name, city: p.city || '', balance: Math.round(bal), oldestDays: open.length ? Math.max(...open.map(b => b.daysSince)) : null, reasons: why });
     }
+    for (const r of (standing && standing.rows) || []) {            // big buyers who are very late, and others the rules say to phone
+      if (!r.call || out.some(o => o.partyId === r.partyId)) continue;
+      const p = erp.state.parties.find(x => x.id === r.partyId);
+      out.push({ partyId: r.partyId, name: r.name, city: (p && p.city) || '', balance: r.bal, oldestDays: r.paceAge || null, reasons: [r.value === 'key' ? `Big buyer (${inr(r.y1)} a year) — a call works better than reminders` : r.reason] });
+    }
     return out.sort((a, b) => b.balance - a.balance).slice(0, 60);
   }
 
@@ -753,7 +758,16 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       rows.push(stand.of(p));
     }
     const counts = {}; for (const r of rows) counts[r.stance] = (counts[r.stance] || 0) + 1;
-    return { rows: rows.sort((a, b) => b.bal - a.bal), counts, labels: STANCE_LABEL, applied: false };
+    // Recovery desk: what the reminders brought in over the last 30 days, and who needs a different approach
+    const since = now() - 30 * 86400000, ymd = ist(since).ymd, chased = {};
+    for (const e of st.log) if (e.dir === 'out' && e.kind === 'payment' && !e.test && e.status !== 'failed' && e.partyId) (chased[e.partyId] ||= []).push(e.ts);
+    let got = 0; const payers = new Set();
+    for (const x of erp.state.payments) if (x.partyId && x.date >= ymd && x.amount > 0 && (chased[x.partyId] || []).some(ts => ts < Date.parse(x.date + 'T23:59:59+05:30') && ts > Date.parse(x.date + 'T00:00:00+05:30') - 14 * 86400000)) { got += x.amount; payers.add(x.partyId); }
+    const pl = (st.promiseLog || []).filter(x => x.at >= since), by = f => rows.filter(f).sort((a, b) => b.bal - a.bal);
+    const desk = { recovered: Math.round(got), recoveredFrom: payers.size, promisesKept: pl.filter(x => x.kept).length, promisesBroken: pl.filter(x => !x.kept).length,
+      stuck: by(r => r.stance === 'recovery' && (r.unanswered >= 3 || (r.paceAge >= 90 && !r.replied))).slice(0, 25), small: by(r => r.stance === 'light-sales').slice(0, 25),
+      keyLate: by(r => r.value === 'key' && r.paceAge >= 45 && r.stance !== 'none').slice(0, 25), owed: Math.round(rows.reduce((a, r) => a + r.bal, 0)) };
+    return { rows: rows.sort((a, b) => b.bal - a.bal), counts, labels: STANCE_LABEL, applied: !!cfg.standingOn, desk };
   }
 
   // One step of outreach: at most one message, and only when every rule allows it.
@@ -1391,5 +1405,5 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     event({ ts: now(), type: 'control', note: `${cmd} from the app` }); save();
   }
 
-  return { refresh, tick, tickStatus, handleInbound, syncLabels, syncCatalog, ordersChanged, applyPlanActions, publicPlan: () => { const p = cal.publicView(), tests = st.tests || [], extra = { tests, callList: callList(), parties: partyFollow(), standing: standingView(), ...salesView() }; return p ? { ...p, ...extra } : { v: 2, days: [], ...extra }; }, get calendar() { return cal; }, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
+  return { refresh, tick, tickStatus, handleInbound, syncLabels, syncCatalog, ordersChanged, applyPlanActions, publicPlan: () => { const p = cal.publicView(), tests = st.tests || [], standing = standingView(), extra = { tests, callList: callList(standing), parties: partyFollow(), standing, ...salesView() }; return p ? { ...p, ...extra } : { v: 2, days: [], ...extra }; }, get calendar() { return cal; }, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
 }

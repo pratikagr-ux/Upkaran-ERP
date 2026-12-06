@@ -25,6 +25,8 @@ export function createStanding({ erp, cfg, st = {}, todayYmd, thresholds = {} })
   const salesBy = {}, paysBy = {};
   for (const s of S.sales || []) if (s.partyId && s.type !== 'return' && s.total > 0) (salesBy[s.partyId] ||= []).push(s);
   for (const p of S.payments || []) if (p.partyId && p.amount > 0 && p.account !== 'writeoff') (paysBy[p.partyId] ||= []).push(p);
+  const lastIn = {}; for (const e of st.log || []) if (e.dir === 'in' && !e.test && e.phone && e.ts > (lastIn[e.phone] || 0)) lastIn[e.phone] = e.ts;
+  const nowTs = Date.parse(todayYmd + 'T12:00:00Z');
   const paceBills = (bills, bal) => { const small = b => b.remaining < (cfg.smallLeftover || 0) && b.remaining < 0.1 * bal; const big = bills.filter(b => !small(b)); return big.length ? big : bills; };
 
   // average days late, weighted by amount: bills paid (oldest first, last 12 months) and bills still open
@@ -71,8 +73,10 @@ export function createStanding({ erp, cfg, st = {}, todayYmd, thresholds = {} })
     const call = stance !== 'none' && (noReply || (value === 'key' && paceAge >= 60 && bal >= 20000) || (stance === 'recovery' && broken >= 2));
     if (noReply) why.push(`no reply to ${unanswered} reminders`); if (broken >= 2) why.push(`${broken} broken payment promises`);
     const tone = stance === 'cooperative' || stance === 'light-sales' ? 'cooperative' : stance === 'recovery' ? (paceAge >= 60 ? 'firm' : 'normal') : 'normal';
-    const salesMode = stance === 'cooperative' ? 'push' : stance === 'light-sales' ? 'light' : stance === 'recovery' ? 'none' : stance === 'none' ? 'normal' : (bal > 0.5 ? 'none' : 'normal');
-    return { partyId: p.id, name: p.name, city: p.city || '', value, y1: Math.round(y1), habit, avgLate, bal: Math.round(bal), paceAge, oldest, nDelayed, overdue: Math.round(overdueAmt), unanswered, broken, kept,
+    const replied = partyPhones(p).some(ph => lastIn[ph] && nowTs - lastIn[ph] < 30 * 86400000 + 43200000);
+    let salesMode = stance === 'cooperative' ? 'push' : stance === 'light-sales' ? 'light' : stance === 'recovery' ? 'none' : stance === 'none' ? 'normal' : (bal > 0.5 ? 'none' : 'normal');
+    if (stance === 'recovery' && salesMode === 'none' && replied && !noReply) { salesMode = 'light'; why.push('replies to us, so a little sales stays'); }
+    return { partyId: p.id, name: p.name, city: p.city || '', value, y1: Math.round(y1), habit, avgLate, bal: Math.round(bal), paceAge, oldest, nDelayed, overdue: Math.round(overdueAmt), unanswered, broken, kept, replied,
       stance, call, tone, salesMode, gapNow: stance === 'none' ? null : currentGap(paceAge, cfg), gapNew: stance === 'none' ? null : gapFor(stance, paceAge, cfg), reason: why.join(' · ') };
   }
   return { of };

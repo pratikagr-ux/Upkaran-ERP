@@ -27,7 +27,7 @@ const realDay = off => new Date(Date.now() - off * 86400000).toISOString().slice
 const TUE_11 = Date.parse('2026-12-08T05:30:00Z');
 // the older tests were written for a flat 4-day payment gap; the staged pace (15 days → weekly → 3 a week) has its own tests below
 const OLD_PACE = { paymentGapDays: 4, maxUnansweredPayment: 3, payWeeklyFromDays: 5000, payFrequentFromDays: 6000, afterPaymentDays: 0, chatQuietDays: 0, thankYou: 0, goodPayerSlow: 0, monthlyStatement: 0, introGapDays: 0, leadReplies: 0 };
-const cfgBase = (over = {}) => ({ ...loadConfig({}), dayPlan: false, mode: 'live', ownerPhone: '919000000001', model: 'x', apiKey: '', ...OLD_PACE, ...over });
+const cfgBase = (over = {}) => ({ ...loadConfig({}), dayPlan: false, standingOn: 0, mode: 'live', ownerPhone: '919000000001', model: 'x', apiKey: '', ...OLD_PACE, ...over });
 
 const rows = () => ({
   'data:parties': [
@@ -1499,6 +1499,20 @@ await t('customer standing: big buyers get patience and sales, small late payers
   const tn = by('TINY'); eq(tn.stance, 'light-sales'); eq(tn.salesMode, 'light');
   const st2 = createStanding({ erp: e, cfg: cfgBase(), st: { unanswered: {} }, todayYmd: realDay(0) });
   ok(st2.of(e.state.parties.find(p => p.id === 'SML')).reason.length > 5, 'there is always a reason');
+});
+
+await t('recovery / sales rules: a key buyer is chased gently (every 10 days) and still gets sales while overdue; a small late payer is chased faster and gets no sales — unless they reply', async () => {
+  const big = []; for (let i = 0; i < 8; i++) big.push({ id: 'bk' + i, partyId: 'X', date: addDays(TODAY, -(60 + i * 30)), total: 25000, items: [{ itemName: 'Kadhai', qty: 10 }] });
+  const keyRows = xRows({ age: 70, sales: big, payments: [{ id: 'kp', partyId: 'X', date: addDays(TODAY, -40), amount: 175000 }] });
+  const p = await xProject(keyRows, xSt(), { standingOn: 1, afterPaymentDays: 0 }), ds = placements(p);
+  ok(ds.length >= 2 && Math.round((Date.parse(ds[1]) - Date.parse(ds[0])) / 864e5) >= 10, 'key buyer: gaps of 10+ days: ' + ds.slice(0, 4));
+  const first = p.days.find(d => d.day === ds[0]).items.find(i => i.partyId === 'X' && i.kind === 'payment'); eq(first.cand.stance, 'cooperative'); eq(first.cand.tone, 'gentle');
+  ok(placements(p, 'X', 'sales').length > 0, 'a key buyer still gets sales check-ins while a bill is overdue');
+  const smallRows = xRows({ age: 100, payments: [] }), q = await xProject(smallRows, xSt(), { standingOn: 1, afterPaymentDays: 0 }), qs = placements(q);
+  ok(qs.length >= 3 && Math.round((Date.parse(qs[1]) - Date.parse(qs[0])) / 864e5) <= 2, 'small late payer: every 2 days at 90+');
+  eq(placements(q, 'X', 'sales').length, 0, 'no sales for a small late payer');
+  const rep = xSt({ log: [{ ts: Date.parse(TODAY + 'T05:00:00Z') - 5 * 864e5, phone: '919877777777', dir: 'in', text: 'dekhte hain' }] });
+  const r = await xProject(smallRows, rep, { standingOn: 1, afterPaymentDays: 0, chatQuietDays: 0 }); ok(placements(r, 'X', 'sales').length > 0, 'a customer who replies keeps a little sales');
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);
