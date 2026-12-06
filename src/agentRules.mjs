@@ -55,7 +55,7 @@ export const DEFAULT_LIMITS = {
   maxNewPerDay: 10, rampStart: 3, rampStep: 1, rampHoldDays: 1, maxPerHour: 4, gapSecondsMin: 90, gapSecondsMax: 240,
   paymentGapDays: 15, salesGapDays: 21, salesCycleDays: 30, salesEvery: 4, salesSharePct: 40, minBalance: 500, smallLeftover: 2000, maxUnansweredPayment: 6,
   payWeeklyFromDays: 60, payWeeklyGapDays: 7, payFrequentFromDays: 90, payFrequentGapDays: 2, afterPaymentDays: 15, chatQuietDays: 3,
-  thankYou: 1, dispatchMsg: 1, receivedCheckDays: 2, polls: 1, albums: 1, waLabels: 1, catalog: 1, goodPayerSlow: 1, monthlyStatement: 0,
+  thankYou: 1, dispatchMsg: 1, receivedCheckDays: 2, polls: 1, albums: 1, waLabels: 1, catalog: 0, goodPayerSlow: 1, monthlyStatement: 0,
   lighterGapDays: 15, introGapDays: 30, cycleNudge: 1, leadReplies: 0, maxCards: 4, slowDays: 60,
   maxPostsPerDay: 10, statusGapMinutes: 30, statusAnyTime: 1, listReadyHour: 18, autoApproveNext: 1, sendRefreshMinutes: 15,
 };

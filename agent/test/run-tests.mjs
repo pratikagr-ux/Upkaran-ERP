@@ -531,7 +531,8 @@ await t('calendar: reminders repeat after the gap; promised dates and follow-ups
 await t('calendar: days in the message are counted for the day it is sent', async () => {
   const b = await planBuild(); const din = s => +(/\((\d+) din\)/.exec(s) || [])[1];
   const d0 = din(item(b, 'Alpha Traders').text), d4 = din(item(b, 'Alpha Traders', '2026-12-12').text);
-  ok(d0 >= 73, 'counted to the send day, not the real today: ' + d0); eq(d4, d0 + 4, 'four days later in the Friday message');
+  const want = 70 + Math.round((Date.parse(TODAY) - Date.parse(realDay(0))) / 86400000);   // the bill is 70 days before the real today; the message counts to the send day
+  ok(want > 70 && d0 === want, 'counted to the send day, not the real today: ' + d0 + ' (want ' + want + ')'); eq(d4, d0 + 4, 'four days later in the Friday message');
 });
 await t('calendar: more due than the day allows → the rest move to the next day', async () => {
   const b = await planBuild({ rampHoldDays: 0 }, () => more(5));
@@ -1216,7 +1217,7 @@ await t('categories offered = categories with a ready product card (Spares with 
   const m = toP(b, '919811100001').at(-1).text; ok(/Hamare paas yeh sab hai/.test(m) && /cooker/i.test(m) && /gas stove/i.test(m), m); ok(!/spares/i.test(m), 'no Spares: ' + m);
 });
 await t('WhatsApp catalogue: ready cards become products (no rates), changes update, not-ready cards are removed; a cart from the catalogue is an order', async () => {
-  let R = sRows()(); const b = await fetchStub(() => sBuild({}, () => structuredClone(R)));
+  let R = sRows()(); const b = await fetchStub(() => sBuild({ catalog: 1 }, () => structuredClone(R)));
   let r;   // the first tick already synced
   eq(b.transport.catalogOps.map(o => o.op).join(), 'create,create,create,create'); eq(b.transport.catalog.map(p => p.retailerId).sort(), ['C1', 'G1', 'G2', 'S1']);
   const g1 = b.transport.catalog.find(p => p.retailerId === 'G1'); eq(g1.name, 'Butterfly 2B Glass Top'); ok(/achha model/.test(g1.description) && /Rate aur order ke liye/.test(g1.description) && !/₹|2,?500/.test(g1.description), g1.description); ok(g1.image);
