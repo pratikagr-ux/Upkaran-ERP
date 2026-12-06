@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { fileURLToPath } from 'node:url';
 const n = (v, d) => (v === undefined || v === '' || isNaN(+v) ? d : +v);
 export function loadConfig(env = process.env) {
   return {
@@ -33,7 +34,7 @@ export function loadConfig(env = process.env) {
     supabaseUrl: env.SUPABASE_URL || '', serviceKey: env.SUPABASE_SERVICE_ROLE_KEY || '', ownerUserId: env.OWNER_USER_ID || '',
     exportFile: env.ERP_EXPORT_FILE || '',                      // for testing: read a downloaded backup instead of the cloud
     refreshMinutes: n(env.REFRESH_MINUTES, 120),
-    instructionsFile: env.INSTRUCTIONS_FILE || new URL('../instructions.md', import.meta.url).pathname,   // your own notes for the AI, plain text
-    stateDir: env.STATE_DIR || new URL('../state/', import.meta.url).pathname,
+    instructionsFile: env.INSTRUCTIONS_FILE || fileURLToPath(new URL('../instructions.md', import.meta.url)),   // your own notes for the AI, plain text
+    stateDir: env.STATE_DIR || fileURLToPath(new URL('../state/', import.meta.url)),
   };
 }

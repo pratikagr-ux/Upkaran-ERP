@@ -25,6 +25,14 @@ Follows up on **overdue payments** and **quiet customers** over WhatsApp, in Pra
 4. When happy: set `MODE=live`, run `npm start`, scan the QR (WhatsApp → Linked devices).
 5. After the app (`../src`) changes, run `npm run build:core` again so the agent uses the same logic.
 
+## On a Windows PC (always on)
+1. Install **Node 20+** and **Git** (Git is only needed for updates). Then `git clone https://github.com/pratikagr-ux/Upkaran-ERP.git`.
+2. In the repo folder run `npm install`, then in `agent\` run `npm install` and `npm run build:core`.
+3. Put `.env` in `agent\` (copy `.env.example`; keep `MODE=live`). Never send it by email or chat.
+4. Move the agent from the Mac: stop it there (`./scripts/mac-service.sh stop`), then copy the Mac's `agent/state/` (and, to avoid scanning the QR again, `agent/auth/`) into `agent\` on the PC. Without `auth/`, run `node src/run.mjs`, open `state\qr\index.html` and scan it (WhatsApp → Linked devices). Never run it on both computers at once.
+5. As Administrator, in `agent\`: `powershell -ExecutionPolicy Bypass -File .\scripts\windows-service.ps1 install`. It starts with the PC, restarts after a crash, and stops the PC sleeping. Also `status`, `logs`, `stop`, `start`, `uninstall`.
+6. After code changes: run `scripts\windows-update.cmd` as Administrator. Settings made in the app need no update.
+
 ## Check / preview
 - `npm test` — 122 checks with pretend customers, pretend WhatsApp and a pretend AI.
 - `node src/cli.mjs plan <backup.json>` — who would be contacted and the message. Read-only.
