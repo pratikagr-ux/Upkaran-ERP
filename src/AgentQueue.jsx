@@ -106,6 +106,49 @@ export function StandingCard({ standing }) {
   </div>;
 }
 
+// Sales desk: what earns well, what customers are asking about, enquiries that did not turn into orders, who is about to re-order.
+function DeskList({ title, hint, n, children }) {
+  const [o, setO] = useState(false);
+  if (!n) return null;
+  return <div style={{ borderTop: `1px solid ${C.bdr}`, padding: '6px 0' }}><button onClick={() => setO(v => !v)} style={{ all: 'unset', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', width: '100%', fontSize: 13, fontWeight: 700 }}><span>{title} · {n}</span><span style={{ color: C.sub }}>{o ? '▲' : '▼'}</span></button><div style={{ fontSize: 11, color: C.sub }}>{hint}</div>{o && children}</div>;
+}
+const dLine = { padding: '4px 0', borderTop: `1px dashed ${C.bdr}`, fontSize: 12 };
+export function SalesDeskCard({ desk }) {
+  if (!desk) return null;
+  const { margins: m, enquiries: q, customers: c } = desk;
+  return <div style={card}>
+    <div style={{ fontWeight: 800, marginBottom: 2 }}>📈 Sales desk</div>
+    <div style={{ fontSize: 12, color: C.sub, marginBottom: 6 }}>Margins use the cost of each piece actually sold (last 12 months). Enquiries are what customers ask for in WhatsApp; an enquiry counts as converted when they order it within {21} days. What a customer asked for and did not order is suggested to them first.</div>
+    <DeskList title="Products worth pushing" hint={`Good margin per piece, in stock, bought by several customers (median margin ${m.medianPct}%)`} n={m.push.length}>
+      {m.push.map(r => <div key={r.id} style={dLine}><b>{r.name}</b> <span style={{ color: C.sub }}>{r.cat}</span><div style={{ color: C.sub }}>₹{r.perPc}/pc · {r.pct}% · sold {r.qty12} in 12 months to {r.buyers} customers · stock {r.stock}{!r.card ? ' · no product card yet' : ''}</div></div>)}
+    </DeskList>
+    <DeskList title="Biggest earners (12 months)" hint="Profit = pieces sold × margin per piece" n={m.top.length}>
+      {m.top.map(r => <div key={r.id} style={dLine}><b>{r.name}</b> <span style={{ fontWeight: 700 }}>{inr(r.profit12)}</span><div style={{ color: C.sub }}>{r.qty12} sold · ₹{r.perPc}/pc · {r.costMissing ? 'cost looks missing in the item' : r.pct + '%'} · stock {r.stock}</div></div>)}
+    </DeskList>
+    <DeskList title="Selling a lot at a thin margin" hint="Check the rate or the cost" n={m.lowMargin.length}>
+      {m.lowMargin.map(r => <div key={r.id} style={dLine}><b>{r.name}</b><div style={{ color: C.sub }}>{r.qty12} sold · ₹{r.perPc}/pc · {r.pct}%</div></div>)}
+    </DeskList>
+    <DeskList title="Being asked about now (30 days)" hint={`${q.total} enquiries, ${q.converted} turned into orders`} n={q.interest.length}>
+      {q.interest.map((r, i) => <div key={i} style={dLine}><b>{r.what}</b> <span style={{ color: C.sub }}>{r.people} customer{r.people === 1 ? '' : 's'} · asked {r.asks}× · ordered {r.converted}</span></div>)}
+    </DeskList>
+    <DeskList title="Enquiries waiting for an order" hint="Asked in the last 3 weeks, not ordered yet" n={q.open.length}>
+      {q.open.map((r, i) => <div key={i} style={dLine}><PartyLink id={r.partyId} name={r.name} style={{ fontSize: 12 }} /> — {r.what} <span style={{ color: C.sub }}>({r.age === 0 ? 'today' : r.age + ' days ago'})</span></div>)}
+    </DeskList>
+    <DeskList title="Enquiries that did not convert" hint="Asked, no order within 3 weeks — worth a call or a better rate" n={q.lost.length}>
+      {q.lost.map((r, i) => <div key={i} style={dLine}><PartyLink id={r.partyId} name={r.name} style={{ fontSize: 12 }} /> — {r.what} <span style={{ color: C.sub }}>({dateShort(r.ymd)})</span></div>)}
+    </DeskList>
+    <DeskList title="Customers and what they asked for" hint="Suggested to them first in their next message" n={c.interested.length}>
+      {c.interested.map(r => <div key={r.partyId} style={dLine}><PartyLink id={r.partyId} name={r.name} style={{ fontSize: 12 }} /> — {r.interests.join(', ')}</div>)}
+    </DeskList>
+    <DeskList title="Regulars due to re-order" hint="By their own buying rhythm — what they usually take" n={c.due.length}>
+      {c.due.map(r => <div key={r.partyId} style={dLine}><PartyLink id={r.partyId} name={r.name} style={{ fontSize: 12 }} /> <span style={{ color: r.inDays < 0 ? C.red : C.sub }}>{r.inDays < 0 ? `${-r.inDays} days late` : r.inDays === 0 ? 'due today' : `in ${r.inDays} days`}</span> <span style={{ color: C.sub }}>(every ~{r.cycle} days){r.usual.length ? ' · usual: ' + r.usual.join(', ') : ''}</span></div>)}
+    </DeskList>
+    <DeskList title="Regulars who went quiet" hint="They used to order often and have gone well past their usual gap" n={c.slipping.length}>
+      {c.slipping.map(r => <div key={r.partyId} style={dLine}><PartyLink id={r.partyId} name={r.name} style={{ fontSize: 12 }} /> <span style={{ color: C.red }}>{r.quiet} days quiet</span> <span style={{ color: C.sub }}>(usually every ~{r.cycle}){r.usual.length ? ' · usual: ' + r.usual.join(', ') : ''}</span></div>)}
+    </DeskList>
+  </div>;
+}
+
 export function postsOn(posts, ymd, today) {
   return (posts || []).filter(p => p.status === 'approved' && (p.repeat
     ? p.active !== false && (!p.repeat.days?.length || p.repeat.days.includes(dowOf(ymd))) && !(ymd === today && p.last_day === today)
@@ -353,6 +396,7 @@ export default function AgentQueue({ shadow }) {
   </div>
   <CallList list={plan.callList} />
   <StandingCard standing={plan.standing} />
+  <SalesDeskCard desk={plan.salesDesk} />
   <NewNumbers leads={plan.leads} send={send} toast={toast} />
   <LearnCard learn={plan.learn} send={send} toast={toast} />
   <SalesResults report={plan.salesReport} />

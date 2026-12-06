@@ -9,6 +9,7 @@ import { createCalendar, addDays } from './calendar.js';
 import { THANKS_VARIANT, THANKS_ASK, fill } from './variants.js';
 import { createSalesBook } from './sales.js';
 import { createStanding, STANCE_LABEL } from './standing.js';
+import { createSalesDesk, recordEnquiry } from './salesDesk.js';
 import { sanitizeSales, understandSales, matchProducts, matchCategory, fillT, displayName, isNotNow, variantLabel, variantLines } from '../../src/salesKit.mjs';
 import { createHash } from 'node:crypto';
 import { normText } from '../../src/agentRules.mjs';
@@ -83,7 +84,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
   // Limits / rules / instructions saved in the app (clamped to hard ceilings) override the .env defaults.
   function applySettings(raw, announce = true) {
     const s = sanitizeSettings(raw);
-    Object.assign(cfg, s.limits); cfg.alertPhone = s.alertPhone || ''; cfg.orderAlerts = s.orderAlerts; cfg.statusAudiences = s.statusAudiences; cfg.stickers = s.stickers; salesCfg = s.sales; if (erp) { book = createSalesBook({ erp, cfg, sales: salesCfg, todayYmd: ist(now()).ymd }); brain.setSalesBook?.(book); } brain.setRules?.(s.rules); brain.setInstructions?.(s.instructions); brain.setPayInfo?.(s.payInfo);
+    Object.assign(cfg, s.limits); cfg.alertPhone = s.alertPhone || ''; cfg.orderAlerts = s.orderAlerts; cfg.statusAudiences = s.statusAudiences; cfg.stickers = s.stickers; salesCfg = s.sales; if (erp) { book = createSalesBook({ erp, cfg, sales: salesCfg, todayYmd: ist(now()).ymd, enquiries: st.enquiries || [] }); brain.setSalesBook?.(book); } brain.setRules?.(s.rules); brain.setInstructions?.(s.instructions); brain.setPayInfo?.(s.payInfo);
     st.settings = raw; if (announce) { dirty = true; event({ ts: now(), type: 'settings', note: 'settings updated from the app' }); save(); }   // limits may change the calendar: re-plan at the next check
   }
   if (st.settings) applySettings(st.settings, false);
@@ -93,7 +94,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     if (!force && erp && now() - refreshedAt < maxAgeMs) return;
     erp = await loadErp(await loadRows());
     brain.setErp?.(erp);
-    book = createSalesBook({ erp, cfg, sales: salesCfg, todayYmd: ist(now()).ymd }); brain.setSalesBook?.(book);
+    book = createSalesBook({ erp, cfg, sales: salesCfg, todayYmd: ist(now()).ymd, enquiries: st.enquiries || [] }); brain.setSalesBook?.(book);
     cands = buildCandidates(erp, cfg, now(), { promises: st.promises });
     refreshedAt = now(); dirty = true;
     scanPayments(); scanSales(); scanOrders(); checkPromises();
@@ -770,6 +771,11 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     return { rows: rows.sort((a, b) => b.bal - a.bal), counts, labels: STANCE_LABEL, applied: !!cfg.standingOn, desk };
   }
 
+  function salesDeskView() {
+    if (!erp) return null;
+    try { return createSalesDesk({ erp, st, book, cfg, todayYmd: ist(now()).ymd }).view(); } catch (e) { event({ ts: now(), type: 'error', note: 'sales desk: ' + e.message }); return null; }
+  }
+
   // One step of outreach: at most one message, and only when every rule allows it.
   async function tick() {
     if (cfg.mode === 'off') return { action: 'off' };
@@ -931,11 +937,13 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       if (!again && !lead) await say(fillT(T.orderAck, v));
       const what = u.variant ? displayName(u.variant) : u.items.length ? u.items.map(displayName).join(' / ') : u.cat || '';
       const note = `🛒 ${again ? 'More about the order' : 'Order'} from ${who}:\n"${text}"${u.about ? `\n${u.about}` : ''}${what ? `\nLooks like: ${what}` : '\nProduct not clear — please ask them'}${u.qty ? ` · qty ${u.qty}` : ''}${lead ? '\n(New number — the agent did not reply.)' : ''}`;
+      if (!test) recordEnquiry(st, { ts: now(), ymd: today, phone, partyId: party?.id, name: party?.name, kind: 'order', itemIds: u.variant ? [u.variant.id] : (u.items || []).map(i => i.id), cat: u.cat || null, text });
       st.escalations.push({ ts: now(), partyId: party?.id, name: party?.name || '+' + phone, phone, text, kind: 'order', note: `🛒 Order: ${what || 'product not clear'}${u.qty ? ' × ' + u.qty : ''}`, done: false });
       event({ ts: now(), type: 'escalation', partyId: party?.id, name: party?.name, phone, text, note: 'Order', intent: 'order' });
       await notifyOwner(note); return { intent: 'order', escalated: true };
     }
     let cat = u.cat || conv.cat, items;
+    if (!test && (u.kind === 'product' || u.kind === 'category')) { recordEnquiry(st, { ts: now(), ymd: today, phone, partyId: party?.id, name: party?.name, kind: u.kind, itemIds: u.kind === 'product' ? (u.items || []).map(i => i.id) : [], cat: u.kind === 'product' ? ((u.items || [])[0] || {}).cat || null : cat, text }); }
     if (u.kind === 'product') items = u.items;
     else {
       if (cat !== conv.cat) conv.shown = [];
@@ -1222,6 +1230,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       const it = knownButNoCard(text);
       if (it && !openIssue) {                                    // a product without a photo yet: you are told, the customer gets no "we'll check" line
         await notifyOwner(`📸 ${party.name} (+${phone}) asked about *${displayName(it)}* — it has no product card yet (photo + description). Please reply yourself.\n"${text}"`);
+        if (!party.test) recordEnquiry(st, { ts: now(), ymd: ist(now()).ymd, phone, partyId: party.id, name: party.name, kind: 'product', itemIds: [it.id], cat: it.cat || null, text });
         st.escalations.push({ ts, partyId: party.id, name: party.name, phone, text, kind: 'product', note: `Asked about ${displayName(it)} — no product card yet`, done: false });
         save(); return { action: 'handled', intent: 'no_card', escalated: true };
       }
@@ -1405,5 +1414,5 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     event({ ts: now(), type: 'control', note: `${cmd} from the app` }); save();
   }
 
-  return { refresh, tick, tickStatus, handleInbound, syncLabels, syncCatalog, ordersChanged, applyPlanActions, publicPlan: () => { const p = cal.publicView(), tests = st.tests || [], standing = standingView(), extra = { tests, callList: callList(standing), parties: partyFollow(), standing, ...salesView() }; return p ? { ...p, ...extra } : { v: 2, days: [], ...extra }; }, get calendar() { return cal; }, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
+  return { refresh, tick, tickStatus, handleInbound, syncLabels, syncCatalog, ordersChanged, applyPlanActions, publicPlan: () => { const p = cal.publicView(), tests = st.tests || [], standing = standingView(), extra = { salesDesk: salesDeskView(), tests, callList: callList(standing), parties: partyFollow(), standing, ...salesView() }; return p ? { ...p, ...extra } : { v: 2, days: [], ...extra }; }, get calendar() { return cal; }, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
 }

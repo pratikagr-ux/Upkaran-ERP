@@ -1515,5 +1515,25 @@ await t('recovery / sales rules: a key buyer is chased gently (every 10 days) an
   const r = await xProject(smallRows, rep, { standingOn: 1, afterPaymentDays: 0, chatQuietDays: 0 }); ok(placements(r, 'X', 'sales').length > 0, 'a customer who replies keeps a little sales');
 });
 
+await t('sales desk: enquiries are logged, converted when ordered, open then lost otherwise; what was asked for is suggested first; regulars get a next-order date', async () => {
+  const { createSalesDesk, recordEnquiry } = await import('../src/salesDesk.js');
+  const lk = card('LK', 'Lakdi Chulha', 'Jeevan Sigdi', 2000, {}); const rf = () => { const r = sRows()(); r['data:items'].push(lk); return r; };
+  const erp = await loadErp(rf()), st = { enquiries: [] };
+  const p = erp.state.parties.find(x => x.id === 'R'); ok(p, 'party R');
+  recordEnquiry(st, { ts: 1, ymd: addDays(TODAY, -5), phone: '1', partyId: 'R', name: p.name, kind: 'product', itemIds: ['LK'], cat: 'Lakdi Chulha', text: 'lakdi chulha' });
+  recordEnquiry(st, { ts: 2, ymd: addDays(TODAY, -5), phone: '1', partyId: 'R', name: p.name, kind: 'product', itemIds: ['LK'], cat: 'Lakdi Chulha', text: 'lakdi chulha' }); eq(st.enquiries.length, 1, 'same ask on the same day is one'); eq(st.enquiries[0].n, 2);
+  recordEnquiry(st, { ts: 3, ymd: addDays(TODAY, -40), phone: '1', partyId: 'R', name: p.name, kind: 'category', cat: 'Cooker', text: 'cooker' });
+  let book = createSalesBook({ erp, cfg: cfgBase(SP), sales: sanitizeSales({}), todayYmd: TODAY, enquiries: st.enquiries });
+  let v = createSalesDesk({ erp, st, book, cfg: cfgBase(SP), todayYmd: TODAY }).view();
+  eq(v.enquiries.open.length, 1); eq(v.enquiries.open[0].what.includes('Jeevan') || v.enquiries.open[0].what.length > 0, true); eq(v.enquiries.lost.length, 1, 'the 40-day-old one never converted');
+  eq(v.customers.interested.length, 1);
+  eq(book.recommendFor(book.profile(p), new Set()).id, 'LK', 'asked for the lakdi chulha → suggested first');
+  const st2 = { enquiries: [{ ts: 1, ymd: addDays(TODAY, -5), key: 'k', phone: '1', partyId: 'R', name: 'R', kind: 'product', itemIds: ['LK'], cat: 'Lakdi Chulha', text: '', n: 1 }] };
+  const r2 = rf(); r2['data:sales'].push({ id: 'cv', partyId: 'R', date: addDays(TODAY, -2), total: 2000, items: [{ itemId: 'LK', itemName: 'Jeevan Sigdi', qty: 1, rate: 2000 }] });
+  const erp2 = await loadErp(r2); v = createSalesDesk({ erp: erp2, st: st2, book: createSalesBook({ erp: erp2, cfg: cfgBase(SP), sales: sanitizeSales({}), todayYmd: TODAY }), cfg: cfgBase(SP), todayYmd: TODAY }).view();
+  eq(v.enquiries.converted, 1, 'ordered it two days later → converted'); eq(v.enquiries.open.length, 0);
+  ok(Array.isArray(v.margins.top) && Array.isArray(v.customers.due), 'margin and next-order lists exist');
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

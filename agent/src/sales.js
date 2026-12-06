@@ -11,7 +11,7 @@ import { daysBetween } from './time.js';
 const addDays = (ymd, n) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
 const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor((s.length - 1) / 2)] : null; };
 
-export function createSalesBook({ erp, cfg, sales, todayYmd }) {
+export function createSalesBook({ erp, cfg, sales, todayYmd, enquiries = [] }) {
   const S = erp.state, T = { ...DEFAULT_SALES_TEMPLATES, ...(sales?.templates || {}) };
   const catCfg = sales?.categories || [], seasons = sales?.seasons || [], lighterIds = new Set(sales?.lighterIds || []);
   const hotCats = (sales && sales.hotCats) || ['Lighter', 'Lakdi Chulha'];
@@ -103,7 +103,9 @@ export function createSalesBook({ erp, cfg, sales, todayYmd }) {
       // anyone who bought a high-demand category in the last year goes first in the queue (Settings → hotCats)
       hot: hotCats.some(c => (catLast[c] || '') >= addDays(todayYmd, -365)) || lighterIds.has(p.id),
       // what they keep re-ordering: items bought on 2+ different days that we still sell, most often first
-      repeat: Object.entries(itemDates).filter(([, d]) => d.size >= 2).map(([id, d]) => ({ it: S.items.find(x => x.id === id), n: d.size })).filter(x => x.it && selling(x.it.cat) && (x.it.stock || 0) > 0).sort((a, b) => b.n - a.n).slice(0, 3).map(x => displayName(x.it)),
+      repeat: Object.entries(itemDates).filter(([, d]) => d.size >= 2).map(([id, d]) => ({ it: S.items.find(x => x.id === id), n: d.size })).filter(x => x.it && selling(x.it.cat) && (x.it.stock || 0) > 0).sort((a, b) => b.n - a.n).slice(0, 3).map(x => displayName(x.it) || x.it.name),
+      // what they asked about in the last 60 days and have not bought: suggested first
+      asked: enquiries.filter(e => e.partyId === p.id && e.ymd >= addDays(todayYmd, -60)).sort((a, b) => b.ts - a.ts),
       cycle: gaps.length >= 2 ? median(gaps) : null,
       regular: dates.length >= 3 && !!last && daysBetween(last, todayYmd) <= 90,
     };
@@ -125,6 +127,11 @@ export function createSalesBook({ erp, cfg, sales, todayYmd }) {
   // what to show a regular buyer next: something in the categories they buy that they haven't bought, not shown lately;
   // new arrivals and slow stock first; a gas stove buyer is offered spares every other time
   function recommendFor(pr, avoid = new Set(), round = 0) {
+    for (const e of pr.asked || []) {                         // something they asked about and did not order: first
+      const ids = e.itemIds && e.itemIds.length ? e.itemIds : null;
+      const it = ids ? ids.map(id => byId.get(id)).find(x => x && ready(x) && !bought(pr, x) && !avoid.has(x.id)) : e.cat ? rankedIn(e.cat).find(x => !bought(pr, x) && !avoid.has(x.id)) : null;
+      if (it) return it;
+    }
     const cats = [...new Set([...pushCats, ...pr.cats])];     // the pushed category first, even for someone who never bought it
     if (cats.includes('Gas Stove') && round % 2 === 1 && !cats.includes('Spares')) cats.unshift('Spares');
     for (const c of cats) { const it = rankedIn(c).find(x => !bought(pr, x) && !avoid.has(x.id)); if (it) return it; }
