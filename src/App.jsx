@@ -483,7 +483,7 @@ function isSupplierParty(p){ return p.type==='supplier'||p.type==='both'; }
 // A Jaali line added alongside an Infrared line (see the "Include Jaali"
 // bundling in SaleEntry) is kept as its own line for stock/rate purposes, but
 // customer/dispatch-facing text shows it folded into the Infrared line above
-// it — one combined "Infrared +Jaali" bullet with summed rate and amount,
+// it — one combined "<Infrared model> +Jaali" bullet with summed rate and amount,
 // rather than two separate bullets.
 function mergeBundledLines(items){
   const out=[];
@@ -2586,8 +2586,8 @@ function SaleEntry({onSaved,mode='sale'}){
     const qty=parseQty(draft.qty,draft.peti);
     if(isNaN(qty)||qty<=0)return toast('Invalid qty','error');
     const bundleJaali=draft.cat==='Infrared'&&draft.withJaali;
-    const mainName=bundleJaali?'Infrared +Jaali':draft.cName;
-    const mainDName=bundleJaali?'Infrared +Jaali':draft.dName;
+    const mainName=bundleJaali?(draft.cName||draft.iName)+' +Jaali':draft.cName;       // keeps the model (K-Star / Ivansh…) in the bill and dispatch text
+    const mainDName=bundleJaali?(draft.dName||draft.iName)+' +Jaali':draft.dName;
     const newLines=[{id:uid('L'),itemId:draft.itemId,itemName:draft.iName,customerName:mainName,dispatchName:mainDName,peti:draft.peti,qty,rate:Number(draft.rate)||0,warranty:DAMAGE_TRACKED_CATS.has(draft.cat)?draft.warranty:undefined}];
     if(bundleJaali){
       const jaali=state.items.find(x=>x.active!==false&&(x.internal||'').toLowerCase()==='jaali');

@@ -969,7 +969,7 @@ await t('sales calendar: lighter every 15 days, regular buyer at their own cycle
   const b = await fetchStub(() => sBuild());
   const k = salesItems(b, 'K')[0]; eq(k.day, TODAY); eq(k.cand.tpl, 'lighter'); ok(/pichhle order ko 16 din/.test(k.text), k.text); ok(/Lighter customer/.test(k.originLabel));
   const r = salesItems(b, 'R')[0]; eq(r.day, addDays(TODAY, 7), 'last order 20 days ago, usual gap 30 → day 27'); eq(r.cand.tpl, 'recommend'); eq(r.cand.itemId, 'G2'); eq(r.media, undefined); ok(r.cand.media.endsWith('G2.jpg'));
-  ok(/^Namaste Bhaiya 🙏 Yeh model bhi dekhiye:/.test(r.text) && !/Butterfly/.test(r.text) && /\*Prestige 3B Steel\*/.test(r.text) && /Rate: ₹3,200/.test(r.text), r.text); ok(checkDraft(r.text, { ...r.cand, balance: 0, bills: [] }).ok, 'the rate is allowed');
+  ok(/^Namaste Bhaiya 🙏 Hamare kuchh popular models jo aap order kar sakte hain 👇/.test(r.text) && !/Butterfly/.test(r.text) && /\*Prestige 3B Steel\*/.test(r.text) && /Rate: ₹3,200/.test(r.text), r.text); ok(checkDraft(r.text, { ...r.cand, balance: 0, bills: [] }).ok, 'the rate is allowed');
   const o = salesItems(b, 'O')[0]; eq(o.day, TODAY); eq(o.cand.tpl, 'lapsed'); ok(/Kaafi din ho gaye/.test(o.text) && /🔥 Gas Stove/.test(o.text) && /ka season hai/.test(o.text), o.text);
   const n = salesItems(b, 'N')[0]; eq(n.cand.tpl, 'intro'); ok(/wholesale supplier/.test(n.text)); eq(salesItems(b, 'N').length, 1, 'once a month');
   eq(salesItems(b, 'D').length, 0, 'overdue → no sales message'); const w = salesItems(b, 'W')[0]; ok(w.alts && /koi dikkat hui ho/.test(w.alts.winback), 'win-back offered');
@@ -1242,16 +1242,14 @@ await t('WhatsApp catalogue: ready cards become products (no rates), changes upd
   // switched off in Settings → no sync
   const off = await fetchStub(() => sBuild({ catalog: 0 })); off.clock.t += 16 * 60000; eq((await off.agent.syncCatalog()).action, 'skip');
 });
-await t('polls: a payment reminder is followed by a tap-to-answer poll and a tap works like typing; photos go as one album + "Aage kya karein?"; chats get WhatsApp Business labels', async () => {
+await t('polls: no poll after a payment reminder; a tap works like typing; photos go as one album + "Aage kya karein?"; chats get WhatsApp Business labels', async () => {
   const b = await fetchStub(() => sBuild());
   await act(b, 'approve', null, null, TODAY);
   await fetchStub(async () => { for (let i = 0; i < 14; i++) { await b.agent.tick(); b.clock.t += 6 * 60000; } });
-  const pp = b.transport.polls.find(p => p.phone === '919811100005'); ok(pp, 'poll after the reminder to Due Dinesh: ' + JSON.stringify(b.transport.polls.map(p => p.phone)));
-  eq(pp.options.length, 6); ok(b.store.st.log.some(e => e.kind === 'payment' && e.phone === '919811100005'), 'the reminder itself');
-  let r = await b.agent.handleInbound({ phone: '919811100005', poll: { id: pp.id, option: '✅ Aaj payment kar dunga' }, ts: b.clock.t });
-  eq(b.store.st.promises.D, TODAY, JSON.stringify(r)); ok(b.store.st.log.some(e => e.dir === 'in' && e.text === '[tapped] ✅ Aaj payment kar dunga'));
-  r = await b.agent.handleInbound({ phone: '919811100005', poll: { id: 'nope', option: 'x' }, ts: b.clock.t }); eq(r.action, 'poll-unknown');
-  r = await b.agent.handleInbound({ phone: '919811100003', poll: { id: pp.id, option: '✅ Aaj payment kar dunga' }, ts: b.clock.t }); eq(r.action, 'poll-unknown', 'someone else\'s poll');
+  ok(b.store.st.log.some(e => e.kind === 'payment' && e.phone === '919811100005'), 'the reminder itself');
+  ok(!b.transport.polls.some(p => p.phone === '919811100005'), 'no poll after a payment reminder (owner does not want it): ' + JSON.stringify(b.transport.polls.map(p => p.phone)));
+  let r = await b.agent.handleInbound({ phone: '919811100005', poll: { id: 'nope', option: 'x' }, ts: b.clock.t }); eq(r.action, 'poll-unknown');
+  b.store.st.promises.D = TODAY;            // (a promise for the 'Promised' label below)
   // photos: one album, then the "what next" poll (no "more" when nothing is left)
   const nA = b.transport.albums.length, nP = b.transport.polls.length;
   r = await fetchStub(() => b.agent.handleInbound({ phone: '919811100001', text: 'gas stove dikhao', ts: b.clock.t }));
@@ -1273,20 +1271,26 @@ await t('polls: a payment reminder is followed by a tap-to-answer poll and a tap
   b.agent.applySettings({ limits: { polls: 0, albums: 0 } }); const n2 = b.transport.polls.length;
   await fetchStub(() => b.agent.handleInbound({ phone: '919811100004', text: 'gas stove dikhao', ts: b.clock.t })); eq(b.transport.polls.length, n2); ok(b.transport.sent.filter(m => m.phone === '919811100004' && m.image && !m.album).length >= 1);
 });
+await t('group names: Dispatch/Despatch, capitals, spaces and a trailing "Group" do not matter; two matches are refused', async () => {
+  const { findGroup } = await import('../src/groupMatch.js');
+  const L = [{ id: 'a', subject: 'Upkaran despatch' }, { id: 'b', subject: 'Family' }, { id: 'c', subject: 'Raipur Traders A' }, { id: 'd', subject: 'Raipur Traders B' }];
+  for (const n of ['Upkaran Dispatch', 'upkaran despatch', 'Upkaran Dispatch Group', ' UPKARAN  DISPATCH ']) eq(findGroup(L, n).group?.id, 'a', n);
+  eq(findGroup(L, 'Raipur Traders'), { group: null, many: true }); eq(findGroup(L, 'Nothing here'), { group: null, many: false }); eq(findGroup(L, '').group, null);
+});
 await t('a recommendation of 2–3 products goes as one album, the message (with every model and rate) under the photos', async () => {
   const rf = () => { const r = sRows()(); r['data:items'] = r['data:items'].map(i => i.id === 'G3' ? card('G3', 'Gas Stove', 'Sunflame 4B Brass', 4100) : i); return r; };
   const b = await fetchStub(() => sBuild({}, rf));
   const r = salesItems(b, 'R')[0]; eq(r.cand.tpl, 'recommend'); eq([r.cand.itemId, r.cand.more.map(m => m.itemId)], ['G2', ['G3']]);
-  ok(/Aapke liye yeh models/.test(r.text) && /1️⃣ \*Prestige 3B Steel\* — ₹3,200/.test(r.text) && /2️⃣ \*Sunflame 4B Brass\* — ₹4,100/.test(r.text), r.text);
+  ok(/Hamare kuchh popular models jo aap order kar sakte hain/.test(r.text) && /1️⃣ \*Prestige 3B Steel\* — ₹3,200/.test(r.text) && /2️⃣ \*Sunflame 4B Brass\* — ₹4,100/.test(r.text), r.text);
   ok(checkDraft(r.text, { ...r.cand, balance: 0, bills: [] }).ok, 'both rates allowed');
   const pv = b.agent.publicPlan().days.flatMap(d => d.items).find(i => i.key === r.key); eq(pv.mediaMore, ['https://img.example/G3.jpg']);
   b.clock.t = TUE_11 + 7 * 864e5; await fetchStub(() => b.agent.refresh(true)); b.agent.calendar.rebuild(); await act(b, 'approve', null, null, addDays(TODAY, 7));
   await fetchStub(async () => { for (let i = 0; i < 14; i++) { await b.agent.tick(); b.clock.t += 6 * 60000; } });
   eq(b.transport.albums.filter(a => a.phone === '919811100001'), [{ phone: '919811100001', n: 2 }]);
-  const al = b.transport.sent.filter(m => m.phone === '919811100001' && m.album); ok(/Aapke liye yeh models/.test(al[0].text) && /Sunflame/.test(al[1].text), JSON.stringify(al.map(m => m.text)));
+  const al = b.transport.sent.filter(m => m.phone === '919811100001' && m.album); ok(/Hamare kuchh popular models jo aap order kar sakte hain/.test(al[0].text) && /Sunflame/.test(al[1].text), JSON.stringify(al.map(m => m.text)));
   ok(b.store.st.log.some(e => e.kind === 'sales' && e.phone === '919811100001' && e.itemId === 'G2' && e.status === 'sent'));
   ok(b.store.st.salesShown.R.G2 && b.store.st.salesShown.R.G3, 'both marked as shown');
-  const b2 = await fetchStub(() => sBuild({ albums: 0 }, rf)); const r2 = salesItems(b2, 'R')[0]; eq([r2.cand.itemId, r2.cand.more], ['G2', undefined], 'albums off → one product'); ok(/Yeh model bhi dekhiye/.test(r2.text));
+  const b2 = await fetchStub(() => sBuild({ albums: 0 }, rf)); const r2 = salesItems(b2, 'R')[0]; eq([r2.cand.itemId, r2.cand.more], ['G2', undefined], 'albums off → one product'); ok(/Hamare kuchh popular models/.test(r2.text));
 });
 await t('no rates for Infrared / Lakdi Chulha / Lighter (rates keep changing): photos, recommendations and replies show none', async () => {
   const rf = () => { const r = sRows()(); r['data:items'].push(card('I1', 'Infrared', 'Infrared Cooker 2000W', 1800), card('LC', 'Lakdi Chulha', 'Lakdi Chulha Big', 900)); r['data:items'] = r['data:items'].map(i => i.id === 'L1' ? { ...i, waOn: true, photos: ['https://img.example/L1.jpg'] } : i); return r; };

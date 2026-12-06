@@ -710,7 +710,6 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       const sent = await deliver({ phone: cur.phone, text, kind: cur.kind, cand: { partyId: cur.partyId, name: cur.name }, key: cur.key, origin: cur.origin, media, already,
         extra: cur.kind === 'sales' ? { tpl: cur.edited ? 'edited' : cur.cand.tpl || 'lapsed', ...(cur.cand.cat ? { cat: cur.cand.cat } : {}), ...(cur.cand.itemId ? { itemId: cur.cand.itemId } : {}) } : null });
       if (sent && cur.cand.itemId) markShown(cur.partyId, [cur.cand.itemId]);
-      if (sent && cur.kind === 'payment') await sendPoll(cur.phone, 'pay', { cand: { partyId: cur.partyId, name: cur.name } });
       if (sent && cur.scheduledId) { (st.schedSent ||= {})[cur.scheduledId] = now(); }
       if (!sent) { st.sendFails = st.sendFails || {}; const n = (st.sendFails[cur.key] = (st.sendFails[cur.key] || 0) + 1); if (n >= 2) cal.block(today, cur.key, 'sending failed twice — check the number', cur.name); }
       save(); cal.rebuild();

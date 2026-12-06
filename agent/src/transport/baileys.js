@@ -2,6 +2,7 @@
 // It is only started when MODE=live. Scan the QR code once (WhatsApp → Linked devices → Link a device); the session is
 // kept in agent/auth/ so you do not have to scan again. Not covered by the automated tests (needs a real phone).
 import path from 'node:path';
+import { findGroup } from '../groupMatch.js';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import pino from 'pino';
@@ -215,9 +216,8 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
     async sendToGroup(name, text) {
       if (!sock || !ready) throw new Error('WhatsApp is not connected');
       if (!groupCache || Date.now() - groupCache.at > 10 * 60000) groupCache = { at: Date.now(), list: Object.values(await sock.groupFetchAllParticipating()).map(g => ({ id: g.id, subject: String(g.subject || '') })) };
-      const n = String(name).trim().toLowerCase(), exact = groupCache.list.filter(g => g.subject.trim().toLowerCase() === n), part = groupCache.list.filter(g => g.subject.toLowerCase().includes(n));
-      const g = exact[0] || (part.length === 1 ? part[0] : null);
-      if (!g) throw new Error(part.length > 1 ? `more than one group matches "${name}"` : `this WhatsApp number is not in a group called "${name}"`);
+      const { group: g, many } = findGroup(groupCache.list, name);
+      if (!g) throw new Error(many ? `more than one group matches "${name}"` : `this WhatsApp number is not in a group called "${name}"`);
       await sleep(1000 + Math.random() * 2000);
       remember(await sock.sendMessage(g.id, { text }));
       return g.subject;
