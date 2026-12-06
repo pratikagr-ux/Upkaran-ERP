@@ -72,6 +72,31 @@ export function CallList({ list }) {
   </div>;
 }
 
+const STANCE_COLOR = { recovery: '#c62828', cooperative: '#16a34a', 'light-sales': '#d97706', standard: '#6b7280' };
+const VALUE_WORD = { key: 'Key buyer', regular: 'Regular', small: 'Small' }, HABIT_WORD = { prompt: 'pays on time', slow: 'pays a bit late', chronic: 'pays very late', unknown: 'no history' };
+// Preview only (phase 1): how the recovery and sales sides would treat each customer with a balance. Nothing here changes what is sent.
+export function StandingCard({ standing }) {
+  const [open, setOpen] = useState(null);
+  if (!standing || !standing.rows || !standing.rows.length) return null;
+  const order = ['recovery', 'cooperative', 'light-sales', 'standard'], labels = standing.labels || {};
+  return <div style={card}>
+    <div style={{ fontWeight: 800, marginBottom: 2 }}>🧭 Customer standing <Badge v="preview" color="gray" /></div>
+    <div style={{ fontSize: 12, color: C.sub, marginBottom: 6 }}>How the recovery and sales sides would treat each customer, from what they buy and how they pay. This is only a preview — nothing here changes what is sent yet. "Now → new" is the days between reminders.</div>
+    {order.filter(k => standing.counts[k]).map(k => { const rows = standing.rows.filter(r => r.stance === k), isOpen = open === k;
+      return <div key={k} style={{ borderTop: `1px solid ${C.bdr}`, padding: '6px 0' }}>
+        <button onClick={() => setOpen(isOpen ? null : k)} style={{ all: 'unset', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', width: '100%', fontSize: 13, fontWeight: 700 }}>
+          <span><span style={{ color: STANCE_COLOR[k] }}>●</span> {labels[k] || k} · {rows.length}</span><span style={{ color: C.sub, fontWeight: 600 }}>{inr(rows.reduce((a, r) => a + r.bal, 0))} {isOpen ? '▲' : '▼'}</span>
+        </button>
+        {isOpen && rows.map(r => <div key={r.partyId} style={{ padding: '6px 0', borderTop: `1px dashed ${C.bdr}` }}>
+          <PartyLink id={r.partyId} name={r.name} style={{ fontSize: 13 }} /> <span style={{ fontSize: 12, fontWeight: 700 }}>{inr(r.bal)}</span>{r.call && <span style={{ fontSize: 11, color: C.red }}> · 📞 call</span>}
+          <div style={{ fontSize: 11, color: C.sub }}>{VALUE_WORD[r.value]} ({inr(r.y1)}/yr) · {HABIT_WORD[r.habit]}{r.paceAge ? ` · oldest ${r.paceAge} days` : ''}{r.nDelayed ? ` · ${r.nDelayed} late bills` : ''}</div>
+          <div style={{ fontSize: 12 }}>{r.reason}</div>
+          <div style={{ fontSize: 11, color: C.sub }}>Reminder every {r.gapNow} → {r.gapNew} days · tone {r.tone} · sales {r.salesMode}</div>
+        </div>)}
+      </div>; })}
+  </div>;
+}
+
 export function postsOn(posts, ymd, today) {
   return (posts || []).filter(p => p.status === 'approved' && (p.repeat
     ? p.active !== false && (!p.repeat.days?.length || p.repeat.days.includes(dowOf(ymd))) && !(ymd === today && p.last_day === today)
@@ -318,6 +343,7 @@ export default function AgentQueue({ shadow }) {
     </div>}
   </div>
   <CallList list={plan.callList} />
+  <StandingCard standing={plan.standing} />
   <NewNumbers leads={plan.leads} send={send} toast={toast} />
   <LearnCard learn={plan.learn} send={send} toast={toast} />
   <SalesResults report={plan.salesReport} />

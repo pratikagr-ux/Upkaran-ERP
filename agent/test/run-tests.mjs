@@ -1466,7 +1466,7 @@ await t('two numbers for one customer: messages go to both, a reply from either 
 });
 await t('hot buyers: lakdi chulha customers get their own 15-day message and go first', async () => {
   const lk = card('LK', 'Lakdi Chulha', 'Lakdi Chulha Big', 2000, { waOn: false, photos: [] }); const rf = () => { const r = sRows({ sales: [sl('lk1', 'O', 20, 'LK', 'Lakdi Chulha Big', 2000)] })(); r['data:items'].push(lk); return r; };
-  const b = await fetchStub(() => sBuild({}, rf)); const o = salesItems(b, 'O')[0]; eq(o.cand.tpl, 'lakdi'); ok(/Lakdi chulha mein koi requirement\?\nAbhi demand bahut achhi hai/.test(o.text), o.text); ok(/Lakdi chulha customer/.test(o.originLabel), o.originLabel);
+  const b = await fetchStub(() => sBuild({}, rf)); const o = salesItems(b, 'O')[0]; eq(o.cand.tpl, 'lakdi'); ok(/Lakdi chulha mein koi requirement\?\n([^\n]*ka season hai[^\n]*\n)?Kitne pc bhej dein\?$/.test(o.text), o.text); ok(/Lakdi chulha customer/.test(o.originLabel), o.originLabel);
   const today = calDay(b).items.filter(i => i.kind === 'sales').map(i => i.partyId); ok(today.indexOf('O') >= 0 && today.indexOf('O') <= today.indexOf('R') || today.indexOf('R') < 0, 'hot buyers ahead: ' + today);
 });
 await t('status stickers: Lighter → Huge Demand, 2B mini body 1.8kg → Best Seller, VS2 → Most Popular, Lava → Premium Quality; the label is drawn on the photo', async () => {
@@ -1477,6 +1477,28 @@ await t('status stickers: Lighter → Huge Demand, 2B mini body 1.8kg → Best S
   const sharp = (await import('sharp')).default, base = await sharp({ create: { width: 600, height: 600, channels: 3, background: '#eee' } }).jpeg().toBuffer();
   const { addSticker } = await import('../src/stickers.js'), out = await addSticker(base, { text: 'Huge Demand', color: '#d32f2f' });
   const px = await sharp(out).extract({ left: 34, top: 44, width: 4, height: 4 }).raw().toBuffer(); ok(px[0] > 150 && px[1] < 90, 'red label in the corner: ' + [...px.slice(0, 3)]);
+});
+await t('lakdi chulha is pushed: first in every category list (with its demand tag) and the first suggestion, even to "kaafi din ho gaye" customers', async () => {
+  const lk = card('LK', 'Lakdi Chulha', 'Jeevan Sigdi', 2000, {}); const rf = () => { const r = sRows()(); r['data:items'].push(lk); return r; };
+  const b = await fetchStub(() => sBuild({}, rf)); const o = salesItems(b, 'O')[0];
+  ok(/\n🪵 Lakdi Chulha — abhi demand zyada hai 🔥\n/.test(o.text) && o.text.indexOf('Lakdi Chulha') < o.text.indexOf('Gas Stove'), o.text);
+  const erp = await loadErp(rf()), book = createSalesBook({ erp, cfg: cfgBase(SP), sales: sanitizeSales({}), todayYmd: TODAY });
+  eq(book.recommendFor(book.profile(erp.state.parties.find(p => p.id === 'R')), new Set()).id, 'LK', 'a regular gas-stove buyer is suggested the lakdi chulha first');
+});
+
+await t('customer standing: big buyers get patience and sales, small late payers get recovery, small amounts get light sales', async () => {
+  const { createStanding } = await import('../src/standing.js'), day = realDay;
+  const r = { 'data:parties': ['KEY', 'REG', 'SML', 'TINY'].map(id => ({ id, name: id, type: 'customer', phone: '', ob: 0, credit: 30 })), 'data:sales': [], 'data:payments': [], 'data:followups': [] };
+  const sale = (id, d, total) => r['data:sales'].push({ id: 's' + r['data:sales'].length, partyId: id, date: day(d), total, items: [{ itemName: 'X', qty: 1 }] });
+  for (let i = 0; i < 8; i++) sale('KEY', 20 + i * 40, 25000);   // 200k a year, one 25k bill 20 days old
+  r['data:payments'].push({ id: 'k1', partyId: 'KEY', date: day(10), amount: 175000 });
+  sale('SML', 80, 9000); sale('SML', 200, 8000); sale('TINY', 70, 2500);
+  const e = await loadErp(r), sd = createStanding({ erp: e, cfg: cfgBase(), st: {}, todayYmd: realDay(0) }), by = id => sd.of(e.state.parties.find(p => p.id === id));
+  const k = by('KEY'); eq(k.value, 'key'); eq(k.stance, 'cooperative'); eq(k.salesMode, 'push'); ok(k.gapNew >= k.gapNow, 'patient with a key buyer');
+  const s = by('SML'); eq(s.value, 'small'); eq(s.stance, 'recovery'); eq(s.salesMode, 'none'); ok(s.gapNew <= s.gapNow, 'chases a small late payer at least as often');
+  const tn = by('TINY'); eq(tn.stance, 'light-sales'); eq(tn.salesMode, 'light');
+  const st2 = createStanding({ erp: e, cfg: cfgBase(), st: { unanswered: {} }, todayYmd: realDay(0) });
+  ok(st2.of(e.state.parties.find(p => p.id === 'SML')).reason.length > 5, 'there is always a reason');
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

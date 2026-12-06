@@ -15,6 +15,7 @@ export function createSalesBook({ erp, cfg, sales, todayYmd }) {
   const S = erp.state, T = { ...DEFAULT_SALES_TEMPLATES, ...(sales?.templates || {}) };
   const catCfg = sales?.categories || [], seasons = sales?.seasons || [], lighterIds = new Set(sales?.lighterIds || []);
   const hotCats = (sales && sales.hotCats) || ['Lighter', 'Lakdi Chulha'];
+  const pushCats = (sales && sales.pushCats) || ['Lakdi Chulha'];     // pushed to everyone: first in every category list and suggestion, tagged "demand zyada"
   const items = (S.items || []).filter(it => it.active !== false);
   const byId = new Map(items.map(it => [it.id, it]));
   const byName = new Map(); for (const it of S.items || []) for (const n of itemNames(it)) byName.set(String(n).toLowerCase().trim(), it);
@@ -52,8 +53,8 @@ export function createSalesBook({ erp, cfg, sales, todayYmd }) {
   const stockCats = readyCats.size ? readyCats : new Set(items.filter(it => (it.stock || 0) > 0).map(it => it.cat));
   const catsOn = ymd => {
     const sc = new Set(activeSeasons(ymd, seasons).flatMap(s => s.cats));
-    const list = catCfg.filter(c => stockCats.has(c.cat));
-    return [...list.filter(c => sc.has(c.cat)), ...list.filter(c => !sc.has(c.cat))];
+    const list = catCfg.filter(c => stockCats.has(c.cat)), pushed = list.filter(c => pushCats.includes(c.cat)), rest = list.filter(c => !pushCats.includes(c.cat));
+    return [...pushed, ...rest.filter(c => sc.has(c.cat)), ...rest.filter(c => !sc.has(c.cat))];
   };
   const seasonLine = ymd => { const s = activeSeasons(ymd, seasons).find(x => x.line && x.cats.some(c => stockCats.has(c))); return s ? s.line : ''; };
 
@@ -124,7 +125,7 @@ export function createSalesBook({ erp, cfg, sales, todayYmd }) {
   // what to show a regular buyer next: something in the categories they buy that they haven't bought, not shown lately;
   // new arrivals and slow stock first; a gas stove buyer is offered spares every other time
   function recommendFor(pr, avoid = new Set(), round = 0) {
-    const cats = [...pr.cats];
+    const cats = [...new Set([...pushCats, ...pr.cats])];     // the pushed category first, even for someone who never bought it
     if (cats.includes('Gas Stove') && round % 2 === 1 && !cats.includes('Spares')) cats.unshift('Spares');
     for (const c of cats) { const it = rankedIn(c).find(x => !bought(pr, x) && !avoid.has(x.id)); if (it) return it; }
     return null;
@@ -137,7 +138,7 @@ export function createSalesBook({ erp, cfg, sales, todayYmd }) {
   const cardText = (it, rate) => fillT(T.card, cardVars(it, rate)).trim();
   const commonVars = (ymd, extra = {}) => {
     const cs = catsOn(ymd), sl = seasonLine(ymd);
-    return { categories: categoriesBlock(cs), categoryWords: categoryWords(cs.slice(0, 6)), example: (cs[0] || {}).word || 'gas stove', seasonLine: sl ? sl + '\n' : '', ...extra };
+    return { categories: cs.map(c => `${c.emoji ? c.emoji + ' ' : '• '}${c.cat}${pushCats.includes(c.cat) ? ' — abhi demand zyada hai 🔥' : ''}`).join('\n'), categoryWords: categoryWords(cs.slice(0, 6)), example: (cs[0] || {}).word || 'gas stove', seasonLine: sl ? sl + '\n' : '', ...extra };
   };
   // cand: a sales item of the calendar — { tpl, round, day, daysSince, lastItem, itemId, rate }
   function render(cand) {

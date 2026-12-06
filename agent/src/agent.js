@@ -8,6 +8,7 @@ import { ist } from './time.js';
 import { createCalendar, addDays } from './calendar.js';
 import { THANKS_VARIANT, THANKS_ASK, fill } from './variants.js';
 import { createSalesBook } from './sales.js';
+import { createStanding, STANCE_LABEL } from './standing.js';
 import { sanitizeSales, understandSales, matchProducts, matchCategory, fillT, displayName, isNotNow, variantLabel, variantLines } from '../../src/salesKit.mjs';
 import { createHash } from 'node:crypto';
 import { normText } from '../../src/agentRules.mjs';
@@ -742,6 +743,19 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     return out.sort((a, b) => b.balance - a.balance).slice(0, 60);
   }
 
+  // Phase 1 preview: how each customer with a balance would be handled by the recovery/sales rules (nothing is applied yet).
+  function standingView() {
+    if (!erp) return { rows: [], counts: {} };
+    const stand = createStanding({ erp, cfg, st, todayYmd: ist(now()).ymd, thresholds: cfg.standing || {} }), rows = [];
+    for (const p of erp.state.parties) {
+      if (p.test || p.type === 'supplier' || p.type === 'transporter') continue;
+      if (erp.getCustomerBal(p.id) < cfg.minBalance) continue;
+      rows.push(stand.of(p));
+    }
+    const counts = {}; for (const r of rows) counts[r.stance] = (counts[r.stance] || 0) + 1;
+    return { rows: rows.sort((a, b) => b.bal - a.bal), counts, labels: STANCE_LABEL, applied: false };
+  }
+
   // One step of outreach: at most one message, and only when every rule allows it.
   async function tick() {
     if (cfg.mode === 'off') return { action: 'off' };
@@ -1377,5 +1391,5 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     event({ ts: now(), type: 'control', note: `${cmd} from the app` }); save();
   }
 
-  return { refresh, tick, tickStatus, handleInbound, syncLabels, syncCatalog, ordersChanged, applyPlanActions, publicPlan: () => { const p = cal.publicView(), tests = st.tests || [], extra = { tests, callList: callList(), parties: partyFollow(), ...salesView() }; return p ? { ...p, ...extra } : { v: 2, days: [], ...extra }; }, get calendar() { return cal; }, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
+  return { refresh, tick, tickStatus, handleInbound, syncLabels, syncCatalog, ordersChanged, applyPlanActions, publicPlan: () => { const p = cal.publicView(), tests = st.tests || [], extra = { tests, callList: callList(), parties: partyFollow(), standing: standingView(), ...salesView() }; return p ? { ...p, ...extra } : { v: 2, days: [], ...extra }; }, get calendar() { return cal; }, statusText, snapshot, applyCommand, applySettings, get cands() { return cands; }, st };
 }

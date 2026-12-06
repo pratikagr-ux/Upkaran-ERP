@@ -7,14 +7,14 @@
 // {example} = a category word · {seasonLine} = the season's line (or nothing) · {days} = days since their last purchase
 // {lastItem} = what they last bought · {itemName} {desc} {rateLine} = a product card · {category} {n} = cards just sent
 export const DEFAULT_SALES_TEMPLATES = {
-  lapsed: 'Namaste Bhaiya 🙏\nKaafi din ho gaye, apna koi kaam nahi hua hai. Abhi kya requirement hai, bataiye.\n{seasonLine}\nHamare paas abhi available hai:\n{categories}\n\nJo dekhna ho uska naam likh dijiye (jaise *{example}*), photo bhej denge 📸',
-  lapsed2: 'Namaste Bhaiya 🙏\nKaise hain? Dukaan ke liye kuch maal chahiye to bataiye.\n{seasonLine}\nAbhi stock mein hai:\n{categories}\n\nKisi bhi cheez ka naam likhiye, photo aur details bhej denge.',
+  lapsed: 'Namaste Bhaiya 🙏\nKaafi din ho gaye aapse koi kaam nahi hua — kaisa chal raha hai? Koi requirement ho to bataiye.\n{seasonLine}\nAbhi hamare paas ye sab available hai:\n{categories}\n\nJo dekhna ho bas uska naam likh dijiye (jaise *{example}*), photo aur details bhej denge 📸',
+  lapsed2: 'Bhaiya namaste 🙏\nKaise hain? Dukaan ke liye kuch maal chahiye ho to bataiye.\n{seasonLine}\nAbhi stock mein hai:\n{categories}\n\nKisi ka bhi naam likhiye, photo aur details bhej denge.',
   lapsed3: 'Namaste Bhaiya 🙏\nBas yaad dilane ke liye — Upkaran se kuch bhi chahiye to ek message kar dijiye.\n{seasonLine}\n{categories}\n\nNaam likhiye (jaise *{example}*), hum photo bhej denge 🙏',
   lighter: 'Namaste Bhaiya 🙏\nLighter mein koi requirement?\nRates badh rahe hain, demand achhi hai abhi.\n{seasonLine}Kitni peti bhej dein?',
   lighter2: 'Namaste Bhaiya 🙏\nLighter ka stock kaisa hai? Abhi demand achhi chal rahi hai aur rates badh rahe hain — time pe order kar lijiye to faayda rahega.',
   lighter3: 'Bhaiya namaste 🙏\nLighter ki koi zarurat ho to bataiye, rates badhne wale hain. Kitni peti bhej dein?',
-  lakdi: 'Namaste Bhaiya 🙏\nLakdi chulha mein koi requirement?\nAbhi demand bahut achhi hai, rates bhi badh rahe hain.\n{seasonLine}Kitne bhej dein?',
-  lakdi2: 'Bhaiya namaste 🙏\nThand mein lakdi chulha ki demand tez hai. Stock kar lijiye — bataiye kitne bhej dein?',
+  lakdi: 'Namaste Bhaiya 🙏\nLakdi chulha mein koi requirement?\n{seasonLine}Kitne pc bhej dein?',
+  lakdi2: 'Bhaiya namaste 🙏\nLakdi chulha ka stock kaisa hai? Bataiye kitne pc bhej dein?\n{seasonLine}',
   thanksOffer: 'Namaste Bhaiya 🙏\nAapke regular items — {repeatList} — ka stock ready hai. Naya order bhejna ho to bata dijiye, kitna bhej dein?\nKuch aur dekhna ho to naam likhiye: {categoryWords}',
   thanksOffer2: 'Namaste Bhaiya 🙏\nAgla order bhi bata dijiye, naya stock aaya hua hai.\nKuch dekhna ho to naam likhiye: {categoryWords}',
   cycle: 'Namaste Bhaiya 🙏\nAapka agla order aane ka time ho gaya hai — {lastItem} ka stock kaisa hai? Bataiye kya bhej dein.\n{seasonLine}Kuch aur dekhna ho to naam likhiye: {categoryWords}',
@@ -66,7 +66,7 @@ export const DEFAULT_SALES_CATEGORIES = [
 // ── Seasons and occasions (MM-DD, every year): their categories come first and their line is added ──────────────
 export const DEFAULT_SEASONS = [
   { name: 'Garmi', from: '02-15', to: '04-30', cats: ['Tower Fan'], line: 'Garmi aa rahi hai — tower fan ka stock kar lijiye 🌀' },
-  { name: 'Thand', from: '10-15', to: '12-31', cats: ['Lakdi Chulha', 'Infrared'], line: 'Thand ka season hai — lakdi chulha ki demand badh rahi hai 🪵' },
+  { name: 'Thand', from: '10-15', to: '12-31', cats: ['Lakdi Chulha', 'Infrared'], line: 'Thand ka season hai — lakdi chulha ki demand achhi hai 🪵' },
   { name: 'Diwali', from: '09-25', to: '10-25', cats: ['Gas Stove', 'Pressure Cooker'], line: 'Diwali aa rahi hai — gas stove aur cooker ka stock pehle se kar lijiye 🪔' },
   { name: 'Shaadi', from: '11-01', to: '02-28', cats: ['Gas Stove', 'Pressure Cooker'], line: 'Shaadi ka season hai — gift ke liye gas stove aur cooker khoob chal rahe hain 🎁' },
   { name: 'Shaadi (garmi)', from: '04-15', to: '05-31', cats: ['Gas Stove', 'Pressure Cooker'], line: 'Shaadi ka season hai — gift ke liye gas stove aur cooker khoob chal rahe hain 🎁' },
