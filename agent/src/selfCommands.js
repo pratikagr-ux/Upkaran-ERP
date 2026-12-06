@@ -50,7 +50,7 @@ export function parseWhen(text, todayYmd, { past = false } = {}) {   // past: fo
   return null;
 }
 
-export const ACCOUNT_WORDS = { upkaran: /\b(upkaran|upk)\b/, mm: /\b(mm|mahamaya)\b/, cash: /\b(cash|nakad|nagad)\b/, ashi: /\b(ashi|icici)\b/ };
+export const ACCOUNT_WORDS = { upkaran: /\b(upkaran|upk)\b/, mm: /\b(mm|mahamaya(?:\s+minerals)?)\b/, cash: /\b(cash|nakad|nagad)\b/, ashi: /\b(ashi|icici)\b/ };
 const accountIn = t => Object.keys(ACCOUNT_WORDS).find(k => ACCOUNT_WORDS[k].test(t)) || null;
 
 // "5000", "5,000", "₹5000", "5k", "1.5 lakh" → number (the first such), with the words to take out
@@ -63,7 +63,7 @@ export function amountIn(text) {
 
 const strip = (t, ...raws) => { let s = ' ' + t + ' '; for (const r of raws) if (r) s = s.replace(r, ' '); return s.replace(/\s+/g, ' ').trim(); };
 const FILLER = /\b(ka|ki|ke|ko|on|pe|par|for|to|the|please|pls|plz|karo|karna|kar|do|dena|set|me|mein|from|se|by|in|at|of|aur|and)\b/gi;
-const clean = s => String(s || '').replace(FILLER, ' ').replace(/[,.;:!?\-–—]+/g, ' ').replace(/\s+/g, ' ').trim();
+const clean = s => String(s || '').replace(FILLER, ' ').replace(/[,.;:!?\-–—()[\]]+/g, ' ').replace(/\s+/g, ' ').trim();
 
 // → { cmd, ... } or null (not a command: your own note, left alone)
 export function parseCommand(text, { todayYmd = ist(Date.now()).ymd } = {}) {
@@ -98,9 +98,9 @@ export function parseCommand(text, { todayYmd = ist(Date.now()).ymd } = {}) {
   if (acc && /\d/.test(lo)) {
     const w = parseWhen(lo, todayYmd, { past: true });
     const rest = strip(lo, w && w.raw);
-    const a = amountIn(rest.replace(ACCOUNT_WORDS[acc], ' '));
+    const accRe = new RegExp(ACCOUNT_WORDS[acc].source, 'g'), a = amountIn(rest.replace(accRe, ' '));
     if (a) {
-      const partyText = clean(strip(rest, a.raw).replace(ACCOUNT_WORDS[acc], ' ').replace(/\b(received|recd|rcvd|recieved|payment|pay|paid|aaya|aya|mila|jama|credit|credited|bank|account|a\/c|ac|rs|record|entry|daalo|dalo|add|upi|neft|rtgs|imps|cheque|chq)\b/g, ' '));
+      const partyText = clean(strip(rest, a.raw).replace(accRe, ' ').replace(/\b(received|recd|rcvd|recvd|recv|recieved|rec'd|got|from|payment|pay|paid|aaya|aya|mila|jama|credit|credited|bank|account|a\/c|ac|rs|record|entry|daalo|dalo|add|upi|neft|rtgs|imps|cheque|chq)\b/g, ' '));
       return { cmd: 'pay', account: acc, amount: a.amount, ymd: w ? w.ymd : null, partyText };
     }
   }

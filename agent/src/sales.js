@@ -14,6 +14,7 @@ const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? 
 export function createSalesBook({ erp, cfg, sales, todayYmd }) {
   const S = erp.state, T = { ...DEFAULT_SALES_TEMPLATES, ...(sales?.templates || {}) };
   const catCfg = sales?.categories || [], seasons = sales?.seasons || [], lighterIds = new Set(sales?.lighterIds || []);
+  const hotCats = (sales && sales.hotCats) || ['Lighter', 'Lakdi Chulha'];
   const items = (S.items || []).filter(it => it.active !== false);
   const byId = new Map(items.map(it => [it.id, it]));
   const byName = new Map(); for (const it of S.items || []) for (const n of itemNames(it)) byName.set(String(n).toLowerCase().trim(), it);
@@ -72,13 +73,15 @@ export function createSalesBook({ erp, cfg, sales, todayYmd }) {
     if (profiles.has(p.id)) return profiles.get(p.id);
     const bills = erp.getPartyBills(p).filter(b => b.date >= '2000');
     const dates = [...new Set(bills.map(b => b.date))].sort();
-    const catValue = {}, bought = new Set(), lastRate = {};
+    const catValue = {}, catLast = {}, bought = new Set(), lastRate = {}, itemDates = {};
     let lastItem = '', lastDate = '';
     for (const s of S.sales || []) {
       if (s.partyId !== p.id || s.type === 'return') continue;
       for (const l of s.items || []) {
         const it = lineItem(l); if (!it) continue;
         bought.add(it.id); catValue[it.cat] = (catValue[it.cat] || 0) + (+l.amount || (+l.qty || 1) * (+l.rate || 0));
+        if (!catLast[it.cat] || s.date > catLast[it.cat]) catLast[it.cat] = s.date;
+        (itemDates[it.id] ||= new Set()).add(s.date);
         if (s.date >= lastDate) { if (+l.rate > 0) lastRate[it.id] = +l.rate; if (selling(it.cat)) { lastDate = s.date; lastItem = displayName(it) || l.customerName || l.itemName; } }   // "last item" = the latest one we still sell
         else if (+l.rate > 0 && lastRate[it.id] === undefined) lastRate[it.id] = +l.rate;
       }
@@ -94,6 +97,12 @@ export function createSalesBook({ erp, cfg, sales, todayYmd }) {
       last, count: dates.length, lastItem: lastItem || oldBillItem(bills, last),
       cats: Object.entries(catValue).sort((a, b) => b[1] - a[1]).map(([c]) => c), bought, lastRate,
       lighter: lighterIds.has(p.id) || (total > 0 && (catValue.Lighter || 0) / total > 0.5),
+      // Lakdi Chulha buyers (a third of what they buy, or one in the last 6 months): same 15-day rhythm as lighter customers
+      lakdi: total > 0 && ((catValue['Lakdi Chulha'] || 0) / total > 0.3 || (catLast['Lakdi Chulha'] || '') >= addDays(todayYmd, -180)),
+      // anyone who bought a high-demand category in the last year goes first in the queue (Settings → hotCats)
+      hot: hotCats.some(c => (catLast[c] || '') >= addDays(todayYmd, -365)) || lighterIds.has(p.id),
+      // what they keep re-ordering: items bought on 2+ different days that we still sell, most often first
+      repeat: Object.entries(itemDates).filter(([, d]) => d.size >= 2).map(([id, d]) => ({ it: S.items.find(x => x.id === id), n: d.size })).filter(x => x.it && selling(x.it.cat) && (x.it.stock || 0) > 0).sort((a, b) => b.n - a.n).slice(0, 3).map(x => displayName(x.it)),
       cycle: gaps.length >= 2 ? median(gaps) : null,
       regular: dates.length >= 3 && !!last && daysBetween(last, todayYmd) <= 90,
     };
@@ -143,8 +152,15 @@ export function createSalesBook({ erp, cfg, sales, todayYmd }) {
       key = 'recommendMany';
     }
     if (key === 'lapsed') key = ['lapsed', 'lapsed2', 'lapsed3'][Math.min(2, cand.round || 0)];
+    else if (key === 'lighter') key = ['lighter', 'lighter2', 'lighter3'][(cand.round || 0) % 3];      // not the same words every time
+    else if (key === 'lakdi') key = ['lakdi', 'lakdi2'][(cand.round || 0) % 2];
     return fillT(T[key] || T.lapsed, v).trim();
   }
+  // after a thank-you for a payment of half or more: what they re-order regularly, and the way to explore more
+  const offerText = (pr, ymd) => {
+    const v = commonVars(ymd, {}), rep = pr && pr.repeat && pr.repeat.length ? pr.repeat : [];
+    return fillT(rep.length ? T.thanksOffer : T.thanksOffer2, { ...v, repeatList: rep.map(n => `*${n}*`).join(', ') }).trim();
+  };
   const orderLine = ymd => {
     const sl = seasonLine(ymd), cs = catsOn(ymd).slice(0, 3).map(c => c.cat.toLowerCase());
     return T.orderLine ? fillT(T.orderLine, { featured: sl || (cs.length ? cs.join(', ') + ' sab available hai.' : '') }).trim() : '';
@@ -152,6 +168,6 @@ export function createSalesBook({ erp, cfg, sales, todayYmd }) {
   // the last line of payment reminders: the words to write back to see our products (categories in stock)
   const exploreLine = ymd => { const cs = catsOn(ymd); return T.exploreLine && cs.length ? fillT(T.exploreLine, { categoryWords: categoryWords(cs.slice(0, 6)) }).trim() : ''; };
 
-  return { profile, rateFor, ratesOf, bought, cards, recommendFor, newArrivals, cardsIn, priceOf, catsOn, readyItems, byId, isNew, isSlow, render, cardText, orderLine, exploreLine, commonVars, T, catCfg,
+  return { profile, rateFor, ratesOf, bought, cards, recommendFor, newArrivals, cardsIn, priceOf, catsOn, readyItems, byId, isNew, isSlow, render, offerText, cardText, orderLine, exploreLine, commonVars, T, catCfg,
     slowItems: () => items.filter(isSlow), sold180, lastSold };
 }

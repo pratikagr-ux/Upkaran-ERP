@@ -186,7 +186,8 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       const paidSince = lastPay[p.id] || '0000';
       let payTr = null;
       if (hh) trackers.push(payTr = { key: 'payment:' + p.id, kind: 'payment', p, phone, bal, bills, credit, due: hh.due, origin, holdNote: hh.note, note: fu ? fu.response : null, eligible: overdueOn,
-        gap: nextAfter, ageOn, good, promised: origin === 'promise' ? pr : null, round: (sentCount['payment:' + p.id] || []).filter(d => d > paidSince).length });
+        gap: nextAfter, ageOn, good, promised: origin === 'promise' ? pr : null, round: (sentCount['payment:' + p.id] || []).filter(d => d > paidSince).length,
+        frRound: (sentCount['payment:' + p.id] || []).filter(d => d > paidSince && ageOn(realToday) - daysBetween(d, realToday) >= cfg.payFrequentFromDays).length });   // how many 90+ day reminders went already: picks the next step of the series
       else excluded[p.id] = held.at(-1).reason;
       // ── monthly statement (also to customers not yet overdue)
       const h = holds['payment:' + p.id];
@@ -212,6 +213,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       let tpl = 'lapsed', first = lp ? addDays(lp, cfg.salesCycleDays ?? 30) : t0, gapDays = cfg.salesGapDays;
       if (!lp) { tpl = 'intro'; gapDays = cfg.introGapDays; }
       else if (prof && prof.lighter) { tpl = 'lighter'; first = addDays(lp, cfg.lighterGapDays ?? 15); gapDays = cfg.lighterGapDays ?? 15; }
+      else if (prof && prof.lakdi) { tpl = 'lakdi'; first = addDays(lp, cfg.lighterGapDays ?? 15); gapDays = cfg.lighterGapDays ?? 15; }
       else if (prof && cfg.cycleNudge && prof.cycle && prof.cycle <= (cfg.salesCycleDays ?? 30)) { tpl = 'cycle'; first = addDays(lp, Math.max(7, Math.round(prof.cycle * 0.9))); }
       let due = later(first, t0), origin = tpl === 'intro' ? 'intro' : 'sales';
       if (last.sales) due = later(due, addDays(ymdOf(last.sales), gapDays));
@@ -246,7 +248,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       const od = bills.filter(b => b.overdue > 0);
       return { kind: 'payment', partyId: tr.p.id, name: tr.p.name, phone: tr.phone, balance: tr.bal, overdueAmount: od.reduce((a, b) => a + b.remaining, 0),
         maxOverdueDays: od.length ? Math.max(...od.map(b => b.overdue)) : 0, bills: bills.slice(0, 14), promiseDue: ['followup', 'promise'].includes(tr.origin) ? tr.due : null, lastNote: tr.note,
-        day: d, round: tr.statement ? 0 : tr.round || 0, stage: tr.round && !tr.statement ? payStage(tr.ageOn(d), cfg) : 'due', planned: true,
+        day: d, round: tr.statement ? 0 : tr.round || 0, frRound: tr.frRound || 0, stage: tr.round && !tr.statement ? payStage(tr.ageOn(d), cfg) : 'due', planned: true,
         ...(tr.statement ? { statement: tr.statement } : {}), ...(tr.origin === 'promise' && tr.promised ? { promised: tr.promised } : {}), ...(tr.good ? { goodPayer: true } : {}),
         ...toneOf(tr.p.id) };
     }
@@ -255,7 +257,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
     if (!book || !tr.prof) return base;
     const card = it => { const r = book.rateFor(tr.prof, it); return { itemId: it.id, cat: it.cat, rate: r, rates: book.ratesOf(r), media: it.photos[0] }; };
     if (tr.newItem) return { ...base, tpl: 'newArrival', ...card(tr.newItem) };
-    if (tr.prof.regular && !['intro', 'lighter'].includes(tr.tpl)) {                 // regular buyers: a product they haven't bought
+    if (tr.prof.regular && !['intro', 'lighter', 'lakdi'].includes(tr.tpl)) {                 // regular buyers: a product they haven't bought
       const seen = (st.salesShown || {})[tr.p.id] || {}, avoid = new Set([...tr.shown, ...Object.keys(seen).filter(id => daysBetween(seen[id], d) < 60)]);
       const it = book.recommendFor(tr.prof, avoid, tr.round || 0);
       if (it) {
@@ -294,7 +296,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
         * (1 + 0.2 * waited);
     }
     const pr = tr.prof, since = tr.lp ? daysBetween(tr.lp, d) : null;
-    const w = tr.origin === 'followup' ? 6 : tr.tpl === 'lighter' ? 5 : tr.newItem || tr.tpl === 'cycle' || (pr && pr.regular) ? 4 : tr.tpl === 'intro' ? 1 : since != null && since >= 90 ? 2 : 3;
+    const w = tr.origin === 'followup' ? 6 : tr.tpl === 'lighter' || tr.tpl === 'lakdi' ? 9 : pr && pr.hot ? 7 : tr.newItem || tr.tpl === 'cycle' || (pr && pr.regular) ? 4 : tr.tpl === 'intro' ? 1 : since != null && since >= 90 ? 2 : 3;
     return w * (1 + Math.log10(1 + ((pr && pr.value365) || 0) / 10000)) * (1 + 0.1 * waited);
   };
 
@@ -315,7 +317,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
         return false;
       }
       day.items.push(item); placed[item.key] ||= D; slots--;
-      if (tr) { tr.due = tr.gap(D); tr.round = (tr.round || 0) + 1; }   // assume no payment / sale meanwhile: the next round after the usual gap
+      if (tr) { if (tr.kind === 'payment' && !tr.statement && tr.round && tr.ageOn(D) >= cfg.payFrequentFromDays) tr.frRound = (tr.frRound || 0) + 1; tr.due = tr.gap(D); tr.round = (tr.round || 0) + 1; }   // assume no payment / sale meanwhile: the next round after the usual gap
       if (tr && tr.kind === 'payment') plannedPay[tr.p.id] = D;
       if (tr && tr.newItem && tr.salesTr) tr.salesTr.due = later(tr.salesTr.due, tr.salesTr.gap(D));   // the new-arrival message was their check-in
       if (tr && tr.statement && tr.payTr) {                         // the statement was this round's reminder (or, not yet due: the first one waits a week)
@@ -429,7 +431,7 @@ export function createCalendar({ cfg, st, save, event, brain, now, getErp, getBo
         if (it.holdNote) it.note ||= it.holdNote;
         if (it.kind === 'sales' && it.origin !== 'scheduled') {
           const t = it.cand.tpl, ds = it.cand.daysSince;
-          it.originLabel = t === 'intro' ? ORIGIN.intro : t === 'newArrival' ? ORIGIN.newArrival : t === 'lighter' ? `Lighter customer · last order ${ds} days ago`
+          it.originLabel = t === 'intro' ? ORIGIN.intro : t === 'newArrival' ? ORIGIN.newArrival : t === 'lighter' ? `Lighter customer · last order ${ds} days ago` : t === 'lakdi' ? `Lakdi chulha customer · last order ${ds} days ago`
             : t === 'recommend' ? `Regular buyer · suggesting a product they haven't bought` : t === 'cycle' ? `Their usual order time · last order ${ds} days ago` : `No purchase for ${ds} days`;
           if (it.origin === 'moved') it.originLabel += ' · moved here by you'; else if (it.origin === 'followup') it.originLabel = ORIGIN.followup;
           if (it.cand.round) it.originLabel += ` · ${ordinal(it.cand.round + 1)} message`;

@@ -125,7 +125,9 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
         const qText = q ? q.conversation || q.extendedTextMessage?.text || q.imageMessage?.caption || q.videoMessage?.caption || '' : '';
         const statusReply = ci && ci.remoteJid === 'status@broadcast' ? { id: ci.stanzaId || null, caption: String(qText).slice(0, 1000) } : null;
         const quoted = !statusReply && q ? { id: ci.stanzaId || null, text: String(qText).slice(0, 1000) } : null;
-        onInbound({ phone, text, ts, fromMe, media, id: m.key.id || null, ...(selfChat ? { selfChat: true } : {}), ...(statusReply ? { statusReply } : {}), ...(quoted ? { quoted } : {}) });
+        // a photo can be downloaded later (to read the amount of a payment screenshot)
+        const getMedia = kindKey === 'imageMessage' && !fromMe ? () => baileysMod.downloadMediaMessage(m, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage }) : null;
+        onInbound({ phone, text, ts, fromMe, media, id: m.key.id || null, ...(selfChat ? { selfChat: true } : {}), ...(statusReply ? { statusReply } : {}), ...(quoted ? { quoted } : {}), ...(getMedia ? { getMedia } : {}) });
       }
     });
   }

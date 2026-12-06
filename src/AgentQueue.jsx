@@ -9,6 +9,7 @@ import { DB } from './db.js';
 import { supabase } from './supabaseClient.js';
 import { Btn, Badge, useToast } from './App.jsx';
 import { state } from './store.js';
+import PartyLink from './PartyLink.jsx';
 import { SalesResults, NewNumbers, LearnCard } from './AgentSales.jsx';
 
 const card = { background: C.surf, border: `1px solid ${C.bdr}`, borderRadius: 10, padding: 16, marginBottom: 14 };
@@ -61,7 +62,7 @@ export function CallList({ list }) {
       {byCity[city].map(c => { const ph = String((state.parties.find(p => p.id === c.partyId) || {}).phone || '').replace(/[^\d+]/g, '');
         return <div key={c.partyId} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', padding: '7px 0', borderTop: `1px solid ${C.bdr}` }}>
           <div style={{ minWidth: 0, flex: 1 }}>
-            <b style={{ fontSize: 13 }}>{c.name}</b> <span style={{ fontSize: 12, fontWeight: 700 }}>{inr(c.balance)}</span>{c.oldestDays != null && <span style={{ fontSize: 11, color: C.sub }}> · oldest bill {c.oldestDays} days</span>}
+            <PartyLink id={c.partyId} name={c.name} style={{ fontSize: 13 }} /> <span style={{ fontSize: 12, fontWeight: 700 }}>{inr(c.balance)}</span>{c.oldestDays != null && <span style={{ fontSize: 11, color: C.sub }}> · oldest bill {c.oldestDays} days</span>}
             <div style={{ fontSize: 12, color: C.red }}>{c.reasons.join(' · ')}</div>
           </div>
           {ph ? <a href={'tel:' + ph} style={{ textDecoration: 'none', background: C.green || '#16a34a', color: '#fff', borderRadius: 7, padding: '6px 12px', fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap' }}>📞 Call</a> : <span style={{ fontSize: 11, color: C.sub }}>no number</span>}
@@ -146,7 +147,7 @@ export default function AgentQueue({ shadow }) {
     <div style={{ fontSize: 12, color: C.sub, marginBottom: 6 }}>No hours, days, gaps or limits apply to them, and they never appear in the calendar. Build a case in the ERP (sale, payment, follow-up), wait ~20 s, then <b>Send now</b>. Their replies are handled at any hour.</div>
     {tests.map(r => <div key={r.partyId} style={{ padding: '10px 0', borderTop: `1px solid ${C.bdr}` }}>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-        <b style={{ fontSize: 14 }}>{r.name}</b>{r.phoneEnd && <span style={{ fontSize: 12, color: C.sub }}>…{r.phoneEnd}</span>}{r.kind && kindBadge(r.kind)}
+        <PartyLink id={r.partyId} name={r.name} style={{ fontSize: 14 }} />{r.phoneEnd && <span style={{ fontSize: 12, color: C.sub }}>…{r.phoneEnd}</span>}{r.kind && kindBadge(r.kind)}
         {r.lastSentAt && <span style={{ fontSize: 11, color: C.sub }}>last sent {timeOf(r.lastSentAt)}</span>}
       </div>
       {r.kind && r.info && <div style={{ fontSize: 12, color: C.sub, marginTop: 3 }}>{infoLine(r)}</div>}
@@ -197,7 +198,7 @@ export default function AgentQueue({ shadow }) {
     return <div key={i.key} style={{ padding: '12px 0', borderTop: `1px solid ${C.bdr}`, opacity: dim ? 0.65 : 1 }}>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         {!dim && <span style={{ fontSize: 12, color: C.sub, minWidth: 18 }}>{idx + 1}.</span>}
-        <b style={{ fontSize: 14 }}>{i.name}</b>{kindBadge(i.kind)}{statusBadge(i, day, mode)}
+        <PartyLink id={i.partyId} name={i.name} style={{ fontSize: 14 }} />{kindBadge(i.kind)}{statusBadge(i, day, mode)}
         {i.tag === 'new' && <Badge v="Joined after approval" color="blue" />}{i.tag === 'updated' && <Badge v="Updated" color="blue" />}{i.edited && <Badge v="Your message" color="gray" />}
       </div>
       {(i.originLabel || i.movedFrom) && <div style={{ fontSize: 12, color: C.sub, margin: `3px 0 0 ${ind}px` }}>{i.originLabel}{i.movedFrom ? `${i.originLabel ? ' · ' : ''}moved from ${dateShort(i.movedFrom)} (that day was full or closed)` : ''}</div>}
@@ -325,7 +326,7 @@ export default function AgentQueue({ shadow }) {
     <div style={{ fontSize: 12, color: C.sub, marginBottom: 6 }}>Customers the agent is not messaging right now, and why. Recent chats clear by themselves; the others wait for you.</div>
     {plan.held.map(h => <div key={h.key + h.reason} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', padding: '8px 0', borderTop: `1px solid ${C.bdr}`, flexWrap: 'wrap' }}>
       <div style={{ minWidth: 0, flex: 1 }}>
-        <b style={{ fontSize: 13 }}>{h.name}</b> {h.kind && kindBadge(h.kind)}
+        <PartyLink id={h.partyId} name={h.name} style={{ fontSize: 13 }} /> {h.kind && kindBadge(h.kind)}
         <div style={{ fontSize: 12, color: C.sub }}>{h.reason}{h.until ? ` · next on ${dateShort(h.until)}` : ''}</div>
       </div>
       {h.resume && <Btn size="sm" variant="secondary" onClick={async () => { if (await send('resume', h.key)) toast('Resumed — ' + h.name + ' is back in the calendar'); }}>Resume</Btn>}

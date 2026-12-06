@@ -7,7 +7,7 @@ import { supabase } from './supabaseClient.js';
 import { state } from './store.js';
 import { noRateCats } from './salesKit.mjs';
 import { Btn, Badge, Modal, useToast, useIsMobile } from './App.jsx';
-import { audienceParties, DEFAULT_AUDIENCE, ROLE_LABELS, STATUS_SETS, buyerGroups, setCandidates, sanitizeAudiences, sanitizeSettings, normPhone, stripRates } from './agentRules.mjs';
+import { audienceParties, DEFAULT_AUDIENCE, ROLE_LABELS, STATUS_SETS, buyerGroups, setCandidates, sanitizeAudiences, sanitizeSettings, sanitizeStickers, normPhone, stripRates } from './agentRules.mjs';
 
 const inp = { padding: '7px 10px', border: `1px solid ${C.bdr}`, borderRadius: 7, fontFamily: 'inherit', fontSize: 13, boxSizing: 'border-box' };
 const card = { background: C.surf, border: `1px solid ${C.bdr}`, borderRadius: 10, padding: 16, marginBottom: 14 };
@@ -47,6 +47,7 @@ export default function AgentPosts({ shadow, inTab = false }) {
 
   const [ctl, setCtl] = useState(null);                // the agent's settings: Status audiences, lighter customers
   const [audEdit, setAudEdit] = useState(null);         // 'lighter' | 'main' — the audience editor is open
+  const [stkOpen, setStkOpen] = useState(false);        // the stickers editor is open
   const load = useCallback(async () => {
     if (!supabase) return;
     supabase.from('agent_control').select('settings').maybeSingle().then(r => { if (!r.error) setCtl(sanitizeSettings(r.data?.settings || {})); });
@@ -134,6 +135,7 @@ export default function AgentPosts({ shadow, inTab = false }) {
   return <div style={card}>
     <TC />
     {audEdit && <AudienceEditor which={audEdit} groups={groups} onClose={() => setAudEdit(null)} onSaved={c => setCtl(c)} />}
+    {stkOpen && <StickerEditor onClose={() => setStkOpen(false)} onSaved={c => setCtl(c)} />}
     {inTab ? <div style={{ fontWeight: 800, fontSize: 14 }}>Status posts <span style={{ fontWeight: 500, color: C.sub, fontSize: 12 }}>— product photo + caption on WhatsApp Status</span></div>
     : <button onClick={() => setOpen(o => !o)} style={{ all: 'unset', boxSizing: 'border-box', width: '100%', fontWeight: 800, cursor: 'pointer', display: 'flex', justifyContent: 'space-between', fontFamily: 'inherit', fontSize: 14, color: C.txt }}>
       <span>📸 Status posts <span style={{ fontWeight: 500, color: C.sub, fontSize: 12 }}>— product photo + caption on WhatsApp Status</span></span><span style={{ color: C.sub }}>{open ? '▲' : '▼'}</span>
@@ -218,6 +220,7 @@ export default function AgentPosts({ shadow, inTab = false }) {
         {[['main', '📦 Daily set — ' + STATUS_SETS.main], ['lighter', '🔦 Daily set — ' + STATUS_SETS.lighter], ['custom', 'Daily set — other audience']].map(([k, title]) => { const list = daily.filter(p => (STATUS_SETS[p.audience?.set] ? p.audience.set : 'custom') === k); if (!list.length && k === 'custom') return null; const priced = list.filter(p => p.status !== 'cancelled' && stripRates(p.caption) !== String(p.caption || '').trim()); return <div key={k} style={{ marginBottom: 14, border: `1px solid ${C.bdr}`, borderRadius: 10, padding: 10 }}>
           <div style={{ fontWeight: 700, marginBottom: 6, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>{title} <span style={{ fontWeight: 500, fontSize: 12, color: C.sub }}>— {list.filter(p => p.status === 'approved' && p.active !== false).length} active{k !== 'custom' ? ` · seen by ${countOf({ set: k })} people` : ''}</span>
             {k !== 'custom' && <Btn size="sm" variant="ghost" onClick={() => setAudEdit(k)}>👥 People</Btn>}
+            {k === 'main' && <Btn size="sm" variant="ghost" onClick={() => setStkOpen(true)}>🏷️ Stickers</Btn>}
             {k !== 'custom' && <Btn size="sm" variant="ghost" onClick={() => { setF({ ...empty(), when: 'daily', audience: { ...DEFAULT_AUDIENCE, roles: [...DEFAULT_AUDIENCE.roles], set: k } }); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>＋ Add a post</Btn>}
             {priced.length > 0 && <Btn size="sm" variant="amber" onClick={() => removeRates(priced)}>Remove rates from {priced.length} caption{priced.length === 1 ? '' : 's'}</Btn>}
             {list.some(p => p.status === 'draft') && <Btn size="sm" onClick={() => approveDrafts(list.filter(p => p.status === 'draft'))}>✓ Approve all {list.filter(p => p.status === 'draft').length} drafts</Btn>}</div>
@@ -370,6 +373,47 @@ export function AudienceEditor({ which, groups, onClose, onSaved }) {
     <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
       <Btn onClick={saveAll} disabled={busy}>{busy ? 'Saving…' : 'Save both lists'}</Btn>
       <Btn variant="ghost" onClick={onClose}>Cancel</Btn>
+    </div>
+  </Modal>;
+}
+
+// Stickers: "Huge Demand", "Best Seller"… stamped on the photo of a Status post when its product matches the words.
+export function StickerEditor({ onClose, onSaved }) {
+  const { toast, TC } = useToast();
+  const [list, setList] = useState(null), [busy, setBusy] = useState(false);
+  useEffect(() => { (async () => {
+    const { data, error } = await supabase.from('agent_control').select('settings').maybeSingle();
+    if (error) { toast(error.message, 'error'); return; }
+    setList(sanitizeStickers(data?.settings?.stickers));
+  })(); }, []);   // eslint-disable-line react-hooks/exhaustive-deps
+  if (!list) return <Modal title="Status stickers" onClose={onClose} width={620}><div style={{ padding: 20, color: C.sub }}>Loading…</div></Modal>;
+  const set = (i, patch) => setList(l => l.map((x, k) => k === i ? { ...x, ...patch } : x));
+  const save = async () => {
+    setBusy(true);
+    const s = await DB.getSession(); if (!s) { setBusy(false); toast('Sign in again first', 'error'); return; }
+    const { data, error: e1 } = await supabase.from('agent_control').select('settings').eq('user_id', s.user.id).maybeSingle();
+    if (e1) { setBusy(false); toast(e1.message, 'error'); return; }
+    const cur = sanitizeSettings(data?.settings || {}); cur.stickers = sanitizeStickers(list.filter(x => x.match.trim() && x.text.trim()));
+    const { error } = await supabase.from('agent_control').upsert({ user_id: s.user.id, settings: cur, settings_at: new Date().toISOString() }, { onConflict: 'user_id' });
+    setBusy(false);
+    if (error) { toast(error.message, 'error'); return; }
+    toast('Saved — the next Status posts carry these stickers'); onSaved && onSaved(cur); onClose();
+  };
+  const box = { padding: '6px 9px', border: `1px solid ${C.bdr}`, borderRadius: 7, fontFamily: 'inherit', fontSize: 13, boxSizing: 'border-box' };
+  return <Modal title="Status stickers" onClose={onClose} width={640}>
+    <TC />
+    <div style={{ fontSize: 12, color: C.sub, marginBottom: 10 }}>A label is stamped on the photo (top-left) when a post's product has <b>all</b> the words of a rule — in its name, group or category, or the caption's first lines. The first matching rule wins.</div>
+    {list.map((x, i) => <div key={i} style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6, flexWrap: 'wrap' }}>
+      <input value={x.match} onChange={e => set(i, { match: e.target.value })} placeholder="product words, e.g. vs2" style={{ ...box, flex: 2, minWidth: 140 }} />
+      <span style={{ color: C.sub }}>→</span>
+      <input value={x.text} onChange={e => set(i, { text: e.target.value })} placeholder="sticker text" maxLength={24} style={{ ...box, flex: 2, minWidth: 120 }} />
+      <input type="color" value={x.color} onChange={e => set(i, { color: e.target.value })} title="Sticker colour" style={{ width: 36, height: 32, padding: 0, border: `1px solid ${C.bdr}`, borderRadius: 6, background: 'none' }} />
+      <span style={{ background: x.color, color: '#fff', borderRadius: 999, padding: '3px 12px', fontSize: 12, fontWeight: 800, border: '2px solid #fff', boxShadow: '0 1px 3px rgba(0,0,0,.35)' }}>{(x.text || 'STICKER').toUpperCase()}</span>
+      <Btn size="sm" variant="ghost" onClick={() => setList(l => l.filter((_, k) => k !== i))}>✕</Btn>
+    </div>)}
+    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginTop: 10 }}>
+      <Btn size="sm" variant="secondary" onClick={() => setList(l => [...l, { match: '', text: '', color: '#d32f2f' }])}>＋ Add a sticker</Btn>
+      <div style={{ display: 'flex', gap: 8 }}><Btn variant="secondary" onClick={onClose}>Cancel</Btn><Btn onClick={save} disabled={busy}>Save</Btn></div>
     </div>
   </Modal>;
 }

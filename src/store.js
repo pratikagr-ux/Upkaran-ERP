@@ -2622,19 +2622,16 @@ export const DEFAULT_TEMPLATES = {
 Apka *{amount}* outstanding balance hai.
 Kripya payment ka dekh lijiye.
 
-*{partyName}*
-{invoiceDetails}
-— Pratik, Upkaran`,
+*Pending Bills*
+{invoiceDetails}`,
   followup: `Namaste Bhaiya 🙏
 *{partyName}* — aapki last purchase *{lastItem}* thi *{lastDate}* ko.
-Kya ab naya order dena hai? Stock available hai.
-— Pratik, Upkaran`,
+Kya ab naya order dena hai? Stock available hai.`,
   delivery: `Namaste 🙏
 *{partyName}*, aapka order deliver ho gaya hai:
 {items}
 {lr}
-Kripya *confirm* kar dijiye ki saaman sahi salamat prapt ho gaya hai 🙏
-— Pratik, Upkaran`,
+Kripya *confirm* kar dijiye ki saaman sahi salamat prapt ho gaya hai 🙏`,
   dispatch: `*DISPATCH ORDER*
 📅 {date}
 

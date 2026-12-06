@@ -7,12 +7,12 @@ import { inr, fmtDate } from './plan.js';
 import { ist } from './time.js';
 import { parsePromise } from './promise.js';
 import { STARTER_RULES, matchAllRules, fillTemplate, ATTACH_ACTIONS } from '../../src/agentRules.mjs';
-import { PAYMENT_VARIANTS, FIRM_VARIANTS, SALES_VARIANTS, PAY_HINT, PROMISE_VARIANT, STATEMENT_VARIANT, fill, ageText } from './variants.js';
+import { PAYMENT_VARIANTS, FIRM_VARIANTS, RIGOROUS, rigorousStep, SALES_VARIANTS, PAY_HINT, PROMISE_VARIANT, STATEMENT_VARIANT, fill, ageText, ageWords } from './variants.js';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 const VOICE = `You write WhatsApp messages for Pratik, who runs Upkaran, a small trading business in Raipur, India.
-Write in friendly Roman Hindi (Hinglish), respectful, short (2-5 lines). Address the customer as "Bhaiya" unless the name clearly suggests otherwise. At most one emoji (🙏). End with "— Pratik, Upkaran".
+Write in friendly Roman Hindi (Hinglish), respectful, short (2-5 lines). Address the customer as "Bhaiya" unless the name clearly suggests otherwise. At most one emoji (🙏).
 HARD RULES: use ONLY the numbers and dates given to you. Never invent an amount, never mention discounts, interest, penalties, legal action, courts, police or threats. Never promise anything on Pratik's behalf. No links. Be polite even if the payment is very late.`;
 
 const composeTool = { name: 'write_message', description: 'The WhatsApp message to send.', input_schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } };
@@ -32,8 +32,8 @@ const decideTool = {
 };
 
 const CANNED = {
-  stop: 'Theek hai bhaiya, aage se hum message nahi bhejenge. Dhanyawad 🙏\n— Pratik, Upkaran',
-  promise: d => `Dhanyawad bhaiya 🙏 ${fmtDate(d)} ko payment ka intezaar rahega.\n— Pratik, Upkaran`,
+  stop: 'Theek hai bhaiya, aage se hum message nahi bhejenge. Dhanyawad 🙏',
+  promise: d => `Dhanyawad bhaiya 🙏 ${fmtDate(d)} ko payment ka intezaar rahega.`,
 };
 
 export function createBrain({ cfg, erp, client = null }) {
@@ -67,15 +67,21 @@ export function createBrain({ cfg, erp, client = null }) {
     if (!book) return text;
     const day = cand.day || ist(Date.now()).ymd, add = [];
     if (!(cand.statement || cand.promised || cand.stage === 'frequent' || cand.tone === 'firm' || /naya order|new order/i.test(text))) { const l = book.orderLine(day); if (l) add.push(l); }   // your ERP template may already ask
-    const ex = book.exploreLine ? book.exploreLine(day) : ''; if (ex && !text.includes(ex)) add.push(ex);
+    const ex = book.exploreLine && cand.stage !== 'frequent' ? book.exploreLine(day) : ''; if (ex && !text.includes(ex)) add.push(ex);
     if (!add.length) return text;
     const lines = text.split('\n'), sig = lines.length > 1 && /^—/.test(lines.at(-1).trim()) ? lines.pop() : null;
     return [...lines, '', ...add, ...(sig ? [sig] : [])].join('\n').replace(/\n{3,}/g, '\n\n');
   };
+  // Not the same opening for everyone: the greeting changes by customer and day (a fixed choice, so the list you review shows
+  // exactly what is sent). Most stay "Namaste Bhaiya 🙏".
+  const GREETS = ['Namaste Bhaiya 🙏', 'Namaste Bhaiya 🙏', 'Namaste Bhaiya ji 🙏', 'Bhaiya namaste 🙏', 'Namaste Bhaiya 🙏', 'Namaskar Bhaiya 🙏'];
+  const varyGreeting = (text, cand) => {
+    const seed = [...`${cand.partyId || cand.name || ''}|${cand.day || ''}`].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+    return String(text).replace(/^Namaste Bhaiya 🙏/, GREETS[seed % GREETS.length]);
+  };
   function templateOutreach(cand) {
-    if (cand.kind === 'payment') return withOrderLine(paymentText(cand), cand);
-    if (book && cand.tpl) return book.render(cand);
-    return salesText(cand);
+    const text = cand.kind === 'payment' ? withOrderLine(paymentText(cand), cand) : book && cand.tpl ? book.render(cand) : salesText(cand);
+    return cand.edited ? text : varyGreeting(text, cand);
   }
   function salesText(cand) {
     const round = cand.round || 0;
@@ -99,10 +105,13 @@ export function createBrain({ cfg, erp, client = null }) {
       const hint = payInfo.qrUrl || payInfo.account ? PAY_HINT : '';
       if (cand.statement) return fill(STATEMENT_VARIANT, { partyName: cand.name, amount: inr(cand.balance), bills: lines, month: MONTHS[+cand.statement.slice(5, 7) - 1] || '' });
       if (cand.promised) return fill(PROMISE_VARIANT, { partyName: cand.name, amount: inr(cand.balance), bills: lines, promiseDate: fmtDate(cand.promised), payHint: hint });
-      if (!round && cand.tone !== 'firm') return E.applyTemplate('payment', { partyName: cand.name, amount: inr(cand.balance), invoiceDetails: lines });
-      const pool = cand.tone === 'firm' ? FIRM_VARIANTS : cand.tone === 'gentle' ? PAYMENT_VARIANTS.early : PAYMENT_VARIANTS[cand.stage] || PAYMENT_VARIANTS.early;
+      // the party's name above the bill list reads "Pending Bills" instead (also in a template saved earlier)
+      if (!round && cand.tone !== 'firm') return E.applyTemplate('payment', { partyName: cand.name, amount: inr(cand.balance), invoiceDetails: lines }).split('\n').map(l => l.trim() === `*${cand.name}*` ? '*Pending Bills*' : l).join('\n');
       const oldest = Math.max(0, ...cand.bills.filter(b => b.date >= '2000').map(b => b.daysSince));
-      return fill(pool[Math.max(0, round - 1) % pool.length], { partyName: cand.name, amount: inr(cand.balance), bills: lines, oldest, ageText: ageText(oldest), payHint: hint });
+      const vars = { partyName: cand.name, amount: inr(cand.balance), bills: lines, oldest, ageText: ageText(oldest), age: ageWords(oldest), payHint: hint };
+      if (!cand.tone && cand.stage === 'frequent') return fill(RIGOROUS[rigorousStep(cand.frRound || 0)], vars);   // 90+ days: a series that builds up
+      const pool = cand.tone === 'firm' ? FIRM_VARIANTS : cand.tone === 'gentle' ? PAYMENT_VARIANTS.early : PAYMENT_VARIANTS[cand.stage] || PAYMENT_VARIANTS.early;
+      return fill(pool[Math.max(0, round - 1) % pool.length], vars);
     }
   }
 

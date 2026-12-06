@@ -2,18 +2,20 @@
 import { buildCandidates, pickNext, inr, fmtDate } from './plan.js';
 import { canSendOutreach, canReply, nextGapMs, checkDraft, dailyLimit, canPostStatus } from './policy.js';
 import { pushConvo } from './agentState.js';
-import { normPhone, jidOf } from './phone.js';
-import { sanitizeSettings, audienceParties, DEFAULT_AUDIENCE, buyerGroups } from '../../src/agentRules.mjs';
+import { normPhone, jidOf, partyPhones } from './phone.js';
+import { sanitizeSettings, audienceParties, DEFAULT_AUDIENCE, buyerGroups, stickerFor } from '../../src/agentRules.mjs';
 import { ist } from './time.js';
 import { createCalendar, addDays } from './calendar.js';
-import { THANKS_VARIANT, fill } from './variants.js';
+import { THANKS_VARIANT, THANKS_ASK, fill } from './variants.js';
 import { createSalesBook } from './sales.js';
 import { sanitizeSales, understandSales, matchProducts, matchCategory, fillT, displayName, isNotNow, variantLabel, variantLines } from '../../src/salesKit.mjs';
 import { createHash } from 'node:crypto';
 import { normText } from '../../src/agentRules.mjs';
 import { parseOrderText, describeParsed, orderReady, matchParty } from '../../src/orderText.mjs';
-import { parseCommand } from './selfCommands.js';
+import { parseCommand, amountIn } from './selfCommands.js';
 import { billsPdf } from './billsPdf.js';
+import { readImageText, amountFromText, pickAmount } from './ocr.js';
+import { addSticker } from './stickers.js';
 
 export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, erpWriter = null, now = () => Date.now(), rnd = Math.random, log = () => {} }) {
   const { st, save, event } = store;
@@ -80,10 +82,11 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
   // Limits / rules / instructions saved in the app (clamped to hard ceilings) override the .env defaults.
   function applySettings(raw, announce = true) {
     const s = sanitizeSettings(raw);
-    Object.assign(cfg, s.limits); cfg.alertPhone = s.alertPhone || ''; cfg.orderAlerts = s.orderAlerts; cfg.statusAudiences = s.statusAudiences; salesCfg = s.sales; if (erp) { book = createSalesBook({ erp, cfg, sales: salesCfg, todayYmd: ist(now()).ymd }); brain.setSalesBook?.(book); } brain.setRules?.(s.rules); brain.setInstructions?.(s.instructions); brain.setPayInfo?.(s.payInfo);
+    Object.assign(cfg, s.limits); cfg.alertPhone = s.alertPhone || ''; cfg.orderAlerts = s.orderAlerts; cfg.statusAudiences = s.statusAudiences; cfg.stickers = s.stickers; salesCfg = s.sales; if (erp) { book = createSalesBook({ erp, cfg, sales: salesCfg, todayYmd: ist(now()).ymd }); brain.setSalesBook?.(book); } brain.setRules?.(s.rules); brain.setInstructions?.(s.instructions); brain.setPayInfo?.(s.payInfo);
     st.settings = raw; if (announce) { dirty = true; event({ ts: now(), type: 'settings', note: 'settings updated from the app' }); save(); }   // limits may change the calendar: re-plan at the next check
   }
   if (st.settings) applySettings(st.settings, false);
+  if (!cfg.stickers) cfg.stickers = sanitizeSettings({}).stickers;
 
   async function refresh(force = false, maxAgeMs = cfg.refreshMinutes * 60000) {
     if (!force && erp && now() - refreshedAt < maxAgeMs) return;
@@ -96,8 +99,18 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     log(`refreshed: ${cands.payment.length} payment and ${cands.sales.length} sales candidates`);
   }
 
+  // The sign-off: existing customers get none ("— Pratik, Upkaran" is dropped, also from wording saved earlier in Settings);
+  // new numbers and introductions are signed "-Pratik Agrawal, Upkaran- Raipur".
+  const SIGNATURE = /\s*[—–-]\s*Pratik(?:\s+Agrawal)?\s*,\s*Upkaran(?:\s*-\s*Raipur)?\s*$/i;
+  const signed = (text, cand, kind) => {
+    const m = typeof text === 'string' && kind !== 'owner' ? SIGNATURE.exec(text) : null;
+    if (!m) return text;
+    const body = text.slice(0, m.index).trimEnd();
+    return !cand || !cand.partyId || cand.tpl === 'intro' ? body + '\n-Pratik Agrawal, Upkaran- Raipur' : body;
+  };
   async function deliver({ phone, text, kind, cand, test = false, key = null, origin = null, media = null, extra = null, already = null }) {
     const ts = now();
+    text = signed(text, cand, kind);
     let status = 'would-send';
     if (already) status = already;                                   // sent as part of an album
     else if (cfg.mode === 'live') {
@@ -125,8 +138,25 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       }
       if (kind !== 'owner') pushConvo(st, phone, 'us', shown, ts);
     }
+    if (status !== 'failed' && !media && !already && cand && cand.partyId && MIRROR_KINDS.has(kind)) await mirrorSend({ phone, text, kind, cand, test });
     save();
     return status !== 'failed';
+  }
+  // A customer with several WhatsApp numbers (party.phone + party.phone2): the same message goes to each of the others
+  // (logged as kind "alt", so it does not count as a second reminder or use the daily limit).
+  const MIRROR_KINDS = new Set(['payment', 'sales', 'thanks', 'dispatch', 'received']);
+  async function mirrorSend({ phone, text, kind, cand, test }) {
+    const party = erp && erp.state.parties.find(p => p.id === cand.partyId);
+    if (!party) return;
+    for (const ph of partyPhones(party).filter(x => x !== phone)) {
+      if (st.optouts.includes(ph)) continue;
+      const ts = now();
+      let status = 'would-send';
+      if (cfg.mode === 'live') { try { await transport.send(ph, text); status = 'sent'; } catch (e) { status = 'failed'; event({ ts, type: 'send-failed', phone: ph, error: String(e.message || e) }); } }
+      st.log.push({ ts, phone: ph, kind: 'alt', altKind: kind, dir: 'out', mode: cfg.mode, status, partyId: cand.partyId, name: cand.name, text, ...(test ? { test: true } : {}) });
+      event({ ts, type: 'message', dir: 'out', kind: 'alt', mode: cfg.mode, status, phone: ph, name: cand.name, text, ...(test ? { test: true } : {}) });
+      if (status !== 'failed') pushConvo(st, ph, 'us', text, ts);
+    }
   }
 
   // ── tap-to-answer polls (WhatsApp shows them on every phone; real buttons need the paid Business API).
@@ -166,7 +196,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       if ((st.promises?.[p.id] || '') >= today) add(ph, 'promised');
       if (lighter.has(p.id)) add(ph, 'lighter');
     }
-    for (const [ph, L] of Object.entries(st.leads || {})) if (now() - (L.last || L.first || 0) < 30 * 86400000 && !(erp.state.parties || []).some(p => normPhone(p.phone) === ph)) add(ph, 'lead');
+    for (const [ph, L] of Object.entries(st.leads || {})) if (now() - (L.last || L.first || 0) < 30 * 86400000 && !(erp.state.parties || []).some(p => partyPhones(p).includes(ph))) add(ph, 'lead');
     return want;
   }
   async function syncLabels(max = 25) {
@@ -268,8 +298,29 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
   }
   const thanksText = (party, ids) => {
     const paid = erp.state.payments.filter(x => ids.includes(x.id)).reduce((a, x) => a + x.amount, 0), bal = Math.max(0, erp.getCustomerBal(party.id));
-    return fill(THANKS_VARIANT, { paid: inr(paid), after: bal >= 1 ? `Ab baaki: *${inr(bal)}*` : 'Ab aapka koi baaki nahi hai 👍' });
+    return fill(THANKS_VARIANT, { paid: inr(paid), after: bal >= 1 ? `Ab baaki: *${inr(bal)}*` : 'Ab aapka koi baaki nahi hai 👍', ask: bal >= 1 ? THANKS_ASK : '' });
   };
+  // They paid at least `thankOfferPct` % of what was due → a second message a few minutes after the thank-you: their regular
+  // items and the way to explore more. Less than that: no sales talk.
+  function queueOffer(party, paid) {
+    if (!cfg.thankOfferPct || !book) return;
+    const due = paid + Math.max(0, erp.getCustomerBal(party.id));
+    if (!(due > 0) || paid / due * 100 < cfg.thankOfferPct) return;
+    st.offerQueue = (st.offerQueue || []).filter(x => x.partyId !== party.id); st.offerQueue.push({ partyId: party.id, at: now() + 4 * 60000 }); save();
+  }
+  async function sendOffers() {
+    if (!erp || !book || !st.offerQueue?.length || st.paused || st.appPaused || cfg.mode === 'off') return;
+    for (const q of [...st.offerQueue]) {
+      const drop = () => { st.offerQueue = st.offerQueue.filter(x => x !== q); save(); };
+      const party = erp.state.parties.find(p => p.id === q.partyId), phone = party && normPhone(party.phone);
+      if (!party || !phone || st.optouts.includes(phone) || st.wrongNumbers?.[party.id]?.phone === phone || party.type === 'supplier' || party.type === 'transporter' || now() - q.at > 2 * 86400000) { drop(); continue; }
+      if (now() < q.at) continue;
+      if (!canReply({ phone, now: now(), cfg, st, test: !!party.test }).ok) continue;
+      const text = book.offerText(book.profile(party), ist(now()).ymd);
+      if (await deliver({ phone, text, kind: 'sales', cand: { partyId: party.id, name: party.name }, test: !!party.test, extra: { tpl: 'thanksOffer' } })) drop();
+      return;                                                  // one message per tick
+    }
+  }
   // Sent 20 minutes after the payment shows up (a typo fixed in the ERP meanwhile is not thanked), within reply hours.
   async function sendThanks() {
     if (!erp || !st.thanksQueue?.length || st.paused || st.appPaused || cfg.mode === 'off') return;
@@ -282,8 +333,9 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       if (now() - q.at < 20 * 60000) continue;
       if (!canReply({ phone, now: now(), cfg, st, test: !!party.test }).ok) continue;
       if (st.log.some(e => e.kind === 'thanks' && e.partyId === party.id && ist(e.ts).ymd === today)) { for (const id of q.ids) st.payTold[id] = now(); drop(); continue; }
+      const paidNow = erp.state.payments.filter(x => q.ids.includes(x.id)).reduce((a, x) => a + x.amount, 0);
       const ok = await deliver({ phone, text: thanksText(party, q.ids), kind: 'thanks', cand: { partyId: party.id, name: party.name }, test: !!party.test });
-      if (ok) { for (const id of q.ids) st.payTold[id] = now(); drop(); }
+      if (ok) { for (const id of q.ids) st.payTold[id] = now(); drop(); queueOffer(party, paidNow); }
       return;                                                  // one message per tick
     }
   }
@@ -419,7 +471,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     if (/^(pause|stop agent|rok do)$/.test(lo)) { st.paused = true; save(); await say('⏸ Agent paused. Send "resume" to start again.'); return { action: 'self-pause' }; }
     if (/^(resume|start agent|chalu)$/.test(lo)) { st.paused = false; failures = 0; save(); await say('▶️ Agent resumed.'); return { action: 'self-resume' }; }
     const P = st.pendingOrder && now() - st.pendingOrder.ts < 60 * 60000 ? st.pendingOrder : null;
-    const Q = st.pendingPay && now() - st.pendingPay.ts < 60 * 60000 ? st.pendingPay : null;
+    const Q = st.pendingPay && now() - st.pendingPay.ts < (st.pendingPay.ttl || 60 * 60000) ? st.pendingPay : null;
     const latest = P && Q ? (Q.ts > P.ts ? 'pay' : 'order') : Q ? 'pay' : P ? 'order' : null;   // "ok" answers the last read-back
     if (latest && /^(ok|okay|haan|han|yes|save|confirm|done|theek|thik)\b/.test(lo)) return latest === 'pay' ? savePay(Q, say) : saveOrder(P, say);
     if (latest && /^(cancel|no|nahi|nhi|chhodo|drop)\b/.test(lo)) { if (latest === 'pay') st.pendingPay = null; else st.pendingOrder = null; save(); await say('❌ Dropped. Nothing was saved.'); return { action: 'self-cancel' }; }
@@ -563,19 +615,52 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     return L.join('\n');
   }
   // a payment: read back first (money in the books can't be deleted by the agent), then *ok*
-  async function askPay(c, party, say) {
+  async function askPay(c, party, say, opts = {}) {
     const today = ist(now()).ymd, ymd = c.ymd || today;
     if (ymd > today) { await say(`❓ ${fmtDate(ymd)} is in the future — a received payment needs today's or an earlier date.`); return { action: 'self-unclear' }; }
     const near = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) <= 3 * 86400000;
-    const credit = (erp.state.txns || []).find(t => t.type === 'receipt' && !t.partyId && t.account === c.account && Math.abs(t.amount - c.amount) < 0.5 && near(t.date, ymd));
+    const credit = c.linkTxnId ? (erp.state.txns || []).find(t => t.id === c.linkTxnId && !t.partyId) : (erp.state.txns || []).find(t => t.type === 'receipt' && !t.partyId && t.account === c.account && Math.abs(t.amount - c.amount) < 0.5 && near(t.date, ymd));
     const dup = (erp.state.payments || []).find(x => x.partyId === party.id && Math.abs(x.amount - c.amount) < 0.5 && near(x.date, ymd));
-    const bal = erp.getCustomerBal(party.id);
-    st.pendingPay = { ts: now(), partyId: party.id, account: c.account, amount: c.amount, ymd, linkTxnId: credit ? credit.id : null }; save();
-    await say(`💰 Record payment — please check:\nParty: *${party.name}*\n*${inr(c.amount)}* into *${ACC_NAME[c.account]}* on ${dayName(credit ? credit.date : ymd)}\nBalance now ${inr(Math.max(0, bal))} → after ${bal - c.amount < -0.5 ? 'advance ' + inr(c.amount - bal) : inr(bal - c.amount)}` +
+    const bal = erp.getCustomerBal(party.id), short = String(party.name).split(',')[0].trim().toLowerCase();
+    st.pendingPay = { ts: now(), partyId: party.id, account: c.account, amount: c.amount, ymd, linkTxnId: credit ? credit.id : null, ...(opts.ttl ? { ttl: opts.ttl } : {}) }; save();
+    const after = `Balance now ${inr(Math.max(0, bal))} → after ${bal - c.amount < -0.5 ? 'advance ' + inr(c.amount - bal) : inr(bal - c.amount)}`;
+    const body = opts.lead
+      ? `💰 ${opts.lead}\n*${inr(c.amount)}* recvd from *${party.name}* in *${ACC_NAME[c.account]}* (${dayName(credit ? credit.date : ymd)}) — record it?\n${after}`
+      : `💰 Record payment — please check:\nParty: *${party.name}*\n*${inr(c.amount)}* into *${ACC_NAME[c.account]}* on ${dayName(credit ? credit.date : ymd)}\n${after}`;
+    await say(body +
       (credit ? `\n\nThis matches a bank credit already in the books (${fmtDate(credit.date)}${credit.importDesc ? ' — ' + String(credit.importDesc).slice(0, 50) : ''}): it will be *linked* to ${party.name}, not added twice.` : '') +
       (dup ? `\n\n⚠️ ${inr(dup.amount)} from them on ${fmtDate(dup.date)} is already recorded (${ACC_NAME[dup.account] || dup.account}). Is this a second payment?` : '') +
-      `\n\nReply *ok* to save it, or *cancel*.`);
+      `\n\nReply *ok* to save it, or *cancel*.${opts.lead ? `\nSomething wrong? Send it again corrected, e.g. *${c.amount} recvd from ${short} in cash*` : ''}`);
     return { action: 'self-pay-check' };
+  }
+  // A customer says they paid (words or a screenshot) and it is not in the books: the agent reads the amount it can find
+  // (a number in their message, or a bank credit in the ERP that matches their name) and asks you in "message yourself"
+  // whether to record it — you answer ok, or send it again corrected. Never saved without your ok.
+  const ownerSay = msg => deliver({ phone: cfg.ownerPhone || alertTo(), text: msg, kind: 'owner' });
+  function usualAccount(pid) {
+    const pays = (erp.state.payments || []).filter(x => ACC_NAME[x.account]), count = list => { const m = {}; for (const x of list) m[x.account] = (m[x.account] || 0) + 1; return Object.entries(m).sort((a, b) => b[1] - a[1])[0]?.[0] || null; };
+    const mine = pays.filter(x => x.partyId === pid).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    return (mine[0] && mine[0].account) || count(pays) || 'upkaran';
+  }
+  function creditFor(party) {
+    const from = addDays(ist(now()).ymd, -7), words = String(party.name).toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 4);
+    const hits = (erp.state.txns || []).filter(t => t.type === 'receipt' && !t.partyId && t.importDesc && t.date >= from && t.amount > 0 && words.some(w => String(t.importDesc).toLowerCase().includes(w)));
+    return hits.length === 1 ? hits[0] : null;
+  }
+  async function proposePayment(party, { text = '', ts, why }) {
+    if (!erpWriter || !(cfg.ownerPhone || alertTo())) return false;
+    const asked = (st.payAsked ||= {})[party.id];
+    if (asked && now() - asked < 6 * 3600000) return false;
+    let amount = null, account = null, linkTxnId = null;
+    const a = amountIn(String(text || '')); if (a && a.amount >= 100) amount = a.amount;
+    const cr = creditFor(party);
+    if (cr && (!amount || Math.abs(cr.amount - amount) < 0.5)) { amount = cr.amount; account = cr.account; linkTxnId = cr.id; }
+    if (!amount) return false;                       // no amount to go by: you get the usual alert (with the bank hints) and can type "mm 5000"
+    st.payAsked[party.id] = now(); save();
+    await refresh(true);
+    await askPay({ cmd: 'pay', account: account || usualAccount(party.id), amount, ymd: ist(ts || now()).ymd, linkTxnId }, party, ownerSay, { lead: why, ttl: 12 * 3600000 });
+    event({ ts: now(), type: 'decision', name: party.name, intent: 'payment-proposed', note: `${inr(amount)} — asked you to record it` });
+    return true;
   }
   async function savePay(Q, say) {
     await refresh(true);
@@ -626,7 +711,8 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     const paid = fresh.reduce((a, x) => a + x.amount, 0), bal = Math.max(0, erp.getCustomerBal(party.id));
     for (const x of fresh) st.payTold[x.id] = now();
     if (st.thanksQueue) st.thanksQueue = st.thanksQueue.filter(q => q.partyId !== party.id);
-    return `Ji bhaiya 🙏 *${inr(paid)}* ka payment mil gaya hai (${[...new Set(fresh.map(x => fmtDate(x.date)))].join(', ')}). Dhanyawad!\n${bal >= 1 ? `Ab baaki: *${inr(bal)}*` : 'Ab aapka koi baaki nahi hai 👍'}\n— Pratik, Upkaran`;
+    queueOffer(party, paid);
+    return `Ji bhaiya 🙏 *${inr(paid)}* ka payment mil gaya hai (${[...new Set(fresh.map(x => fmtDate(x.date)))].join(', ')}). Dhanyawad!\n${bal >= 1 ? `Ab baaki: *${inr(bal)}*${THANKS_ASK}` : 'Ab aapka koi baaki nahi hai 👍'}`;
   }
   // Otherwise: bank credits of the last 7 days not linked to any customer, for you to match (names in the narration first).
   function bankHint(party) {
@@ -661,7 +747,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     if (cfg.mode === 'off') return { action: 'off' };
     if (tickRunning) return { action: 'busy' };
     tickRunning = true;
-    try { return await serial(async () => { await refresh(); await sendThanks(); await sendDispatch(); await sendOrderAlerts(); await checkPhotos(); await syncLabels(); await syncCatalog(); return cfg.dayPlan ? tickPlan() : tickDirect(); }); } finally { tickRunning = false; }
+    try { return await serial(async () => { await refresh(); await sendThanks(); await sendOffers(); await sendDispatch(); await sendOrderAlerts(); await checkPhotos(); await syncLabels(); await syncCatalog(); return cfg.dayPlan ? tickPlan() : tickDirect(); }); } finally { tickRunning = false; }
   }
 
   // The normal way: send today's approved part of the calendar, re-checked against the latest data just before each message.
@@ -765,7 +851,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       if (e.phone !== phone || e.dir !== 'out') continue; if (now() - e.ts > 14 * 86400000) break;
       if (e.kind !== 'sales' && e.kind !== 'card') continue;
       const it = e.itemId && book ? book.byId.get(e.itemId) : null;
-      return { ts: e.ts, tpl: e.tpl || null, item: it, cat: e.cat || (it && it.cat) || (e.tpl === 'lighter' ? 'Lighter' : null) };
+      return { ts: e.ts, tpl: e.tpl || null, item: it, cat: e.cat || (it && it.cat) || (e.tpl === 'lighter' ? 'Lighter' : e.tpl === 'lakdi' ? 'Lakdi Chulha' : null) };
     }
     return null;
   };
@@ -877,7 +963,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
   }
 
   // ── what sales messages led to: a sale within 14 days, by message type and by category
-  const TPL_LABEL = { lapsed: 'No purchase in 30+ days', lighter: 'Lighter customers', cycle: 'Their usual order time', intro: 'Introduction (never bought)', winback: 'Win-back', recommend: 'Recommendation (photo)', newArrival: 'New arrival (photo)', edited: 'Your own words', photos: 'Photos they asked for' };
+  const TPL_LABEL = { lapsed: 'No purchase in 30+ days', lighter: 'Lighter customers', lakdi: 'Lakdi chulha customers', cycle: 'Their usual order time', intro: 'Introduction (never bought)', winback: 'Win-back', recommend: 'Recommendation (photo)', newArrival: 'New arrival (photo)', edited: 'Your own words', photos: 'Photos they asked for' };
   function salesReport(days = 28) {
     if (!erp) return null;
     const S = erp.state, nowTs = now(), sales = (S.sales || []).filter(s => s.type !== 'return' && s.partyId);
@@ -928,7 +1014,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     }
     (st.ownerChat ||= {})[phone] = ts;                         // you are talking to them: the agent keeps out of this chat for the rest of the day
     await refresh();
-    const party = erp.state.parties.find(p => normPhone(p.phone) === phone);
+    const party = erp.state.parties.find(p => partyPhones(p).includes(phone));
     if (!media && text) await ownerPhotoCommand(phone, String(text), party);
     if (!party) { save(); return { action: 'unknown-number' }; }
     st.log.push({ ts, phone, kind: 'manual', dir: 'out', manual: true, mode: cfg.mode, status: 'sent', partyId: party.id, name: party.name, text: String(text || '').slice(0, 500) });
@@ -990,7 +1076,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     if (x.type === 'bills') {
       const bal = Math.max(0, erp.getCustomerBal(party.id));
       const bills = erp.getPartyBills(party).filter(b => b.remaining > 0.5);
-      if (bal < 1 || !bills.length) { await deliver({ phone, text: 'Ji bhaiya 🙏 Abhi aapka koi bill baaki nahi dikh raha.\n— Pratik, Upkaran', kind: 'reply', cand, test }); return null; }
+      if (bal < 1 || !bills.length) { await deliver({ phone, text: 'Ji bhaiya 🙏 Abhi aapka koi bill baaki nahi dikh raha.', kind: 'reply', cand, test }); return null; }
       const { buf, count } = billsPdf({ party, bills, balance: bal, todayYmd: ist(now()).ymd });
       const safe = String(party.name).replace(/[^\w\s-]/g, '').trim().slice(0, 40) || 'bills';
       await deliver({ phone, text: x.text || '', kind: 'reply', cand, test, media: { type: 'document', buf, fileName: `Upkaran pending bills - ${safe}.pdf`, label: `PDF: ${count} unpaid bill${count === 1 ? '' : 's'}` } });
@@ -1004,7 +1090,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     'dhanyawad', 'dhanyavad', 'dhanyawaad', 'shukriya', 'accha', 'achha', 'acha', 'achchha', 'bhaiya', 'bhai', 'sir', 'namaste', 'namaskar', 'jai', 'shree', 'shri', 'ram', 'radhe', 'sure', 'done', 'ठीक', 'है', 'जी', 'हाँ', 'हां', 'धन्यवाद', 'ओके', 'नमस्ते', 'राम']);
   const isAck = t => { const n = normText(t); if (!n) return true; const w = n.split(' '); return w.length <= 5 && w.every(x => ACK.has(x)) && !(w.length === 1 && ['hai', 'he', 'you', 'है', 'done'].includes(w[0])); };
 
-  async function handleInbound({ phone, text = '', ts = now(), fromMe = false, media = null, statusReply = null, quoted = null, selfChat = false, id = null, poll = null, cart = null }) {
+  async function handleInbound({ phone, text = '', ts = now(), fromMe = false, media = null, statusReply = null, quoted = null, selfChat = false, id = null, poll = null, cart = null, getMedia = null }) {
     let tapped = null, cartCards = null;
     if (cart) {                                                     // a cart from your WhatsApp catalogue: an order, in words
       const byPid = new Map(Object.entries(st.catalog?.items || {}).map(([cid, m]) => [m.pid, cid]));
@@ -1023,11 +1109,11 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     if (cfg.ownerPhone && phone === cfg.ownerPhone) { await ownerCommand(text); return { action: 'owner-command' }; }
     if (cfg.alertPhone && phone === cfg.alertPhone && await ownerCommand(text)) return { action: 'owner-command' };   // your number can also be a (test) customer
     await refresh();
-    const party = erp.state.parties.find(p => normPhone(p.phone) === phone);
+    const party = erp.state.parties.find(p => partyPhones(p).includes(phone));
     const shownIn = tapped ? `[tapped] ${tapped}` : (statusReply ? `[reply to your Status${statusReply.caption ? ': ' + String(statusReply.caption).replace(/\s+/g, ' ').slice(0, 60) : ''}] ` : '') + (media ? `[${media}]${text ? ' ' + text : ''}` : text);
     st.log.push({ ts, phone, kind: 'inbound', dir: 'in', mode: cfg.mode, text: shownIn, partyId: party?.id, ...(media ? { media } : {}), ...(statusReply ? { statusReply: true } : {}) });
     event({ ts, type: 'message', dir: 'in', phone, name: party?.name, text: shownIn });
-    const quiet = action => { if (party) { pushConvo(st, phone, 'them', shownIn, ts); st.unanswered[phone] = 0; dirty = true; } save(); return { action }; };
+    const quiet = action => { if (party) { pushConvo(st, phone, 'them', shownIn, ts); for (const ph of partyPhones(party)) st.unanswered[ph] = 0; dirty = true; } save(); return { action }; };
     if (!media && isAck(text)) return quiet('ack');                // "ok", 👍: nothing to answer or tell you
     // the same message twice within a minute (a double send): one answer
     const key = (media || '') + '|' + normText(text) + '|' + (statusReply ? statusReply.id : ''), li = (st.lastIn ||= {})[phone];
@@ -1051,7 +1137,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     }
     if (!party) { const r = await handleLead({ phone, text, ts, shownIn, about }); save(); return r; }   // not in your parties: tell you (or the new-number flow)
     if (!media && receivedReply(phone, party, text)) return quiet('received');
-    st.unanswered[phone] = 0;
+    for (const ph of partyPhones(party)) st.unanswered[ph] = 0;   // a reply from any of their numbers counts
     pushConvo(st, phone, 'them', shownIn, ts);
     dirty = true;                                            // a fresh conversation re-plans their next reminder
     const cand = [...cands.payment, ...cands.sales].find(c => c.partyId === party.id) ||
@@ -1074,14 +1160,17 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       st.escalations.push({ ts, partyId: party.id, name: party.name, phone, text: shownIn, note: `Sent a ${media} — maybe a payment screenshot; please check`, done: false });
       event({ ts: now(), type: 'escalation', partyId: party.id, name: party.name, phone, text: shownIn, note: `Sent a ${media} — maybe a payment screenshot; please check`, intent: 'media' });
       if (media === 'photo' || media === 'document') st.lastShot = { partyId: party.id, ts: now(), ymd: ist(ts).ymd };
+      let shotText = '';
+      if (media === 'photo' && getMedia && cfg.readScreenshots !== 0) { try { const r = amountFromText(await readImageText(await getMedia())), n = pickAmount(r, cand.balance); if (n) shotText = String(n); } catch { /* no reading: you get the usual alert */ } }
       await notifyOwner(`📎 ${party.name} (+${phone}) sent a ${media}. Please check WhatsApp.${about ? '\n' + about : ''}${cand.balance ? `\nOutstanding: ${inr(cand.balance)}` : ''}${media === 'photo' || media === 'document' ? '\n\n' + bankHint(party) + (erpWriter ? `\n\nIf it is a payment, record it here in "message yourself": *upkaran <amount>* or *mm <amount>* (cash / ashi too) — e.g. *mm 5000*` : '') : ''}`);
+      if (media === 'photo' || media === 'document') await proposePayment(party, { text: shotText, ts, why: `${party.name} sent a ${media}${shotText ? ' (amount read from the screenshot — please check it)' : ''}.` });
       save(); return { action: 'handled', intent: 'media', escalated: true };
     }
     const d = await brain.decideReply({ cand, history: st.convos[phone] || [], inbound: text, now: now() });
     // sales talk ("gas stove", "more", a model name, "10 pc", "2" on a Status) — unless the message is about payment, a dispute, stop…
     const lo = st.lastOut[phone] || {}, conv = st.salesConv?.[phone] || {}, item = ctxItem(phone), topic = lastTopic(phone);
     const menuOpen = !statusReply && now() - (conv.menuAt || 0) < 6 * H;
-    const askQty = !!topic && ['lighter', 'cycle'].includes(topic.tpl) && now() - topic.ts < 3 * 86400000;
+    const askQty = !!topic && ['lighter', 'lakdi', 'cycle'].includes(topic.tpl) && now() - topic.ts < 3 * 86400000;
     let su = book && text ? understandSales(text, { ...salesCtx(phone), lastCat: conv.cat || (topic && topic.cat) || null, menuOpen, item, askQty, variantRates: variantRates(party, item) }) : null;
     if (su && su.kind === 'order' && !su.items.length && topic) { if (topic.item) su.items = [topic.item]; su.cat ||= topic.cat; }
     if (su) su.about = about;
@@ -1121,7 +1210,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     if (d.ruleId === 'r-paid' || d.intent === 'paid_claim') {        // "paid / kar diya": check the ERP before bothering you
       const conf = confirmRecentPayment(party);
       if (conf) { d.reply = conf; d.escalate = false; d.intent = 'paid_confirmed'; d.note = 'Says paid — the payment is already recorded; confirmed to them'; }
-      else { d.escalate = true; d.note = (d.note ? d.note + '\n' : '') + bankHint(party); }
+      else { d.escalate = true; d.note = (d.note ? d.note + '\n' : '') + bankHint(party); d.proposePay = true; }
     }
     if (d.optout || d.promiseDate) dirty = true;           // takes them off today's list at the next check
     if (d.promiseDate) {
@@ -1141,6 +1230,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       event({ ts: now(), type: 'escalation', partyId: party.id, name: party.name, phone, text, note: d.note, intent: d.intent });
       await notifyOwner(`⚠️ ${party.name} (+${phone}) wrote:\n"${text}"${d.note && d.note !== text ? '\n\n' + d.note : ''}${cand.balance ? `\n\nOutstanding: ${inr(cand.balance)}` : ''}`);
     }
+    if (d.proposePay) await proposePayment(party, { text, ts, why: `${party.name} says they paid.` });
     save();
     return { action: 'handled', intent: d.intent, escalated: d.escalate, replied: !!d.reply, sent: (d.sends || []).map(x => x.type) };
   }
@@ -1188,6 +1278,12 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       const type = (res.headers && res.headers.get && res.headers.get('content-type')) || ''; if (type && !/^image\//.test(type)) throw new Error('that link is not an image');
       buf = Buffer.from(await res.arrayBuffer()); if (buf.length > 8000000) throw new Error('the image is over 8 MB');
     } catch (e) { return fail('Could not download the photo: ' + (e.message || e)); }
+    // a sticker ("Huge Demand", "Best Seller"…) when the product matches one of Posts → Stickers; no sticker if it cannot be drawn
+    try {
+      const it = post.item_id && (erp.state.items || []).find(x => x.id === post.item_id);
+      const stk = stickerFor(cfg.stickers, [...(it ? [it.customer, it.internal, it.name, it.waAlias, it.waGroup, it.cat] : []), ...caption.split('\n').slice(0, 2)]);
+      if (stk) buf = await addSticker(buf, stk);
+    } catch (e) { event({ ts: now(), type: 'status', status: 'note', postId: post.id, note: 'sticker not added: ' + (e.message || e) }); }
     let msgId = null;
     try { msgId = await transport.sendStatus({ image: buf, caption, jids: phones.map(jidOf) }); }
     catch (e) { return fail('WhatsApp did not accept the post: ' + (e.message || e)); }
@@ -1234,7 +1330,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
 
   // For the ERP's Outstanding list: per customer, the last WhatsApp (agent or you) and the next one planned
   function partyFollow() {
-    const out = {}, v = cal.view, byPhone = new Map((erp?.state.parties || []).map(p => [normPhone(p.phone), p.id]));
+    const out = {}, v = cal.view, byPhone = new Map((erp?.state.parties || []).flatMap(p => partyPhones(p).map(ph => [ph, p.id])));
     for (const e of st.log) {
       if (e.dir !== 'out' || e.test || e.status === 'failed') continue;
       const pid = e.partyId || byPhone.get(e.phone); if (!pid) continue;

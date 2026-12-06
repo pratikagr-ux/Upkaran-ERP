@@ -22,6 +22,7 @@ import { state, save } from './store.js';
 import { Btn, Badge, StatCard, Chip, SectionHead, useToast, useIsMobile } from './App.jsx';
 import AgentPosts from './AgentPosts.jsx';
 import AgentQueue from './AgentQueue.jsx';
+import PartyLink from './PartyLink.jsx';
 import { ProductCards, SalesSettings } from './AgentSales.jsx';
 import { ACTIONS, STARTER_RULES, DEFAULT_LIMITS, LIMIT_RANGES, sanitizeSettings, matchRule, fillTemplate, normPhone } from './agentRules.mjs';
 import { noRateCats } from './salesKit.mjs';
@@ -55,7 +56,7 @@ const LIMIT_FIELDS = [
   ['payWeeklyFromDays', 'From this bill age (days since invoice)…', ''], ['payWeeklyGapDays', '…remind every (days)', 'weekly = 7'],
   ['payFrequentFromDays', 'From this bill age (days since invoice)…', ''], ['payFrequentGapDays', '…remind every (days)', '2 ≈ three times a week'],
   ['afterPaymentDays', 'No reminder within this many days of a payment', ''], ['chatQuietDays', 'After any chat with the customer, wait (days)', 'yours or theirs; 0 = don\'t wait'],
-  ['thankYou', 'Thank the customer when a payment is recorded', '1 = yes, with the new balance'], ['dispatchMsg', 'Dispatch message when a sale is entered', '1 = yes (15 min after, within hours; wording in Sales messages)'], ['polls', 'Tap-to-answer poll after product photos and "maal mil gaya?" (never after payment reminders)', '1 = yes (a tap works like typing the answer)'], ['albums', 'Send 2 or more product photos as one album', '1 = yes'], ['waLabels', 'Label chats in WhatsApp Business (Payment due, 90+ days, Promised, Lighter buyer, New lead)', '1 = yes'], ['catalog', 'Keep the WhatsApp Business catalogue in sync with Ready product cards', '1 = yes (no rates). Off: WhatsApp does not accept catalogue changes from a linked device right now (tested 6 Dec 2026)'], ['receivedCheckDays', 'Ask "maal mil gaya?" this many days after dispatch', '0 = never; skipped if marked delivered'], ['goodPayerSlow', 'Gentler pace for customers who usually pay on time', '1 = yes'],
+  ['thankYou', 'Thank the customer when a payment is recorded', '1 = yes, with the new balance'], ['thankOfferPct', 'After the thank-you, offer new sales if they paid at least this % of what was due', '50 = half; 0 = never offer'], ['readScreenshots', 'Read the amount from payment screenshots (on this computer) and ask you to record it', '1 = yes, 0 = no'], ['dispatchMsg', 'Dispatch message when a sale is entered', '1 = yes (15 min after, within hours; wording in Sales messages)'], ['polls', 'Tap-to-answer poll after product photos and "maal mil gaya?" (never after payment reminders)', '1 = yes (a tap works like typing the answer)'], ['albums', 'Send 2 or more product photos as one album', '1 = yes'], ['waLabels', 'Label chats in WhatsApp Business (Payment due, 90+ days, Promised, Lighter buyer, New lead)', '1 = yes'], ['catalog', 'Keep the WhatsApp Business catalogue in sync with Ready product cards', '1 = yes (no rates). Off: WhatsApp does not accept catalogue changes from a linked device right now (tested 6 Dec 2026)'], ['receivedCheckDays', 'Ask "maal mil gaya?" this many days after dispatch', '0 = never; skipped if marked delivered'], ['goodPayerSlow', 'Gentler pace for customers who usually pay on time', '1 = yes'],
   ['monthlyStatement', 'Balance statement on the 1st of every month', '1 = yes, to everyone with a balance (off by default)'],
   ['salesGapDays', 'Sales message to the same customer every (days)', 'target: everyone every 15 days'],
   ['salesCycleDays', 'First sales message this many days after the last purchase', ''], ['lighterGapDays', 'Lighter customers: every (days) after their last order', ''],
@@ -100,7 +101,7 @@ function PayInfoEditor({ value, onChange, toast }) {
 // Settings sections (Settings tab) and which fields each one shows
 const SETTING_GROUPS = [
   ['pace', 'Sending pace', ['maxNewPerDay', 'rampStart', 'rampHoldDays', 'rampStep', 'maxPerHour', 'gapSecondsMin', 'gapSecondsMax', 'salesSharePct', 'autoApproveNext', 'sendRefreshMinutes']],
-  ['payment', 'Payment reminders', ['paymentGapDays', 'payWeeklyFromDays', 'payWeeklyGapDays', 'payFrequentFromDays', 'payFrequentGapDays', 'afterPaymentDays', 'chatQuietDays', 'minBalance', 'smallLeftover', 'maxUnansweredPayment', 'goodPayerSlow', 'thankYou', 'monthlyStatement']],
+  ['payment', 'Payment reminders', ['paymentGapDays', 'payWeeklyFromDays', 'payWeeklyGapDays', 'payFrequentFromDays', 'payFrequentGapDays', 'afterPaymentDays', 'chatQuietDays', 'minBalance', 'smallLeftover', 'maxUnansweredPayment', 'goodPayerSlow', 'thankYou', 'thankOfferPct', 'readScreenshots', 'monthlyStatement']],
   ['sales', 'Sales follow-ups', ['salesGapDays', 'salesCycleDays', 'lighterGapDays', 'cycleNudge', 'introGapDays', 'maxCards', 'slowDays', 'leadReplies']],
   ['orders', 'Orders & dispatch', ['dispatchMsg', 'receivedCheckDays']],
   ['status', 'Status posts', ['maxPostsPerDay', 'statusGapMinutes', 'statusAnyTime']],
@@ -139,7 +140,8 @@ function SettingsPanel({ control, toast, onSaved, section = 'settings', onDirty 
     if (!s) { toast('Sign in again first', 'error'); setBusy(false); return; }
     const at = new Date().toISOString();
     { const fresh = await supabase.from('agent_control').select('settings').eq('user_id', s.user.id).maybeSingle();     // the Status audiences are edited on their own screen: keep the saved ones
-      if (!fresh.error && fresh.data?.settings?.statusAudiences) clean.statusAudiences = sanitizeSettings(fresh.data.settings).statusAudiences; }
+      if (!fresh.error && fresh.data?.settings?.statusAudiences) clean.statusAudiences = sanitizeSettings(fresh.data.settings).statusAudiences;
+      if (!fresh.error && fresh.data?.settings?.stickers) clean.stickers = sanitizeSettings(fresh.data.settings).stickers; }
     const { error } = await supabase.from('agent_control').upsert({ user_id: s.user.id, settings: clean, settings_at: at }, { onConflict: 'user_id' });
     setBusy(false);
     if (error) { toast(/settings/.test(error.message) ? 'Run the updated supabase/agent_tables.sql first (it adds the settings columns)' : error.message, 'error'); return; }
@@ -417,7 +419,7 @@ export default function AgentModule() {
         <div style={{ fontWeight: 800, marginBottom: 10 }}>Needs you <Badge v={esc.length} color="red" /></div>
         {esc.map(e => <div key={e.id} style={{ padding: '10px 0', borderTop: `1px solid ${C.bdr}` }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-            <b>{e.name || e.phone}</b><span style={{ fontSize: 11, color: C.sub }}>{fmtD(localYmd(new Date(e.at)))} · {timeOf(e.at)}</span>
+            <PartyLink id={e.party_id} name={e.name} phone={e.phone}>{e.name || e.phone}</PartyLink><span style={{ fontSize: 11, color: C.sub }}>{fmtD(localYmd(new Date(e.at)))} · {timeOf(e.at)}</span>
           </div>
           <div style={{ margin: '6px 0', padding: '8px 10px', background: C.bg, borderRadius: 7, fontSize: 13 }}>“{e.text}”</div>
           {e.note && e.note !== e.text && <div style={{ fontSize: 12, color: C.sub, marginBottom: 6 }}>{e.note}</div>}
@@ -435,7 +437,7 @@ export default function AgentModule() {
         </div>
         {notes.map(n => <div key={n.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, padding: '8px 0', borderTop: `1px solid ${C.bdr}`, flexWrap: 'wrap', alignItems: 'center' }}>
           <div style={{ minWidth: 0 }}>
-            <b>{n.name}</b> <span style={{ color: C.sub, fontSize: 12 }}>will pay on</span> <b>{fmtD(n.follow_up_date)}</b>
+            <PartyLink id={n.party_id} name={n.name} /> <span style={{ color: C.sub, fontSize: 12 }}>will pay on</span> <b>{fmtD(n.follow_up_date)}</b>
             <div style={{ fontSize: 12, color: C.sub }}>“{n.response}”</div>
           </div>
           <div style={{ display: 'flex', gap: 6 }}>
@@ -464,7 +466,7 @@ export default function AgentModule() {
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                 <span style={{ fontSize: 12, color: C.sub, minWidth: 44 }}>{timeOf(e.at)}</span>
                 <span>{e.dir === 'in' ? '⬅' : '➡'}</span>
-                <b style={{ fontSize: 13 }}>{e.kind === 'owner' ? 'To you' : (e.name || e.phone)}</b>
+                {e.kind === 'owner' ? <b style={{ fontSize: 13 }}>To you</b> : <PartyLink id={e.party_id} name={e.name} phone={e.phone} style={{ fontSize: 13 }}>{e.name || e.phone}</PartyLink>}
                 {e.kind && e.kind !== 'owner' && <Badge v={KIND[e.kind] || e.kind} color={e.kind === 'payment' ? 'amber' : e.kind === 'sales' ? 'purple' : 'gray'} />}
                 <StatusBadge e={e} />
               </div>

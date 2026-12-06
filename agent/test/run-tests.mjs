@@ -804,9 +804,10 @@ await t('"Mark handled" in the app releases a held customer', async () => {
 await t('message variety: first = your ERP template, later ones rotate by stage and never repeat back to back', async () => {
   const b = await planBuild(NEW_PACE, xRows()); const base = { kind: 'payment', name: 'Xena Steel', balance: 10000, overdueAmount: 10000, bills: [{ date: addDays(TODAY, -95), remaining: 10000, daysSince: 95 }] };
   const first = b.brain.templateOutreach({ ...base, round: 0 }); ok(/outstanding balance/.test(first), 'ERP template');
-  const texts = [1, 2, 3, 4, 5].map(r => b.brain.templateOutreach({ ...base, round: r, stage: 'frequent' }));
+  const texts = [1, 2, 3, 4, 5].map(r => b.brain.templateOutreach({ ...base, round: r, frRound: r - 1, stage: 'frequent' }));   // the 90+ day series: each message a step further
   for (let i = 1; i < texts.length; i++) ok(texts[i] !== texts[i - 1], 'differs from the previous one');
-  ok(texts.every(x => /₹10,000/.test(x) && /— Pratik, Upkaran$/.test(x))); eq(texts[0].split('\n')[0], PAYMENT_VARIANTS.frequent[0].split('\n')[0]);
+  ok(texts.every(x => !/Pratik, Upkaran/.test(x)), 'no sign-off for existing customers'); ok(/Funds ki zaroorat hai/.test(texts[0]) && /\*Pending Bills\*\n• /.test(texts[0]) && !/Bhaiya 10,000/.test(texts[0]), texts[0]);
+  ok(/kam se kam aadha/.test(texts[1]) && /ek date bata dijiye/.test(texts[2]) && /4 mahine ho gaye hain|3 mahine ho gaye hain/.test(texts[3]), 'ask for something smaller each time, then a date, then today');
   for (const x of [...texts, ...[1, 2].map(r => b.brain.templateOutreach({ ...base, round: r, stage: 'weekly' }))]) ok(checkDraft(x, base).ok, 'passes the safety check: ' + x);
   await withPayInfo(b); ok(/QR/.test(b.brain.templateOutreach({ ...base, round: 1, stage: 'early' })), 'hint about QR once payment details are saved');
 });
@@ -967,7 +968,7 @@ await t('sales kit: words → category (longest wins), menu words, product match
 });
 await t('sales calendar: lighter every 15 days, regular buyer at their own cycle with a product they have not bought, lapsed, introduction; nothing while overdue', async () => {
   const b = await fetchStub(() => sBuild());
-  const k = salesItems(b, 'K')[0]; eq(k.day, TODAY); eq(k.cand.tpl, 'lighter'); ok(/pichhle order ko 16 din/.test(k.text), k.text); ok(/Lighter customer/.test(k.originLabel));
+  const k = salesItems(b, 'K')[0]; eq(k.day, TODAY); eq(k.cand.tpl, 'lighter'); ok(/Lighter mein koi requirement\?\nRates badh rahe hain, demand achhi hai abhi\./.test(k.text) && !/Pratik, Upkaran/.test(k.text), k.text); ok(/Lighter customer/.test(k.originLabel));
   const r = salesItems(b, 'R')[0]; eq(r.day, addDays(TODAY, 7), 'last order 20 days ago, usual gap 30 → day 27'); eq(r.cand.tpl, 'recommend'); eq(r.cand.itemId, 'G2'); eq(r.media, undefined); ok(r.cand.media.endsWith('G2.jpg'));
   ok(/^Namaste Bhaiya 🙏 Hamare kuchh popular models jo aap order kar sakte hain 👇/.test(r.text) && !/Butterfly/.test(r.text) && /\*Prestige 3B Steel\*/.test(r.text) && /Rate: ₹3,200/.test(r.text), r.text); ok(checkDraft(r.text, { ...r.cand, balance: 0, bills: [] }).ok, 'the rate is allowed');
   const o = salesItems(b, 'O')[0]; eq(o.day, TODAY); eq(o.cand.tpl, 'lapsed'); ok(/Kaafi din ho gaye/.test(o.text) && /🔥 Gas Stove/.test(o.text) && /ka season hai/.test(o.text), o.text);
@@ -979,14 +980,14 @@ await t('sales calendar: lighter every 15 days, regular buyer at their own cycle
 await t('sales calendar: next message 15 days later; a payment reminder carries "naya order" (not in the 90+ stage)', async () => {
   const b = await fetchStub(() => sBuild());
   eq(salesItems(b, 'K').map(i => i.day), [TODAY, addDays(TODAY, 15)].filter(d => d <= addDays(TODAY, 13)));
-  const d = b.agent.calendar.view.days.flatMap(x => x.items).find(i => i.partyId === 'D' && i.kind === 'payment'); ok(/Naya order ho to bhi bata dijiye 🙏/.test(d.text) && /— Pratik, Upkaran$/.test(d.text), d.text);
+  const d = b.agent.calendar.view.days.flatMap(x => x.items).find(i => i.partyId === 'D' && i.kind === 'payment'); ok(/Naya order ho to bhi bata dijiye 🙏/.test(d.text) && !/Pratik, Upkaran/.test(d.text) && /\*Pending Bills\*/.test(d.text) && !/\*Dev/.test(d.text), d.text);
   ok(!/Naya order/.test(b.brain.templateOutreach({ ...d.cand, stage: 'frequent', round: 3 })), 'not when 90+ days overdue');
 });
 await t('payment reminders end with the product words to write back — every stage, just above the signature', async () => {
   const b = await fetchStub(() => sBuild());
   const d = b.agent.calendar.view.days.flatMap(x => x.items).find(i => i.partyId === 'D' && i.kind === 'payment');
-  ok(/Hamare products dekhne ke liye inme se koi naam likhiye: \*gas stove\*, \*cooker\*/.test(d.text) && /naam likhiye: .*\n— Pratik, Upkaran$/.test(d.text), d.text);
-  const late = b.brain.templateOutreach({ ...d.cand, stage: 'frequent', round: 3 }); ok(/Hamare products dekhne/.test(late) && !/Naya order/.test(late), late);
+  ok(/Hamare products dekhne ke liye inme se koi naam likhiye: \*gas stove\*, \*cooker\*/.test(d.text) && /naam likhiye: [^\n]*$/.test(d.text), d.text);
+  const late = b.brain.templateOutreach({ ...d.cand, stage: 'frequent', round: 3 }); ok(!/Hamare products dekhne/.test(late) && !/Naya order/.test(late), 'no product lines in the 90+ day series: ' + late);
   ok(/Hamare products dekhne/.test(b.brain.templateOutreach({ ...d.cand, promised: addDays(TODAY, 1) })), 'promise day too');
 });
 await t('a category taken out of Sales messages (Tower Fan) is never mentioned: not in lists, not as "last item"', async () => {
@@ -1039,8 +1040,8 @@ await t('new numbers: namaste first and you are told; then photos WITHOUT rates 
 await t('90+ day reminder says how old the bill really is: 1 saal / 6 mahine / 3 mahine se zyada', async () => {
   eq([394, 800, 200, 95, 61, 45].map(ageText), ['1 saal se zyada', '2 saal se zyada', '6 mahine se zyada', '3 mahine se zyada', '2 mahine se zyada', '45 din se']);
   const b = await fetchStub(() => sBuild()); const d = b.agent.calendar.view.days.flatMap(x => x.items).find(i => i.partyId === 'D' && i.kind === 'payment');
-  const txt = b.brain.templateOutreach({ ...d.cand, stage: 'frequent', round: 1, bills: [{ date: '2025-11-12', remaining: 2350, daysSince: 394, overdue: 364 }] });
-  ok(/ka payment 1 saal se zyada se pending hai/.test(txt), txt);
+  const txt = b.brain.templateOutreach({ ...d.cand, stage: 'frequent', round: 4, frRound: 3, bills: [{ date: '2025-11-12', remaining: 2350, daysSince: 394, overdue: 364 }] });
+  ok(/1 saal ho gaye hain/.test(txt), txt);
 });
 // ── replies: no holding lines, your chats, acks, not-now, orders, Status replies (owner's review of 5 Dec)
 const tntRows = () => { const r = sRows()(); r['data:items'].push(card('TP', 'Gas Stove', '3B TNT Plating Top', 1700, { waGroup: '3 Burner TNT Gas Stove 3.9 kg' }), card('TB', 'Gas Stove', '3B TNT Brass Top', 2000, { waGroup: '3 Burner TNT Gas Stove 3.9 kg', photos: [] })); return r; };
@@ -1185,7 +1186,7 @@ await t('"message yourself": follow-up and note go into the ERP; payment is read
   r = await me('follow up Ramesh Kamal kal'); eq(r.action, 'self-unclear'); ok(/\*1\* — /.test(last()), last()); r = await me('1'); eq(r.action, 'self-followup', 'a number picks the party');
   r = await me('note old om: diwali ke baad'); eq(r.action, 'self-note'); eq([rows['data:followups'][0].partyId, rows['data:followups'][0].tags[0]], ['O', 'note']);
   // payment: "mm 7000" after Ramesh's screenshot → matches the unlinked MM bank credit → linked, not added twice
-  b.store.st.payTold.pr = b.clock.t; await b.agent.handleInbound({ phone: '919811100001', text: '', media: 'photo', ts: b.clock.t }); ok(/\*mm <amount>\*/.test(b.transport.sent.filter(m => m.phone === (b.cfg.alertPhone || own)).at(-1).text), 'the screenshot alert says how to record it');
+  b.store.st.payTold.pr = b.clock.t; await b.agent.handleInbound({ phone: '919811100001', text: '', media: 'photo', ts: b.clock.t }); ok(b.transport.sent.filter(m => m.phone === (b.cfg.alertPhone || own)).some(m => /\*mm <amount>\*/.test(m.text)), 'the screenshot alert says how to record it');
   const nTx = rows['data:txns'].length;
   r = await me('mm 7000'); eq(r.action, 'self-pay-check'); ok(/Regular Ramesh/.test(last()) && /linked/.test(last()) && /Reply \*ok\*/.test(last()), last()); eq(writes.filter(k => k === 'data:txns').length, 0, 'nothing written before ok');
   r = await me('ok'); eq(r.action, 'self-pay-saved'); eq(rows['data:txns'].length, nTx, 'linked, not added');
@@ -1410,6 +1411,72 @@ await t('variant groups: bought any variant = bought the group (not recommended 
   const ram = book.profile(erp.state.parties.find(p => p.id === 'R')); ok(!book.bought(ram, grp));
   const t0 = book.cardText(grp, null); ok(/• 2 ltr Chiku\n• 3 ltr Handi/.test(t0) && !/₹/.test(t0), t0);
   eq(book.ratesOf(book.rateFor(om, grp)), [500, 650]);
+});
+
+// ── 7 Dec round: "paid" → you are asked to record it, thank-you ask + offer, 90+ series, sign-off, extra numbers, hot buyers
+await t('a customer says "paid" with an amount: you are asked to record it; ok saves; a corrected line replaces the proposal', async () => {
+  const rows = xRows({ payments: [{ id: 'p0', partyId: 'X', date: addDays(TODAY, -40), amount: 500, account: 'mm' }] })();
+  const writes = []; const erpWriter = { update: async (key, change) => { const next = change(rows[key] || []); if (!next) return false; rows[key] = next; writes.push(key); return true; }, addOrder: async () => true };
+  const b = await fetchStub(() => build({ cfg: cfgBase({ ...NEW_PACE, dayPlan: true }), rowsFn: () => rows, erpWriter })); await fetchStub(() => b.agent.tick());
+  const own = b.cfg.ownerPhone, mine = () => b.transport.sent.filter(m => m.phone === own), me = text => fetchStub(() => b.agent.handleInbound({ phone: own, text, ts: b.clock.t, fromMe: true, selfChat: true }));
+  await fetchStub(() => b.agent.handleInbound({ phone: ph9, text: '4000 ka payment kar diya', ts: b.clock.t }));
+  const ask = mine().find(m => /record it\?/.test(m.text)); ok(ask, 'asked: ' + mine().map(m => m.text).join(' | '));
+  ok(/\*₹4,000\* recvd from \*Xena Steel\* in \*MM \(Mahamaya\)\*/.test(ask.text) && /Balance now ₹9,500 → after ₹5,500/.test(ask.text) && /e\.g\. \*4000 recvd from xena steel in cash\*/.test(ask.text), ask.text);
+  eq(writes.length, 0, 'nothing saved before your ok');
+  let r = await me('4000 recvd from xena steel in cash'); eq(r.action, 'self-pay-check'); ok(/in \*Cash\*|into \*Cash\*/.test(mine().at(-1).text), mine().at(-1).text);
+  r = await me('ok'); eq(r.action, 'self-pay-saved'); const pm = rows['data:payments'][0]; eq([pm.partyId, pm.amount, pm.account], ['X', 4000, 'cash']);
+  const before = mine().length; await fetchStub(() => b.agent.handleInbound({ phone: ph9, text: 'bhej diya 4000', ts: b.clock.t + 1000 }));
+  ok(!mine().slice(before).some(m => /record it\?/.test(m.text)), 'not asked again for something already recorded or asked in the last hours');
+});
+await t('screenshot amounts: the ₹ sign read as a digit is corrected against what they owe; nothing is guessed without a number', async () => {
+  const { amountFromText, pickAmount } = await import('../src/ocr.js');
+  eq(pickAmount(amountFromText('Payment Successful\n317,000\nPaid to SHREE BAJRANG'), 18600), 17000); eq(pickAmount(amountFromText('₹ 4,500.00 paid'), 9000), 4500);
+  eq(pickAmount(amountFromText('Rs. 12,000 sent to X'), 9000), null, 'more than they owe: not proposed'); eq(amountFromText('Thank you for banking with us'), null);
+});
+await t('thank-you: asks for the rest; paid half or more → a second message with their regular items and the way to explore; less → no sales talk', async () => {
+  const mk = async (amt) => { let payments = []; const sales = [{ id: 'x0', partyId: 'X', date: addDays(TODAY, -120), total: 3000, items: [{ itemName: 'Kadhai', qty: 3 }] }, { id: 'x2', partyId: 'X', date: addDays(TODAY, -60), total: 3000, items: [{ itemName: 'Kadhai', qty: 3 }] }];
+    const b = await planBuild({ ...NEW_PACE, thankYou: 1 }, () => xRows({ payments, sales })()); await b.agent.tick();
+    payments = [{ id: 'p1', partyId: 'X', date: TODAY, amount: amt }]; await b.agent.refresh(true); b.clock.t += 21 * 60000; await b.agent.tick(); b.clock.t += 5 * 60000; await b.agent.tick(); return b; };
+  const half = await mk(8000), th = toX(half).find(m => /payment mil gaya/.test(m.text)); ok(th && /Baaki amount bhi dekh ke thoda jaldi kara dijiyega plz\. Funds ki zaroorat hai/.test(th.text) && !/Pratik, Upkaran/.test(th.text), th && th.text);
+  const offer = toX(half).filter(m => /Namaste Bhaiya/.test(m.text) && /naam likhiye: /.test(m.text)); eq(offer.length, 1, toX(half).map(m => m.text).join('\n---\n')); ok(/Agla order|regular items/.test(offer[0].text), offer[0].text);
+  const low = await mk(2000); eq(toX(low).filter(m => /payment mil gaya/.test(m.text)).length, 1); eq(toX(low).filter(m => /naam likhiye: /.test(m.text)).length, 0, 'under half: no offer');
+  const full = await mk(16000); ok(!/Funds ki zaroorat/.test(toX(full).find(m => /payment mil gaya/.test(m.text)).text), 'nothing left to ask for'); eq(toX(full).filter(m => /naam likhiye: /.test(m.text)).length, 1, 'paid in full → offer');
+});
+await t('payment pace: weekly from a month, every 2nd day from 90 days; the 90+ series builds step by step and carries no product lines', async () => {
+  const { payStage } = await import('../src/variants.js'); const c = loadConfig({}); eq([10, 29, 30, 89, 90].map(a => payStage(a, c)), ['early', 'early', 'weekly', 'weekly', 'frequent']); eq([c.payWeeklyFromDays, c.payWeeklyGapDays, c.payFrequentGapDays], [30, 7, 2]);
+  const b = await fetchStub(() => sBuild()); const d = b.agent.calendar.view.days.flatMap(x => x.items).find(i => i.partyId === 'D' && i.kind === 'payment');
+  const seq = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(i => b.brain.templateOutreach({ ...d.cand, stage: 'frequent', round: i + 1, frRound: i }));
+  eq(new Set(seq.slice(0, 8)).size, 8, 'eight different messages'); ok(seq.every(x => /^(Namaste Bhaiya|Bhaiya namaste) 🙏/.test(x)), 'always polite'); ok(seq.every(x => !/Hamare products dekhne|Pratik, Upkaran/.test(x)));
+  eq(seq[8], seq[1], 'after the last step it goes on with the closing steps in turn');
+});
+await t('sign-off: none for existing customers (also in wording saved earlier); "-Pratik Agrawal, Upkaran- Raipur" for introductions and new numbers', async () => {
+  const b = await fetchStub(() => sBuild()); const n = salesItems(b, 'N')[0]; ok(/-Pratik Agrawal, Upkaran- Raipur$/.test(n.text) && !/— Pratik/.test(n.text), n.text);
+  eq(salesItems(b, 'O')[0].text.includes('Pratik, Upkaran'), false);
+  let sales = []; const c = await planBuild({ ...NEW_PACE, dispatchMsg: 1, thankYou: 0 }, () => xRows({ sales })()); await c.agent.tick();
+  c.agent.applySettings({ ...sanitizeSettings({}), sales: { templates: { dispatch: 'Namaste Bhaiya 🙏 Maal dispatch ho gaya:\n{items}\n— Pratik, Upkaran' } } });
+  sales = [{ id: 's1', partyId: 'X', date: TODAY, total: 500, items: [{ itemName: 'Tawa', qty: 5 }] }]; await c.agent.refresh(true); c.clock.t += 16 * 60000; await c.agent.tick();
+  const d = toX(c).find(m => /dispatch ho gaya/.test(m.text)); ok(d && !/Pratik, Upkaran/.test(d.text), d && d.text);
+});
+await t('two numbers for one customer: messages go to both, a reply from either is the same customer', async () => {
+  let payments = []; const rf = () => { const r = xRows({ payments })(); r['data:parties'][0].phone2 = '9876500000, 98765 00001'; return r; };
+  const b = await planBuild({ ...NEW_PACE, thankYou: 1 }, rf); await b.agent.tick(); payments = [{ id: 'p1', partyId: 'X', date: TODAY, amount: 4000 }]; await b.agent.refresh(true); b.clock.t += 21 * 60000; await b.agent.tick();
+  for (const ph of ['919877777777', '919876500000', '919876500001']) ok(b.transport.sent.some(m => m.phone === ph && /payment mil gaya/.test(m.text)), 'sent to ' + ph);
+  eq(b.store.st.log.filter(e => e.kind === 'thanks').length, 1, 'one thank-you; the copies are logged apart'); eq(b.store.st.log.filter(e => e.kind === 'alt').length, 2);
+  const r = await b.agent.handleInbound({ phone: '919876500000', text: 'abhi paise nahi hain bhaiya', ts: b.clock.t + 1000 }); ok(!/^lead/.test(r.action) && !b.store.st.leads?.['919876500000'], 'known, not a new lead: ' + JSON.stringify(r));
+});
+await t('hot buyers: lakdi chulha customers get their own 15-day message and go first', async () => {
+  const lk = card('LK', 'Lakdi Chulha', 'Lakdi Chulha Big', 2000, { waOn: false, photos: [] }); const rf = () => { const r = sRows({ sales: [sl('lk1', 'O', 20, 'LK', 'Lakdi Chulha Big', 2000)] })(); r['data:items'].push(lk); return r; };
+  const b = await fetchStub(() => sBuild({}, rf)); const o = salesItems(b, 'O')[0]; eq(o.cand.tpl, 'lakdi'); ok(/Lakdi chulha mein koi requirement\?\nAbhi demand bahut achhi hai/.test(o.text), o.text); ok(/Lakdi chulha customer/.test(o.originLabel), o.originLabel);
+  const today = calDay(b).items.filter(i => i.kind === 'sales').map(i => i.partyId); ok(today.indexOf('O') >= 0 && today.indexOf('O') <= today.indexOf('R') || today.indexOf('R') < 0, 'hot buyers ahead: ' + today);
+});
+await t('status stickers: Lighter → Huge Demand, 2B mini body 1.8kg → Best Seller, VS2 → Most Popular, Lava → Premium Quality; the label is drawn on the photo', async () => {
+  const { stickerFor, DEFAULT_STICKERS, sanitizeStickers } = await import('../../src/agentRules.mjs'), S = sanitizeStickers(undefined);
+  eq(S.length, 4); eq(DEFAULT_STICKERS.length, 4);
+  eq(stickerFor(S, ['Gas Lighter', 'Lighter']).text, 'Huge Demand'); eq(stickerFor(S, ['2B Mini Body 1.8 Kg', 'Gas Stove']).text, 'Best Seller'); eq(stickerFor(S, ['Surya VS2 Glass Top']).text, 'Most Popular');
+  eq(stickerFor(S, ['*GAS STOVE Steel*', 'Lava Burner Series']).text, 'Premium Quality'); eq(stickerFor(S, ['Prestige 3B Steel']), null, 'no match, no sticker'); eq(stickerFor(S, ['2B Mini Body 2.2kg']), null, 'all the words must be there');
+  const sharp = (await import('sharp')).default, base = await sharp({ create: { width: 600, height: 600, channels: 3, background: '#eee' } }).jpeg().toBuffer();
+  const { addSticker } = await import('../src/stickers.js'), out = await addSticker(base, { text: 'Huge Demand', color: '#d32f2f' });
+  const px = await sharp(out).extract({ left: 34, top: 44, width: 4, height: 4 }).raw().toBuffer(); ok(px[0] > 150 && px[1] < 90, 'red label in the corner: ' + [...px.slice(0, 3)]);
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

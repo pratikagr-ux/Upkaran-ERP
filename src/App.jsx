@@ -5831,7 +5831,7 @@ function ReconHistoryModal({party,onClose,onResume,onView}){
   </Modal>;
 }
 
-function PartyLedger({party,onClose}){
+export function PartyLedger({party,onClose}){
   const mobile=useIsMobile();
   // 'both'-type parties (buy from AND sell to us) get the single merged,
   // netted ledger above instead of this component's Customer/Supplier
@@ -10210,6 +10210,7 @@ function PartyMasters(){
         <Sel label="Route" value={form.route||''} onChange={v=>setForm(f=>({...f,route:v}))} placeholder="Select route" options={[...ROUTES,'Other']}/>
         <Inp label="City" value={form.city||''} onChange={v=>setForm(f=>({...f,city:v}))}/>
         <Inp label="Phone" value={form.phone||''} onChange={v=>setForm(f=>({...f,phone:v}))} hint="WhatsApp number"/>
+        <Inp label="Other WhatsApp numbers" value={form.phone2||''} onChange={v=>setForm(f=>({...f,phone2:v}))} hint="Reminders and messages go to these too. Separate with a comma"/>
         <Inp label="Credit Days" value={form.credit||30} onChange={v=>setForm(f=>({...f,credit:Number(v)}))} type="number"/>
         <Inp label="Opening Balance ₹" value={form.ob||0} onChange={v=>setForm(f=>({...f,ob:Number(v)}))} type="number"/>
         <Inp label="GSTIN" value={form.gstin||''} onChange={v=>setForm(f=>({...f,gstin:v}))}/>
