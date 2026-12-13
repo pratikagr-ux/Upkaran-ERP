@@ -135,8 +135,7 @@ class Query {
 
 // ── a simulated device ────────────────────────────────────────────────────────
 let deviceSeq = 0;
-function makeDevice(server, name) {
-  const store = new Map();
+function makeDevice(server, name, store = new Map()) {          // pass an old device's store = the same phone, app opened again
   const localStorage = {
     getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => { store.set(k, String(v)); },
     removeItem: k => { store.delete(k); }, get length() { return store.size; }, key: i => [...store.keys()][i],
@@ -421,6 +420,66 @@ async function twoDevices(initial) {
   check('restore: live state refreshed on this device', ids(A.local('data:sales')), ['LATER', 'N1', 'N2', 'S1', 'S2']);
   await A.BK.restoreReplace(dump, ['data:sales']); await A.settle();
   check('restore: replace puts the backup copy back exactly', ids(remoteOf(server, 'data:sales')), ['N1', 'N2', 'S1', 'S2']);
+}
+
+// ═════════════════════════ stock must follow the bills (lighter stock, 30 Nov) ═══════════
+{ // the app is opened with no network, entries are made, the network comes back
+  const server = new FakeServer();
+  const first = makeDevice(server, 'A');
+  await first.DB.initSync(); await first.settle();
+  await first.DB.set('data:items', [{ id: 'lighter', stock: 26 }]); await first.DB.set('data:sales', [sale('S1')]); await first.settle();
+  server.failReads = server.failWrites = true;
+  const again = makeDevice(server, 'A2', first.store);
+  await again.DB.initSync(); await again.settle();
+  await again.DB.set('data:sales', [sale('S2'), sale('S1')]); await again.DB.set('data:items', [{ id: 'lighter', stock: 16 }]); await again.settle();
+  server.failReads = server.failWrites = false;
+  await again.DB.retrySyncNow(); await again.settle();
+  check('offline start: the sale reaches the cloud', ids(remoteOf(server, 'data:sales')), ['S1', 'S2']);
+  check('offline start: and the stock goes down with it', remoteOf(server, 'data:items'), [{ id: 'lighter', stock: 16 }]);
+}
+{ // the same, but another device sold some in the meantime: both sales come off
+  const server = new FakeServer();
+  const first = makeDevice(server, 'A'), other = makeDevice(server, 'B');
+  await first.DB.initSync(); await first.settle();
+  await first.DB.set('data:items', [{ id: 'lighter', stock: 26 }]); await first.settle();
+  await other.DB.initSync(); await other.settle();
+  first.pauseRealtime();
+  await other.DB.set('data:items', [{ id: 'lighter', stock: 24 }]); await other.settle();
+  server.failReads = server.failWrites = true;
+  const again = makeDevice(server, 'A2', first.store);
+  await again.DB.initSync(); await again.settle();
+  await again.DB.set('data:items', [{ id: 'lighter', stock: 16 }]); await again.settle();
+  server.failReads = server.failWrites = false;
+  await again.DB.retrySyncNow(); await again.settle();
+  check('offline start + other device: 26 - 10 - 2 = 14', remoteOf(server, 'data:items'), [{ id: 'lighter', stock: 14 }]);
+}
+{ // app closed right after saving (no network), opened again later
+  const server = new FakeServer();
+  const first = makeDevice(server, 'A');
+  await first.DB.initSync(); await first.settle();
+  await first.DB.set('data:items', [{ id: 'lighter', stock: 26 }]); await first.settle();
+  server.failReads = server.failWrites = true;
+  first.DB.set('data:items', [{ id: 'lighter', stock: 16 }]);          // closed at once: nothing else runs
+  const snapshot = new Map(first.store);
+  server.failReads = server.failWrites = false;
+  const again = makeDevice(server, 'A2', snapshot);
+  await again.DB.initSync(); await again.settle();
+  check('closed straight after saving: stock still goes down', remoteOf(server, 'data:items'), [{ id: 'lighter', stock: 16 }]);
+}
+{ // two saves, only the first reaches the cloud before the app is closed: nothing is taken off twice
+  const server = new FakeServer();
+  const first = makeDevice(server, 'A');
+  await first.DB.initSync(); await first.settle();
+  await first.DB.set('data:items', [{ id: 'lighter', stock: 26 }]); await first.settle();
+  server.failWrites = true;
+  await first.DB.set('data:items', [{ id: 'lighter', stock: 21 }]); await first.settle();
+  server.failWrites = false; await first.DB.retrySyncNow(); await first.settle();
+  server.failWrites = true;
+  await first.DB.set('data:items', [{ id: 'lighter', stock: 16 }]); await first.settle();
+  server.failWrites = false;
+  const again = makeDevice(server, 'A2', new Map(first.store));
+  await again.DB.initSync(); await again.settle();
+  check('retry then reopen: 16, not taken off twice', remoteOf(server, 'data:items'), [{ id: 'lighter', stock: 16 }]);
 }
 
 // ═════════════════════════ self-healing (missed realtime) ══════════════════════

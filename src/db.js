@@ -73,7 +73,10 @@ function readLocal(key) {
 // ── what this tab believes the cloud currently holds, per key ────────────────
 const baseVal = new Map();      // key → last value known to equal the cloud copy
 const baseTok = new Map();      // key → that copy's `updated_at` (opaque version token)
-function setBase(key, value, tok) { baseVal.set(key, clone(value)); baseTok.set(key, tok); }
+function setBase(key, value, tok) {
+  baseVal.set(key, clone(value)); baseTok.set(key, tok);
+  if (lsGet(BASE_PREFIX + key) != null) lsSet(BASE_PREFIX + key, JSON.stringify(value));   // the stored copy moves with it, so nothing is applied twice
+}
 
 // ── unsent-change bookkeeping ────────────────────────────────────────────────
 function readPending() {
@@ -91,6 +94,13 @@ function clearPending(key) {
   const p = readPending();
   if (p[key]) { delete p[key]; writePending(p); }
   lsDel(BASE_PREFIX + key);
+}
+// Called just BEFORE a first unsent change is written: keep what was there. Without this "before" copy a later merge can only
+// add new records — a sale would reach the cloud but the stock it took off the item would be silently dropped.
+function keepBeforeCopy(key) {
+  if (readPending()[key]) return;                 // already holding the "before" of the first unsent change
+  const before = baseVal.has(key) ? JSON.stringify(baseVal.get(key)) : lsGet(key);
+  if (before != null) lsSet(BASE_PREFIX + key, before);
 }
 function saveBaseCopy(key) {
   if (baseVal.has(key)) lsSet(BASE_PREFIX + key, JSON.stringify(baseVal.get(key)));
@@ -167,7 +177,8 @@ async function pushOnce(key) {
         if (error.code === '23505') continue;                 // created by someone else meanwhile → loop & merge
         throw error;
       }
-      adopt(key, mergeAdditive(local, row.value), row);        // only ADD what the cloud lacks
+      const before = readSavedBase(key);                       // what this device changed it from, if we have it
+      adopt(key, before !== undefined ? merge3(before, local, row.value) : mergeAdditive(local, row.value), row);   // no "before": only ADD what the cloud lacks
       continue;
     }
 
@@ -266,8 +277,8 @@ if (typeof window !== 'undefined') {
 // fold it into this device WITHOUT discarding changes this device hasn't sent yet.
 function applyRemote(key, remote, tok) {
   const local = readLocal(key);
-  const bv = baseVal.get(key);
   const unsynced = !!readPending()[key] || !!(inflight.get(key)?.running);
+  const bv = baseVal.has(key) ? baseVal.get(key) : unsynced ? readSavedBase(key) : undefined;
   let merged;
   if (local === undefined) merged = remote;
   else if (bv !== undefined && !unsynced && deepEqual(local, bv)) merged = remote;      // nothing of ours to keep
@@ -337,6 +348,7 @@ export const DB = {
     } catch { return null; }
   },
   set: async (key, value) => {
+    if (supabase && !key.startsWith('__')) keepBeforeCopy(key);
     if (!lsSet(key, JSON.stringify(value))) return false;
     if (supabase && !key.startsWith('__')) { markPending(key); schedulePush(key); }
     return true;

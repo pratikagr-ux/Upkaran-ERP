@@ -3,6 +3,7 @@
 // on the next round — the local outbox.jsonl is the permanent record and nothing is lost if the cloud is down.
 import fs from 'node:fs';
 import { ist } from './time.js';
+import { toJson } from './json.js';
 
 // Is this approved post due now? One-time: no time set, or its time has come. Daily set: active, today is one of its days,
 // its start time has passed (IST) and it has not gone out today.
@@ -21,7 +22,7 @@ export function createCloud({ url, serviceKey, userId = '', outboxFile, log = ()
   let uid = userId, missingTables = false;
 
   async function api(method, pathAndQuery, body, prefer) {
-    const res = await fetchImpl(base + pathAndQuery, { method, headers: H(prefer ? { Prefer: prefer } : {}), body: body === undefined ? undefined : JSON.stringify(body) });
+    const res = await fetchImpl(base + pathAndQuery, { method, headers: H(prefer ? { Prefer: prefer } : {}), body: body === undefined ? undefined : toJson(body) });
     if (!res.ok) {
       const t = await res.text().catch(() => '');
       if (/42P01|does not exist|PGRST205/.test(t)) missingTables = true;

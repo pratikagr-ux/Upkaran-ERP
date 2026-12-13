@@ -1546,5 +1546,20 @@ await t('replies are written into the ERP follow-up history: a promise stays ope
   await say('bill me rate galat hai, ye maal wapas karna hai', 400000); const last = fu()[0]; ok(fu().length === 2 && last.status === 'done' && last.followUpDate === null, JSON.stringify(fu().map(f => [f.label, f.status])));
 });
 
+await t('quiet entries: sales and payments written up during a quiet window are never messaged, also not later; entries after it are', async () => {
+  let payments = [], sales = []; const b = await planBuild({ ...NEW_PACE, thankYou: 1, dispatchMsg: 1 }, () => xRows({ payments, sales })()); await b.agent.tick();
+  b.store.st.quietEntries = { from: b.clock.t - 1000, until: b.clock.t + 3600000 };
+  payments = [{ id: 'q1', partyId: 'X', date: addDays(TODAY, -1), amount: 4000 }]; sales = [{ id: 'qs', partyId: 'X', date: addDays(TODAY, -1), total: 500, items: [{ itemName: 'Tawa', qty: 5 }] }];
+  await b.agent.refresh(true); const n = toX(b).length; b.clock.t += 2 * 3600000; await b.agent.refresh(true); await b.agent.tick(); b.clock.t += 21 * 60000; await b.agent.tick();
+  ok(!toX(b).slice(n).some(m => /payment mil gaya|dispatch ho gaya/.test(m.text)), toX(b).slice(n).map(m => m.text).join(' | '));
+  payments = [...payments, { id: 'q2', partyId: 'X', date: TODAY, amount: 1000 }]; await b.agent.refresh(true); b.clock.t += 21 * 60000; await b.agent.tick();
+  ok(toX(b).slice(n).some(m => /payment mil gaya/.test(m.text)), 'an entry made after the window is thanked as usual');
+});
+
+await t('a message cut in the middle of an emoji still saves to the cloud (half characters are replaced)', async () => {
+  const { toJson } = await import('../src/json.js'); const cut = 'Namaste 🙏'.slice(0, 9); ok(!cut.isWellFormed(), 'the cut leaves half an emoji');
+  const out = JSON.parse(toJson({ a: [cut], b: 'ok 🙏' })); ok(out.a[0].isWellFormed() && out.b === 'ok 🙏');
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -269,13 +269,16 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
 
   // ── Payments recorded in the ERP: a thank-you with the new balance, and promises kept / broken.
   const recentPay = (pid, days) => { const from = addDays(ist(now()).ymd, -days); return (erp?.state.payments || []).filter(x => x.partyId === pid && x.date >= from && x.amount > 0); };
+  // Quiet entries: while st.quietEntries is on (you are writing up earlier days), what you record gets no automatic message —
+  // no thank-you, offer, dispatch or "maal mil gaya?". Balances and reminders still use the entries.
+  const quietEntry = x => { const q = st.quietEntries; if (!q) return false; const made = Date.parse(x.createdAt || '') || now(); return made >= q.from && made < q.until; };
   function scanPayments() {
     const today = ist(now()).ymd, from = addDays(today, -3), first = !st.paySeen;
     st.paySeen ||= {}; st.payTold ||= {}; st.thanksQueue ||= [];
     for (const x of erp.state.payments || []) {
       if (!x.id || st.paySeen[x.id] || !x.date || x.date < addDays(today, -10)) continue;
       st.paySeen[x.id] = x.date;
-      if (first || !cfg.thankYou || x.date < from || !(x.amount > 0) || !x.partyId) continue;   // first run: everything already there counts as seen
+      if (first || quietEntry(x) || !cfg.thankYou || x.date < from || !(x.amount > 0) || !x.partyId) continue;   // first run: everything already there counts as seen
       const q = st.thanksQueue.find(t => t.partyId === x.partyId);
       if (q) q.ids.push(x.id); else st.thanksQueue.push({ partyId: x.partyId, ids: [x.id], at: now() });
     }
@@ -350,7 +353,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       if (!x.id || st.saleSeen[x.id] || !x.date || x.date < addDays(today, -10)) continue;
       st.saleSeen[x.id] = x.date;
       if (first || x.type === 'return' || x.date < addDays(today, -1) || !x.partyId || !(x.items || []).length) continue;   // first run: what is already there counts as sent
-      st.dispatchQueue.push({ saleId: x.id, partyId: x.partyId, at: now() });
+      if (!quietEntry(x)) st.dispatchQueue.push({ saleId: x.id, partyId: x.partyId, at: now() });
       (st.photoWatch ||= []).push({ saleId: x.id, partyId: x.partyId, at: now() });   // the bill + bilty photos you send them
     }
     for (const [id, d] of Object.entries(st.saleSeen)) if (d < addDays(today, -15)) delete st.saleSeen[id];
