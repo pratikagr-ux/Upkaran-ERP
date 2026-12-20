@@ -62,7 +62,8 @@ export function createSalesBook({ erp, cfg, sales, todayYmd, enquiries = [] }) {
     const list = catCfg.filter(c => stockCats.has(c.cat)), pushed = list.filter(c => pushCats.includes(c.cat)), rest = list.filter(c => !pushCats.includes(c.cat));
     return [...pushed, ...rest.filter(c => sc.has(c.cat)), ...rest.filter(c => !sc.has(c.cat))];
   };
-  const seasonLine = ymd => { const s = activeSeasons(ymd, seasons).find(x => x.line && x.cats.some(c => stockCats.has(c))); return s ? s.line : ''; };
+  // only: a message about one product (lighter, lakdi chulha) takes only a season line about that product, never another product's
+  const seasonLine = (ymd, only = null) => { const s = activeSeasons(ymd, seasons).find(x => x.line && (only ? x.cats.includes(only) : x.cats.some(c => stockCats.has(c)))); return s ? s.line : ''; };
 
   // ── customers
   // a category is sold when it is in Settings → Sales messages (take one out, e.g. Tower Fan, and the agent stops mentioning it)
@@ -167,6 +168,7 @@ export function createSalesBook({ erp, cfg, sales, todayYmd, enquiries = [] }) {
   function render(cand) {
     const ymd = cand.day || todayYmd;
     const v = commonVars(ymd, { days: cand.daysSince ?? '', lastItem: cand.lastItem || 'pichhla maal' });
+    if (cand.tpl === 'lighter' || cand.tpl === 'lakdi') { const sl = seasonLine(ymd, cand.tpl === 'lighter' ? 'Lighter' : 'Lakdi Chulha'); v.seasonLine = sl ? sl + '\n' : ''; }
     if (cand.itemId && byId.get(cand.itemId)) Object.assign(v, cardVars(byId.get(cand.itemId), cand.rate));
     let key = cand.tpl || 'lapsed';
     if (key === 'recommend' && cand.more && cand.more.length && T.recommendMany) {       // 2–3 products: one album, this text under it

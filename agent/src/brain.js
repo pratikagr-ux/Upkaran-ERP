@@ -64,7 +64,7 @@ export function createBrain({ cfg, erp, client = null }) {
   // "Naya order ho to bhi bataiye" before the signature of payment reminders (not in the 90+ day stage, statements or promise day)
   // …and on every payment reminder, a last line with the product words to write back (Settings → Sales messages)
   const withOrderLine = (text, cand) => {
-    if (!book) return text;
+    if (!book || cand.lighter) return text;                                      // lighter customers are not pitched other products
     const day = cand.day || ist(Date.now()).ymd, add = [];
     const late = cand.stage === 'frequent' && cand.tone !== 'standard';          // Standard keeps the first reminder's lines
     if (!(cand.statement || cand.promised || late || cand.tone === 'firm' || /naya order|new order/i.test(text))) { const l = book.orderLine(day); if (l) add.push(l); }   // your ERP template may already ask

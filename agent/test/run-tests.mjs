@@ -1714,5 +1714,24 @@ await t('a sale written with 3 days credit is due in 3 days even for a customer 
   ok(!names(b).includes('Usual Terms'), 'a 30-day sale 6 days old is not due');
 });
 
+await t('payment reminders for a short-terms (lighter) bill go twice a week: 3 and 4 days apart', async () => {
+  const mk = () => { const r = rows(); r['data:parties'].push({ id: 'L1', name: 'Lighter Terms', type: 'customer', phone: '9877000001', ob: 0, credit: 30 });
+    r['data:sales'].push({ id: 'sl1', partyId: 'L1', date: realDay(6), total: 21200, creditDays: 3, items: [{ itemName: 'Lighter', qty: 4 }] }); return r; };
+  const b = await planBuild({}, mk);
+  const days = b.agent.calendar.view.days.filter(d => d.items.some(i => i.name === 'Lighter Terms' && i.kind === 'payment')).map(d => d.day);
+  ok(days.length >= 3, 'planned on: ' + days.join(' '));
+  const gaps = days.slice(1).map((d, i) => Math.round((Date.parse(d) - Date.parse(days[i])) / 86400000));
+  ok(gaps.every(g => g === 3 || g === 4) && new Set(gaps).size === 2, 'gaps ' + gaps.join(','));
+});
+
+await t('lighter customers are not pitched other products (no season line for another product, no product words on reminders)', async () => {
+  const brain = createBrain({ cfg: cfgBase(), erp: await loadErp(rows()) });
+  const book = createSalesBook({ erp: await loadErp(rows()), cfg: cfgBase(), sales: { seasons: [{ name: 'Thand', from: '01-01', to: '12-31', cats: ['Lakdi Chulha', 'Infrared'], line: 'Thand ka season hai — lakdi chulha ki demand achhi hai' }] }, todayYmd: TODAY, enquiries: [] });
+  for (const tpl of ['lighter']) ok(!/lakdi|thand/i.test(book.render({ kind: 'sales', tpl, round: 0, day: TODAY })), 'lighter text: ' + book.render({ kind: 'sales', tpl, round: 0, day: TODAY }));
+  brain.setSalesBook(book);
+  const cand = { kind: 'payment', partyId: 'A', name: 'Alpha', balance: 5000, overdueAmount: 5000, round: 0, bills: [{ date: realDay(40), remaining: 5000, daysSince: 40, overdue: 10 }] };
+  ok(!/lakdi|stove|thand/i.test(brain.templateOutreach({ ...cand, lighter: true })), 'reminder to a lighter customer');
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

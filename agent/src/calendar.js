@@ -189,7 +189,9 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       const grace = good || (byStance && sd.stance === 'cooperative') ? 7 : 0;      // a week's patience, but not on short terms: a 3-day bill is followed up in 3 days
       const k0 = Math.min(...bills.map(b => Math.max(0, bc(b) - b.daysSince + 1) + (bc(b) > 7 ? grace : 0)));
       const pb = paceBills(bills), ageOn = d => Math.max(...pb.map(b => b.daysSince)) + shift(d);   // the pace: oldest bill that isn't a small leftover
-      const gapAt = d => { const a = ageOn(d); if (byStance) return gapFor(sd.stance, a, cfg); return G(a >= cfg.payFrequentFromDays ? cfg.payFrequentGapDays : a >= cfg.payWeeklyFromDays ? cfg.payWeeklyGapDays : cfg.paymentGapDays); };
+      // lighter terms (a bill due within a week): twice a week — 3 days after a Mon/Tue/Wed message, 4 after the others, so it settles on two fixed days
+      const lighter = bills.some(b => bc(b) <= 7), twice = d => ([1, 2, 3].includes(new Date(d + 'T12:00:00Z').getUTCDay()) ? 3 : 4);
+      const gapAt = d => { const a = ageOn(d); if (lighter) return Math.min(twice(d), a >= cfg.payFrequentFromDays ? cfg.payFrequentGapDays : 9); if (byStance) return gapFor(sd.stance, a, cfg); return G(a >= cfg.payFrequentFromDays ? cfg.payFrequentGapDays : a >= cfg.payWeeklyFromDays ? cfg.payWeeklyGapDays : cfg.paymentGapDays); };
       const youGentle = st.partyTone?.[p.id]?.tone === 'gentle' && st.partyTone[p.id].by === 'you';   // you chose Gentle: never faster than weekly
       // the next reminder after one on day d; when the bill crosses into a faster stage, the faster pace starts then
       const nextAfter = d => {
@@ -207,13 +209,13 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       const fu = openFU.payment[p.id];
       if (fu && fu.followUpDate && fu.followUpDate > t0 && fu.followUpDate >= due) { due = fu.followUpDate; origin = 'followup'; }
       const pr = st.promises?.[p.id]; if (pr && pr >= t0 && pr >= due) { due = pr; origin = 'promise'; }
-      for (const d of schedOn[p.id + ':payment'] || []) if (d >= due && daysBetween(due, d) < cfg.paymentGapDays) { due = addDays(d, cfg.paymentGapDays); origin = 'repeat'; }
+      for (const d of schedOn[p.id + ':payment'] || []) if (d >= due && daysBetween(due, d) < (lighter ? 3 : cfg.paymentGapDays)) { due = addDays(d, lighter ? 3 : cfg.paymentGapDays); origin = 'repeat'; }
       if (fu && fu.followUpDate && fu.followUpDate > t0) excluded[p.id] = 'follow-up set for ' + fmtDate(fu.followUpDate);
       if (pr && pr > t0) excluded[p.id] = 'customer promised ' + fmtDate(pr);
       const hh = applyHolds('payment:' + p.id, 'payment', due, o => { origin = o; });
       const paidSince = lastPay[p.id] || '0000';
       let payTr = null;
-      if (hh) trackers.push(payTr = { key: 'payment:' + p.id, kind: 'payment', p, phone, bal, bills, credit, due: hh.due, origin, holdNote: hh.note, note: fu ? fu.response : null, eligible: overdueOn,
+      if (hh) trackers.push(payTr = { key: 'payment:' + p.id, kind: 'payment', p, phone, bal, bills, credit, lighter, lighterCust: !!(book && book.profile(p).lighter), due: hh.due, origin, holdNote: hh.note, note: fu ? fu.response : null, eligible: overdueOn,
         gap: youGentle ? d => later(nextAfter(d), addDays(d, cfg.payWeeklyGapDays)) : nextAfter, ageOn, good, stance: byStance ? sd.stance : null, promised: origin === 'promise' ? pr : null, round: (sentCount['payment:' + p.id] || []).filter(d => d > paidSince).length,
         frRound: (sentCount['payment:' + p.id] || []).filter(d => d > paidSince && ageOn(realToday) - daysBetween(d, realToday) >= cfg.payFrequentFromDays).length });   // how many 90+ day reminders went already: picks the next step of the series
       else excluded[p.id] = held.at(-1).reason;
@@ -285,7 +287,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       const od = bills.filter(b => b.overdue > 0);
       return { kind: 'payment', partyId: tr.p.id, name: tr.p.name, phone: tr.phone, balance: tr.bal, overdueAmount: od.reduce((a, b) => a + b.remaining, 0),
         maxOverdueDays: od.length ? Math.max(...od.map(b => b.overdue)) : 0, bills: bills.slice(0, 14), promiseDue: ['followup', 'promise'].includes(tr.origin) ? tr.due : null, lastNote: tr.note,
-        day: d, round: tr.statement ? 0 : tr.round || 0, frRound: tr.frRound || 0, stage: tr.round && !tr.statement ? payStage(tr.ageOn(d), cfg) : 'due', planned: true,
+        lighter: !!(tr.lighter || tr.lighterCust), day: d, round: tr.statement ? 0 : tr.round || 0, frRound: tr.frRound || 0, stage: tr.round && !tr.statement ? payStage(tr.ageOn(d), cfg) : 'due', planned: true,
         ...(tr.stance && tr.stance !== 'recovery' ? { tone: 'gentle' } : {}), stance: tr.stance || null,
         ...(tr.statement ? { statement: tr.statement } : {}), ...(tr.origin === 'promise' && tr.promised ? { promised: tr.promised } : {}), ...(tr.good ? { goodPayer: true } : {}),
         recent: (paySent[tr.p.id] || []).slice(-3).map(e => e.text), since: tr.round === tr.round0 ? sinceLast(tr.p, tr.phone) : {}, common,
@@ -340,7 +342,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       const c = candFor(tr, d), age = tr.ageOn(d), un = st.unanswered?.[tr.phone] || 0, li = lastIn[tr.phone];
       return Math.sqrt(Math.max(c.overdueAmount, c.balance * 0.3, 1))
         * (age < 45 ? 1.3 : age < 60 ? 1.15 : age < 90 ? 1 : 0.7) * (tr.statement ? 0.8 : !tr.round ? 1.3 : 1)
-        * (1 / (1 + 0.25 * un)) * (li && nowTs - li < 60 * DAY ? 1.2 : 1) * (tr.good ? 1.2 : 1) * (brokenPromises[tr.p.id] >= 2 ? 0.8 : 1)
+        * (tr.lighter && !tr.statement ? 1.8 : 1) * (1 / (1 + 0.25 * un)) * (li && nowTs - li < 60 * DAY ? 1.2 : 1) * (tr.good ? 1.2 : 1) * (brokenPromises[tr.p.id] >= 2 ? 0.8 : 1)
         * (1 + 0.2 * waited);
     }
     const pr = tr.prof, since = tr.lp ? daysBetween(tr.lp, d) : null;
@@ -406,7 +408,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
     // 3. spare room in the day: product photos to good and regular customers, never within `photoGapDays` of any message
     if (book && cfg.photoFill > 0 && slots > 0) {
       let left = Math.min(slots, cfg.photoFill);
-      const wanted = trackers.filter(tr => tr.kind === 'sales' && !tr.newItem && tr.prof && tr.prof.good && tr.floor <= D && !sentKeys.has(tr.key) && tr.eligible(D)
+      const wanted = trackers.filter(tr => tr.kind === 'sales' && !tr.newItem && tr.prof && tr.prof.good && !tr.prof.lighter && tr.floor <= D && !sentKeys.has(tr.key) && tr.eligible(D)
         && (!contacted[tr.p.id] || daysBetween(contacted[tr.p.id], D) >= cfg.photoGapDays) && !day.items.some(i => i.partyId === tr.p.id));
       const worth = tr => (1 + Math.log10(1 + tr.prof.value365 / 10000)) * (1 + 0.05 * Math.min(60, contacted[tr.p.id] ? daysBetween(contacted[tr.p.id], D) : 60));
       for (const tr of wanted.sort((a, b) => worth(b) - worth(a) || a.p.name.localeCompare(b.p.name))) {
