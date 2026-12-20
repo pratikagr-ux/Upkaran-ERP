@@ -66,8 +66,9 @@ export function createBrain({ cfg, erp, client = null }) {
   const withOrderLine = (text, cand) => {
     if (!book) return text;
     const day = cand.day || ist(Date.now()).ymd, add = [];
-    if (!(cand.statement || cand.promised || cand.stage === 'frequent' || cand.tone === 'firm' || /naya order|new order/i.test(text))) { const l = book.orderLine(day); if (l) add.push(l); }   // your ERP template may already ask
-    const ex = book.exploreLine && cand.stage !== 'frequent' ? book.exploreLine(day) : ''; if (ex && !text.includes(ex)) add.push(ex);
+    const late = cand.stage === 'frequent' && cand.tone !== 'standard';          // Standard keeps the first reminder's lines
+    if (!(cand.statement || cand.promised || late || cand.tone === 'firm' || /naya order|new order/i.test(text))) { const l = book.orderLine(day); if (l) add.push(l); }   // your ERP template may already ask
+    const ex = book.exploreLine && !late ? book.exploreLine(day) : ''; if (ex && !text.includes(ex)) add.push(ex);
     if (!add.length) return text;
     const lines = text.split('\n'), sig = lines.length > 1 && /^—/.test(lines.at(-1).trim()) ? lines.pop() : null;
     return [...lines, '', ...add, ...(sig ? [sig] : [])].join('\n').replace(/\n{3,}/g, '\n\n');
@@ -81,7 +82,7 @@ export function createBrain({ cfg, erp, client = null }) {
   };
   function templateOutreach(cand) {
     const text = cand.kind === 'payment' ? withOrderLine(paymentText(cand), cand) : book && cand.tpl ? book.render(cand) : salesText(cand);
-    return cand.edited ? text : varyGreeting(text, cand);
+    return cand.edited || cand.tone === 'standard' ? text : varyGreeting(text, cand);   // Standard: exactly as your template says
   }
   function salesText(cand) {
     const round = cand.round || 0;
@@ -95,9 +96,11 @@ export function createBrain({ cfg, erp, client = null }) {
     const hint = payInfo.qrUrl || payInfo.account ? PAY_HINT : '';
     if (cand.statement) return fill(STATEMENT_VARIANT, { partyName: cand.name, amount: inr(cand.balance), bills: lines, month: MONTHS[+cand.statement.slice(5, 7) - 1] || '' });
     if (cand.promised) return fill(PROMISE_VARIANT, { partyName: cand.name, amount: inr(cand.balance), bills: lines, promiseDate: fmtDate(cand.promised), payHint: hint });
+    const erpTemplate = () => E.applyTemplate('payment', { partyName: cand.name, amount: inr(cand.balance), invoiceDetails: lines }).split('\n').map(l => l.trim() === `*${cand.name}*` ? '*Pending Bills*' : l).join('\n');
+    if (cand.tone === 'standard') return erpTemplate();                      // Standard: that template every time
     // the first reminder is your own ERP template, unless you have set a tone or typed lines for this customer
     // (the party's name above the bill list reads "Pending Bills" instead, also in a template saved earlier)
-    if (!round && cand.tone !== 'firm' && !(cand.ownLines || []).length) return E.applyTemplate('payment', { partyName: cand.name, amount: inr(cand.balance), invoiceDetails: lines }).split('\n').map(l => l.trim() === `*${cand.name}*` ? '*Pending Bills*' : l).join('\n');
+    if (!round && cand.tone !== 'firm' && !(cand.ownLines || []).length) return erpTemplate();
     const oldest = Math.max(0, ...cand.bills.filter(b => b.date >= '2000').map(b => b.daysSince));
     const since = cand.since || {};
     const pending = pendingDays(cand.bills);

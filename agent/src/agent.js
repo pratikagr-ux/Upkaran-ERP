@@ -1403,8 +1403,8 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
         if (a.op === 'testReset') { if (testReset(a.key)) { await refreshTests(); n++; } continue; }
         if (a.op === 'handled') { let k = 0; for (const e of st.escalations) if (!e.done && e.phone === a.key) { e.done = true; k++; } if (k) { save(); cal.rebuild(); n++; } continue; }
         if (a.op === 'learnDone') { const k = String(a.key || ''); const before = (st.learn || []).length; st.learn = (st.learn || []).filter(x => String(x.ts) !== k && k !== 'all'); if (st.learn.length !== before) { save(); n++; } continue; }
-        if (a.op === 'tone') {                                     // payment reminders' tone for one customer: gentle / normal / firm
-          const t = String(a.text || ''); if (!['gentle', 'normal', 'firm'].includes(t) || !a.key) continue;
+        if (a.op === 'tone') {                                     // payment reminders' tone for one customer: standard / gentle / normal / firm
+          const t = String(a.text || ''); if (!['standard', 'gentle', 'normal', 'firm'].includes(t) || !a.key) continue;
           (st.partyTone ||= {})[a.key] = { tone: t, by: 'you', at: now() }; save(); cal.rebuild(); n++; continue;
         }
         if (a.op === 'words') { if (st.partyWords && st.partyWords[a.key]) { delete st.partyWords[a.key]; save(); cal.rebuild(); n++; } continue; }   // stop carrying your lines

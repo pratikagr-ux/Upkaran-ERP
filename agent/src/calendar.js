@@ -569,7 +569,7 @@ export function createCalendar({ cfg, st, save, event, brain, now, getErp, getBo
     const pub = i => ({ key: i.key, kind: i.kind, partyId: i.partyId, name: i.name, text: i.text, edited: !!i.edited, ok: !!i.ok, status: i.status, reason: i.reason || null, chat: i.chat && i.chat.length ? i.chat : null,
       tag: i.tag || null, note: i.note || null, info: i.info || null, media: i.cand?.media || null, mediaMore: i.cand?.more ? i.cand.more.map(m => m.media) : null, alts: i.alts || null, tpl: i.cand?.tpl || null, origin: i.origin || null, originLabel: i.originLabel || null, movedFrom: i.movedFrom || null,
       sentAt: i.sentAt ? new Date(i.sentAt).toISOString() : null,
-      ...(i.kind === 'payment' && i.partyId ? { tone: ((st.partyTone || {})[i.partyId] || {}).tone || 'normal', toneBy: ((st.partyTone || {})[i.partyId] || {}).by || null, ownLines: ((st.partyWords || {})[i.partyId] || {}).lines || null } : {}) });
+      ...(i.kind === 'payment' && i.partyId ? { tone: ((st.partyTone || {})[i.partyId] || {}).tone || 'normal', toneBy: ((st.partyTone || {})[i.partyId] || {}).by || null, ownLines: ((st.partyTone || {})[i.partyId] || {}).tone === 'standard' ? null : ((st.partyWords || {})[i.partyId] || {}).lines || null } : {}) });
     return { v: 2, today: v.t0, mode: cfg.mode, days: v.days.map(d => ({ day: d.day, off: d.off, closed: d.closed, limit: d.limit, approvedAt: d.approvedAt ? new Date(d.approvedAt).toISOString() : null, items: d.items.map(pub), skipped: d.skipped.map(pub) })),
       held: (v.held || []).map(h => ({ key: h.key, kind: h.kind, partyId: h.partyId, name: h.name, reason: h.reason, until: h.until || null, resume: !!h.resume })) };
   };

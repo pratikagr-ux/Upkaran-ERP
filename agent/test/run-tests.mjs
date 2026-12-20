@@ -1695,5 +1695,14 @@ await t('drafts: a receipt approved from a screenshot is not imported again when
   eq(findDuplicates(rows, 'mm', [t1]).k, undefined); eq(findDuplicates(rows, 'mm', [{ ...t1, proofId: 'a' }]).k.kind, 'existing');
 });
 
+await t('tone Standard: the first-reminder template every time, whatever the message number or your typed lines', async () => {
+  const b = await planBuild();
+  const first = item(b, 'Eta Both'); await b.agent.applyPlanActions([{ op: 'tone', key: 'G', text: 'standard' }]);
+  eq(b.store.st.partyTone.G.tone, 'standard');
+  const say = round => b.brain.templateOutreach({ ...item(b, 'Eta Both').cand, round, stage: round ? 'frequent' : 'due', ownLines: ['Please thoda dekhiye'] });
+  ok(/outstanding balance/.test(say(0)) && say(0) === say(4) && !/thoda dekhiye/.test(say(4)), say(4)); eq(b.agent.publicPlan().days[0].items.find(i => i.partyId === 'G').tone, 'standard');
+  ok(first, 'was planned');
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
