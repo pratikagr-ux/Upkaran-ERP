@@ -18,7 +18,7 @@ import { parseOrderText, describeParsed, orderReady, matchParty } from '../../sr
 import { parseCommand, amountIn } from './selfCommands.js';
 import { billsPdf } from './billsPdf.js';
 import { readImageText, amountFromText, pickAmount } from './ocr.js';
-import { refsFromText } from '../../src/paymentProofs.mjs';
+import { refsFromText, accountFromText } from '../../src/paymentProofs.mjs';
 import { addSticker } from './stickers.js';
 
 export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, erpWriter = null, now = () => Date.now(), rnd = Math.random, log = () => {}, readImage = readImageText }) {
@@ -669,7 +669,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     const hits = (erp.state.txns || []).filter(t => t.type === 'receipt' && !t.partyId && t.importDesc && t.date >= from && t.amount > 0 && words.some(w => String(t.importDesc).toLowerCase().includes(w)));
     return hits.length === 1 ? hits[0] : null;
   }
-  async function proposePayment(party, { text = '', ts, why }) {
+  async function proposePayment(party, { text = '', ts, why, into = null }) {
     if (!erpWriter || !(cfg.ownerPhone || alertTo())) return false;
     const asked = (st.payAsked ||= {})[party.id];
     if (asked && now() - asked < 6 * 3600000) return false;
@@ -680,12 +680,16 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     if (!amount) return false;                       // no amount to go by: you get the usual alert (with the bank hints) and can type "mm 5000"
     st.payAsked[party.id] = now(); save();
     await refresh(true);
-    await askPay({ cmd: 'pay', account: account || usualAccount(party.id), amount, ymd: ist(ts || now()).ymd, linkTxnId }, party, ownerSay, { lead: why, ttl: 12 * 3600000 });
+    await askPay({ cmd: 'pay', account: account || into || usualAccount(party.id), amount, ymd: ist(ts || now()).ymd, linkTxnId }, party, ownerSay, { lead: why, ttl: 12 * 3600000 });
     event({ ts: now(), type: 'decision', name: party.name, intent: 'payment-proposed', note: `${inr(amount)} — asked you to record it` });
     return true;
   }
   async function savePay(Q, say) {
     await refresh(true);
+    // approved or typed in the app after I asked: saying ok here must not book it a second time
+    if (!Q.linkTxnId && (erp.state.txns || []).some(t => t.partyId === Q.partyId && Math.abs(t.amount - Q.amount) < 0.5 && Date.parse(t.createdAt || 0) > Q.ts)) {
+      st.pendingPay = null; save(); await say('✅ That payment is already recorded in the ERP — nothing saved again.'); return { action: 'self-pay-already' };
+    }
     const party = erp.state.parties.find(p => p.id === Q.partyId);
     if (!party) { st.pendingPay = null; save(); await say('That party is no longer in the ERP — nothing saved.'); return { action: 'self-pay-failed' }; }
     const stamp = new Date(now()).toISOString(), note = 'Recorded from WhatsApp';
@@ -1156,10 +1160,10 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     let text = '';
     if (media === 'photo' && getMedia && cfg.readScreenshots !== 0) { try { text = await readImage(await getMedia()); } catch { /* noted without a reading */ } }
     const r = amountFromText(text), proof = { id: 'PRF-' + (id || ts) + '-' + party.id, partyId: party.id, partyName: party.name, date: ist(ts).ymd, media,
-      amount: r ? r.amount : null, alts: r ? r.alts : [], refs: refsFromText(text), at: new Date(now()).toISOString() };
+      amount: r ? r.amount : null, alts: r ? r.alts : [], refs: refsFromText(text), account: accountFromText(text), at: new Date(now()).toISOString() };
     if (erpWriter) { try { await erpWriter.update('data:paymentProofs', list => { const L = Array.isArray(list) ? list : []; return L.some(x => x.id === proof.id) ? null : [proof, ...L]; }); }
       catch (e) { event({ ts: now(), type: 'send-failed', error: 'screenshot not noted: ' + String(e.message || e) }); } }
-    return r;
+    return r && { ...r, account: proof.account };
   }
 
   async function handleInbound({ phone, text = '', ts = now(), fromMe = false, media = null, statusReply = null, quoted = null, selfChat = false, id = null, poll = null, cart = null, getMedia = null }) {
@@ -1236,7 +1240,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       let shotText = '';
       { const n = pickAmount(shot, cand.balance); if (n) shotText = String(n); }
       await notifyOwner(`📎 ${party.name} (+${phone}) sent a ${media}. Please check WhatsApp.${about ? '\n' + about : ''}${cand.balance ? `\nOutstanding: ${inr(cand.balance)}` : ''}${media === 'photo' || media === 'document' ? '\n\n' + bankHint(party) + (erpWriter ? `\n\nIf it is a payment, record it here in "message yourself": *upkaran <amount>* or *mm <amount>* (cash / ashi too) — e.g. *mm 5000*` : '') : ''}`);
-      if (media === 'photo' || media === 'document') await proposePayment(party, { text: shotText, ts, why: `${party.name} sent a ${media}${shotText ? ' (amount read from the screenshot — please check it)' : ''}.` });
+      if (media === 'photo' || media === 'document') await proposePayment(party, { text: shotText, ts, into: shot?.account || null, why: `${party.name} sent a ${media}${shotText ? ' (amount read from the screenshot — please check it)' : ''}.` });
       save(); return { action: 'handled', intent: 'media', escalated: true };
     }
     const d = await brain.decideReply({ cand, history: st.convos[phone] || [], inbound: text, now: now() });

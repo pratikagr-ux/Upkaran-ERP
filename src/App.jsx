@@ -12,6 +12,7 @@ import * as XLSX from 'xlsx';
 import { C, fmt, fmtL, fmtD, today, uid, ROUTES, ACCOUNTS, ACC_MAP, TXN_CATEGORIES, HISTORICAL_EXPENSES, TAG_COLORS, APP_VERSION, PAYEE_ITEM_DEFAULTS } from './constants.js';
 import { DB } from './db.js';
 import { BooksCheck } from './BooksCheck.jsx';
+import { PaymentDrafts } from './PaymentDrafts.jsx';
 import { startBackups, runBackup, listBackups, loadBackup, compareWithCurrent, restoreMissing, restoreReplace, downloadBackupFile, downloadLocalCopy, labelFor } from './backup.js';
 import { supabase } from './supabaseClient.js';
 import SourcingModule from './Sourcing.jsx';
@@ -7230,6 +7231,7 @@ function AccountsModule() {
     {editReturnSale&&<EditReturnModal sale={editReturnSale} onClose={()=>setEditReturnSale(null)} onSaved={()=>{setEditReturnSale(null);forceUpdate(n=>n+1);}}/>}
 
     {showBankImport&&<BankImportModal onClose={()=>setShowBankImport(false)} onDone={forceUpdate}/>}
+    <PaymentDrafts onDone={()=>forceUpdate(n=>n+1)}/>
     <SectionHead title="Cash & Accounts" sub={`Net: ${fmt(totalBal)}`} action={<Btn onClick={()=>setShowBankImport(true)} variant="secondary" size="sm" icon="⬆">Import bank statement</Btn>}/>
 
     {/* Account balance cards */}
@@ -8151,6 +8153,7 @@ function Dashboard({navigate,reviewOrder,setReviewOrder,doneSale,setDoneSale}){
       </div>
       {!mobile&&quickActionsBlock}
     </div>
+    {role==='owner'&&<PaymentDrafts onDone={()=>forceUpdate(n=>n+1)}/>}
     {role==='owner'&&<BooksCheck/>}
     {/* Request #98: exactly 4 top tiles, in this order — Sales This Month,
         Profit This Month, Net of Business Expenses, Pending Sale Orders

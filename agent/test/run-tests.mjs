@@ -1674,5 +1674,26 @@ await t('proofs: a photo from a party is noted in the ERP once, with what could 
   eq(saved.length, 1); eq([saved[0].partyId, saved[0].amount, saved[0].refs], ['A', 5000, ['429912345678']]);
 });
 
+await t('drafts: screenshots not yet in the books wait for approval, with bank, amount and balance filled in', async () => {
+  const { paymentDrafts, draftEntries, accountFromText } = await import('../../src/paymentProofs.mjs');
+  eq([accountFromText('Paid to MAHAMAYA Traders'), accountFromText('to Upkaran'), accountFromText('Washing machine'), accountFromText('Mahamaya Upkaran')], ['mm', 'upkaran', null, null]);
+  const P = (id, partyId, o) => ({ id, partyId, date: '2026-12-10', amount: null, alts: [], refs: [], account: null, media: 'photo', ...o });
+  const data = { parties: [{ id: 'A', name: 'Alpha', type: 'customer' }, { id: 'B', name: 'Beta', type: 'customer' }, { id: 'C', name: 'Gamma', type: 'customer' }],
+    payments: [{ id: 'x', partyId: 'B', date: '2026-12-11', amount: 700, account: 'upkaran' }], txns: [],
+    paymentProofs: [P('a', 'A', { amount: 317000, alts: [17000], account: 'mm', refs: ['429912345678'] }), P('a2', 'A', { amount: 17000, refs: ['429912345678'] }),
+      P('b', 'B', { amount: 700 }), P('c', 'C', {}), P('PRF-log-1', 'C', {}), P('old', 'A', { amount: 5, date: '2026-10-01' }), P('no', 'A', { amount: 900, status: 'rejected' })] };
+  const r = paymentDrafts(data, { today: '2026-12-12', balanceOf: id => ({ A: 20000, B: 0, C: 500 })[id] });
+  eq(r.ready.map(d => [d.id, d.amount, d.account, d.accountSure]), [['a', 17000, 'mm', true]]);   // repeat, already booked, old and rejected ones are left out
+  eq(r.other.map(d => [d.id, d.account]), [['c', 'mm']]);
+  let n = 0; const e = draftEntries(r.ready[0], { amount: 17000, account: 'mm', date: '2026-12-10' }, { uid: p => p + (++n), nowIso: 'now' });
+  eq([e.txn.type, e.txn.proofId, e.payment.txnId === e.txn.id, e.payment.amount], ['party_payment', 'a', true, 17000]);
+});
+await t('drafts: a receipt approved from a screenshot is not imported again when the bank dates it differently', async () => {
+  const { findDuplicates } = await import('../../src/bankStatement.js');
+  const rows = [{ key: 'k', date: '2026-12-12', debit: 0, credit: 17000, desc: 'NEFT' }];
+  const t1 = { id: 't', date: '2026-12-10', type: 'party_payment', account: 'mm', amount: 17000, partyName: 'Alpha' };
+  eq(findDuplicates(rows, 'mm', [t1]).k, undefined); eq(findDuplicates(rows, 'mm', [{ ...t1, proofId: 'a' }]).k.kind, 'existing');
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

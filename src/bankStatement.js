@@ -219,10 +219,12 @@ export function findDuplicates(rows, accountId, txns) {
     if (byKey.has(r.key)) { out[r.key] = { kind: 'imported', text: 'Already imported from an earlier statement' }; continue; }
     const eff = round2(r.credit - r.debit);
     const hit = txns.find(t => !t.importKey && !used.has(t.id) && t.date === r.date && Math.abs(effectOn(t, accountId) - eff) < 0.005 && effectOn(t, accountId) !== 0);
-    if (hit) {
-      used.add(hit.id);
-      const who = hit.partyName || hit.payee || '';
-      out[r.key] = { kind: 'existing', text: 'Already entered: ' + (hit.type === 'transfer' ? 'transfer' : (hit.category || hit.type)) + (who ? ' · ' + who : '') + (hit.notes ? ' · ' + hit.notes : '') };
+    // a receipt approved from a WhatsApp screenshot may carry a date a few days off the bank's
+    const near = hit || txns.find(t => !t.importKey && !used.has(t.id) && (t.proofId || t.via === 'whatsapp') && Math.abs(Date.parse(t.date) - Date.parse(r.date)) <= 3 * 86400000 && eff !== 0 && Math.abs(effectOn(t, accountId) - eff) < 0.005);
+    if (near) {
+      used.add(near.id);
+      const who = near.partyName || near.payee || '';
+      out[r.key] = { kind: 'existing', text: 'Already entered: ' + (near.type === 'transfer' ? 'transfer' : (near.category || near.type)) + (who ? ' · ' + who : '') + (near.notes ? ' · ' + near.notes : '') };
     }
   }
   return out;

@@ -2061,6 +2061,7 @@ export const save = {
   users:            mk('data:users',            () => state.users),
   dashboardHiddenOOS: mk('data:dashboardHiddenOOS', () => state.dashboardHiddenOOS),
   booksIgnored: mk('data:booksIgnored', () => state.booksIgnored),
+  paymentProofs: mk('data:paymentProofs', () => state.paymentProofs),
   salesFollowupHidden: mk('data:salesFollowupHidden', () => state.salesFollowupHidden),
   waGroups:         mk('data:waGroups',         () => state.waGroups),
   supplierReconciliations: mk('data:supplierReconciliations', () => state.supplierReconciliations),
