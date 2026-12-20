@@ -199,6 +199,7 @@ export function getPartyBills(party) {
     date: s.date, total: s.total, orig: s.total,
     items: (s.items||[]).slice(0,3).map(x => (x.customerName||x.itemName)+' ×'+x.qty).join(', ') || 'Sale',
     isNew: true,
+    credit: s.creditDays > 0 ? s.creditDays : 0,     // the terms written on this sale (e.g. 3 days for lighters) win over the party's usual
   }));
   const returnsTotal = Math.abs(state.sales.filter(s => s.partyId === party.id && s.type === 'return').reduce((s,t) => s + t.total, 0));
   const paymentsTotal = state.payments.filter(p => p.partyId === party.id).reduce((s,p) => s + p.amount, 0);
@@ -211,8 +212,9 @@ export function getPartyBills(party) {
     rem = Math.max(0, rem - applied);
     const remaining = Math.max(0, b.orig - applied);
     const daysSince = Math.floor((today0 - new Date(b.date+'T00:00:00')) / 86400000);
-    const overdue = Math.max(0, daysSince - (party.credit || 30));
-    return { ...b, key: (b.isNew?'N':'H')+'_'+b.date+'_'+i, remaining, paid: b.orig>0 && remaining===0, overdue, daysSince };
+    const credit = b.credit || party.credit || 30;
+    const overdue = Math.max(0, daysSince - credit);
+    return { ...b, key: (b.isNew?'N':'H')+'_'+b.date+'_'+i, remaining, paid: b.orig>0 && remaining===0, overdue, daysSince, credit };
   });
 }
 

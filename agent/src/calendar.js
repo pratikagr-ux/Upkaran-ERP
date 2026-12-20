@@ -177,7 +177,8 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       return { due, note };
     };
     const bills = bal >= cfg.minBalance ? erp.getPartyBills(p).filter(b => b.remaining > 0.5) : [];
-    const overdueOn = d => bills.some(b => b.daysSince + shift(d) > credit);
+    const bc = b => b.credit || credit;                                         // each bill's own credit days: a 3-day lighter sale on a 30-day customer is due in 3
+    const overdueOn = d => bills.some(b => b.daysSince + shift(d) > bc(b));
     // ── payment
     if (bal < cfg.minBalance) excluded[p.id] = bal > 0.5 ? `balance ${inr(bal)} is below the ${inr(cfg.minBalance)} minimum` : lastSale[p.id] ? 'paid in full' : 'no bills yet';
     else if ((st.unanswered?.[phone] || 0) >= cfg.maxUnansweredPayment) { excluded[p.id] = 'no reply to several reminders — better to call'; held.push({ key: 'payment:' + p.id, kind: 'payment', partyId: p.id, name: p.name, reason: `No reply to ${st.unanswered[phone]} reminders in a row — better to call them. Resume sends reminders again.`, resume: true }); }
@@ -185,7 +186,8 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       sd = stand ? stand.of(p) : null;
       const byStance = !!sd && ['cooperative', 'recovery', 'light-sales'].includes(sd.stance);       // their own pace; otherwise the normal stages
       const good = !byStance && goodPayer(p, credit), G = g => good ? Math.ceil(g * 1.5) : g;
-      const k0 = Math.min(...bills.map(b => Math.max(0, credit - b.daysSince + 1))) + (good || (byStance && sd.stance === 'cooperative') ? 7 : 0);
+      const grace = good || (byStance && sd.stance === 'cooperative') ? 7 : 0;      // a week's patience, but not on short terms: a 3-day bill is followed up in 3 days
+      const k0 = Math.min(...bills.map(b => Math.max(0, bc(b) - b.daysSince + 1) + (bc(b) > 7 ? grace : 0)));
       const pb = paceBills(bills), ageOn = d => Math.max(...pb.map(b => b.daysSince)) + shift(d);   // the pace: oldest bill that isn't a small leftover
       const gapAt = d => { const a = ageOn(d); if (byStance) return gapFor(sd.stance, a, cfg); return G(a >= cfg.payFrequentFromDays ? cfg.payFrequentGapDays : a >= cfg.payWeeklyFromDays ? cfg.payWeeklyGapDays : cfg.paymentGapDays); };
       const youGentle = st.partyTone?.[p.id]?.tone === 'gentle' && st.partyTone[p.id].by === 'you';   // you chose Gentle: never faster than weekly
@@ -279,7 +281,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
   const candFor = (tr, d, photos = false) => {
     const k = shift(d);
     if (tr.kind === 'payment') {
-      const bills = tr.bills.map(b => ({ date: b.date, remaining: b.remaining, daysSince: b.daysSince + k, overdue: Math.max(0, b.daysSince + k - tr.credit) }));
+      const bills = tr.bills.map(b => ({ date: b.date, remaining: b.remaining, daysSince: b.daysSince + k, overdue: Math.max(0, b.daysSince + k - (b.credit || tr.credit)) }));
       const od = bills.filter(b => b.overdue > 0);
       return { kind: 'payment', partyId: tr.p.id, name: tr.p.name, phone: tr.phone, balance: tr.bal, overdueAmount: od.reduce((a, b) => a + b.remaining, 0),
         maxOverdueDays: od.length ? Math.max(...od.map(b => b.overdue)) : 0, bills: bills.slice(0, 14), promiseDue: ['followup', 'promise'].includes(tr.origin) ? tr.due : null, lastNote: tr.note,

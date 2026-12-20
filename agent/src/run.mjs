@@ -46,6 +46,20 @@ if (!cfg.exportFile && cfg.supabaseUrl && cfg.serviceKey) {
   let syncing = false, ordersTok = null;
   // a new Sales Order should reach the dispatch group within seconds: watch just the orders' version (a tiny read)
   const ordersVersion = async () => { const r = await fetch(`${cfg.supabaseUrl.replace(/\/$/, '')}/rest/v1/kv_store?select=updated_at&key=eq.data:orders${cfg.ownerUserId ? `&user_id=eq.${cfg.ownerUserId}` : ''}`, { headers: { apikey: cfg.serviceKey, Authorization: 'Bearer ' + cfg.serviceKey } }); const j = await r.json(); return Array.isArray(j) && j[0] ? j[0].updated_at : null; };                                   // a round (with a Status burst) can outlast the 20-second timer: never run two at once
+  // the day's list: apply your skip / edit / approve / tone taps, then publish the list. Also run every few seconds on its own,
+  // so a tap in the app shows its result at once instead of at the next full round.
+  let planBusy = false;
+  const planSync = async () => {
+    if (planBusy) return; planBusy = true;
+    try {
+      const acts = await cloud.takeActions();
+      if (acts.length) { const n = await agent.applyPlanActions(acts); await cloud.deleteActions(acts.map(a => a.id)); log(`list: applied ${n} change${n === 1 ? '' : 's'} from the app`); }
+      const pub = agent.publicPlan(), json = JSON.stringify(pub);
+      if (pub && json !== lastPlanJson) { await cloud.publishPlan(pub); lastPlanJson = json; }
+      planErrLogged = false;
+    } catch (e) { if (!planErrLogged) { log('list sync problem (the rest keeps working):', cloud.missingTables ? 'run the updated supabase/agent_tables.sql' : String(e.message || e).slice(0, 140)); planErrLogged = true; } }
+    finally { planBusy = false; }
+  };
   const sync = async () => {
     if (syncing) return; syncing = true;
     try {
@@ -56,13 +70,7 @@ if (!cfg.exportFile && cfg.supabaseUrl && cfg.serviceKey) {
       if (cs && cs.settings_at !== lastSettingsAt) { settingsErrLogged = false; if (lastSettingsAt || JSON.stringify(cs.settings) !== JSON.stringify(store.st.settings || null)) { agent.applySettings(cs.settings); log('settings updated from the app'); } lastSettingsAt = cs.settings_at; }
       const next = await cloud.flush(store.st.cloudCursor || 0);
       if (next !== store.st.cloudCursor) { store.st.cloudCursor = next; store.save(); }
-      try {                                                  // the day's list: apply your skip / edit / approve actions, then publish the list
-        const acts = await cloud.takeActions();
-        if (acts.length) { const n = await agent.applyPlanActions(acts); await cloud.deleteActions(acts.map(a => a.id)); log(`list: applied ${n} change${n === 1 ? '' : 's'} from the app`); }
-        const pub = agent.publicPlan(), json = JSON.stringify(pub);
-        if (pub && json !== lastPlanJson) { await cloud.publishPlan(pub); lastPlanJson = json; }
-        planErrLogged = false;
-      } catch (e) { if (!planErrLogged) { log('list sync problem (the rest keeps working):', cloud.missingTables ? 'run the updated supabase/agent_tables.sql' : String(e.message || e).slice(0, 140)); planErrLogged = true; } }
+      await planSync();
       await cloud.heartbeat(agent.snapshot());
       try {                                                  // Status: one post per round; with 0 minutes between posts, all that are due go out together (a few seconds apart)
         for (let i = 0; i < 40; i++) {
@@ -79,5 +87,6 @@ if (!cfg.exportFile && cfg.supabaseUrl && cfg.serviceKey) {
     } finally { syncing = false; }
   };
   setInterval(sync, 20000); sync();
+  setInterval(() => { if (!syncing) planSync(); }, 3000);
 }
 process.on('SIGINT', async () => { log('stopping'); await transport?.stop(); process.exit(0); });

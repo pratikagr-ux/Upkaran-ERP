@@ -1704,5 +1704,15 @@ await t('tone Standard: the first-reminder template every time, whatever the mes
   ok(first, 'was planned');
 });
 
+await t('a sale written with 3 days credit is due in 3 days even for a customer whose usual terms are 30', async () => {
+  const mk = () => { const r = rows(); r['data:parties'].push({ id: 'L1', name: 'Lighter Terms', type: 'customer', phone: '9877000001', ob: 0, credit: 30 }, { id: 'L2', name: 'Usual Terms', type: 'customer', phone: '9877000002', ob: 0, credit: 30 });
+    r['data:sales'].push({ id: 'sl1', partyId: 'L1', date: realDay(6), total: 21200, creditDays: 3, items: [{ itemName: 'Lighter', qty: 4 }] }, { id: 'sl2', partyId: 'L2', date: realDay(6), total: 21200, creditDays: 30, items: [{ itemName: 'Widget', qty: 4 }] }); return r; };
+  const erp = await loadErp(mk()), bill = id => erp.getPartyBills(erp.state.parties.find(p => p.id === id)).find(b => b.remaining > 0);
+  eq(bill('L1').credit, 3); ok(bill('L1').overdue > 0, 'overdue by the sale\'s 3 days: ' + bill('L1').overdue); eq(bill('L2').overdue, 0);
+  const b = await planBuild({}, mk);
+  ok(names(b).includes('Lighter Terms'), 'first reminder planned for the 3-day sale: ' + names(b).join(', '));
+  ok(!names(b).includes('Usual Terms'), 'a 30-day sale 6 days old is not due');
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

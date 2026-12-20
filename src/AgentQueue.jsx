@@ -207,7 +207,14 @@ export default function AgentQueue({ shadow }) {
     const a = { op, key: key || null, text: text || null, day: day || null };
     const { error } = await supabase.from('agent_plan_actions').insert({ user_id: s.user.id, ...a });
     if (error) { toast(error.message, 'error'); return false; }
-    pending.current.push({ ...a, at: Date.now() }); bump(n => n + 1); return true;
+    pending.current.push({ ...a, at: Date.now() }); bump(n => n + 1); watch(); return true;
+  };
+  // after a tap, look for the agent's answer every 2 seconds (for up to 45) instead of waiting for the 30-second round
+  const watching = useRef(0);
+  const watch = () => {
+    const end = Date.now() + 45000; if (watching.current) { watching.current = end; return; } watching.current = end;
+    const s0 = stamp.current;
+    const t = setInterval(async () => { if (Date.now() > watching.current || stamp.current !== s0) { clearInterval(t); watching.current = 0; return; } await load(true); bump(n => n + 1); }, 2000);
   };
 
   if (missing) return <div style={{ ...card, borderColor: C.amber, background: C.amberSoft }}><b>One-time setup needed for the follow-up calendar.</b> Run the updated <code>supabase/agent_tables.sql</code> in the Supabase SQL editor (it is safe to run again), restart the agent, then reload this page.</div>;

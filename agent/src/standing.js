@@ -48,7 +48,7 @@ export function createStanding({ erp, cfg, st = {}, todayYmd, thresholds = {} })
     const bills = erp.getPartyBills(p).filter(b => b.remaining > 0.5);
     const real = bills.filter(b => b.date >= '2000'), pace = bills.length ? paceBills(bills, bal) : [];
     const paceAge = pace.length ? Math.max(...pace.map(b => b.daysSince)) : 0, oldest = real.length ? Math.max(...real.map(b => b.daysSince)) : 0;
-    const nDelayed = real.filter(b => b.daysSince > credit).length, overdueAmt = real.filter(b => b.daysSince > credit).reduce((a, b) => a + b.remaining, 0);
+    const nDelayed = real.filter(b => b.daysSince > (b.credit || credit)).length, overdueAmt = real.filter(b => b.daysSince > (b.credit || credit)).reduce((a, b) => a + b.remaining, 0);
     const avgLate = lateness(p, real);
     const value = y1 >= T.keyYearly ? 'key' : y1 >= T.regularYearly ? 'regular' : 'small';
     const habit = avgLate == null ? 'unknown' : avgLate > T.chronicLate || (paceAge >= 90 && avgLate > T.slowLate * 2) ? 'chronic' : avgLate > T.slowLate ? 'slow' : 'prompt';
