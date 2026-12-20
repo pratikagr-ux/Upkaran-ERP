@@ -19,11 +19,10 @@ export const PAY_LINES = {
   },
   paid: ['Aapka *{paid}* mil gaya, dhanyawad 🙏', '*{paid}* ke liye dhanyawad bhaiya 🙏'],
   missed: ['Aapne {promiseDate} ka bataya tha, shayad reh gaya hoga 🙏'],
-  replied: ['Ek baar phir yaad dila raha hu 🙏'],
-  silent: ['Pichhle message ke silsile mein ek baar phir yaad dila raha hu.', '{lastDate} ko bhi message kiya tha, shayad dekh nahi paaye honge.', 'Hisaab ek baar phir bhej raha hu.'],
 };
 // never sent, not even from a line you once typed
-export const HARSH = /\b(aakhri|akhri|antim|last reminder|last time|last baar|warna|nahi to|legal|court|notice|aur nahi rok|kitni baar)\b|maal (band|rok)|supply (band|rok)|maal bhej\w* mushkil/i;
+// …and no "again / in connection with the last message" lines (never sent, not even from a line typed earlier)
+export const HARSH = /\b(aakhri|akhri|antim|last reminder|last time|last baar|warna|nahi to|legal|court|notice|aur nahi rok|kitni baar)\b|silsile|pichhle message|pichhli baar|phir se yaad|ek baar phir yaad|yaad dila (raha|rahe|rhi)|dobara yaad|maal (band|rok)|supply (band|rok)|maal bhej\w* mushkil/i;
 const PUSHY = /\b(turant|fauran|aaj hi|immediately|urgent|jaldi se jaldi)\b|kai baar/i;      // left out for a customer set to Gentle
 const ASKS = /\b(please|plz|pls|kripya|dijiye|dijiyega|dekhiye|dekhiyega|dekh|bhej|karwa|kara|kijiye|kariye)\b/i;
 // A time period typed into one message ("5 mahine se", "2 saal ho gaye") is that customer's on that day: it is kept as
@@ -71,8 +70,6 @@ export function composePayment(cand, vars) {
   const since = cand.since || {}, out = [];
   if (since.paid) out.push(pick(PAY_LINES.paid, seed, sent));
   else if (since.missed) out.push(pick(PAY_LINES.missed, seed, sent));
-  else if (since.replied) out.push(pick(PAY_LINES.replied, seed, sent));
-  else if (since.lastDate && round % 3 === 1) out.push(pick(PAY_LINES.silent, seed, sent));
   out.push(slot('amount', isAmount));
   for (const l of own.filter(aged)) if (!isAmount(l) && !isAsk(l) && !last.some(t => t.includes(skeleton(l)))) out.push(l);
   out.push(slot('ask', isAsk));

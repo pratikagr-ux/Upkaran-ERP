@@ -1623,7 +1623,8 @@ await t('wording: Gentle stays gentle, harsh lines are never sent, and what you 
     ok(gentleAsks.some(a => x.includes(a)), 'gentle ask: ' + x); ok(!HARSH.test(x) && !/turant|se ruka/i.test(x), x); ok(x !== last, 'different from the last one'); last = x;
   }
   const paid = brain.templateOutreach({ ...base, round: 2, since: { paid: 2000 } }); ok(/₹2,000\*/.test(paid) && /dhanyawad/.test(paid), paid);
-  ok(/dekh nahi paaye|phir/.test([1, 4, 7].map(r => brain.templateOutreach({ ...base, round: r, since: { lastDate: realDay(10) } })).join(' ')), 'mentions the earlier message now and then');
+  const back = [1, 2, 3, 4, 5, 6, 7].map(r => brain.templateOutreach({ ...base, round: r, since: r % 2 ? { lastDate: realDay(10) } : { replied: true } })).join(' ');
+  ok(!/silsile|pichhle|dekh nahi paaye|phir (se )?yaad|yaad dila raha|ek baar phir/i.test(back), 'never refers back to the earlier message: ' + back.slice(0, 200));
 });
 await t('old customers: sales from before the ERP count, so they are not introduced as new', async () => {
   const erp = await loadErp(rows()); erp.PARTY_HISTORY['Zz History Test'] = { s: [['2026-01-10', 30000, [['Lighter', 3, 10000]]], ['2026-02-10', 5000, [['Lighter', 1, 5000]]], ['2026-03-10', 5000, [['Lighter', 1, 5000]]]], p: [] };
