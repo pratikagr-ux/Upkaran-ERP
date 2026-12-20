@@ -57,13 +57,13 @@ export const DEFAULT_LIMITS = {
   payWeeklyFromDays: 30, payWeeklyGapDays: 7, payFrequentFromDays: 90, payFrequentGapDays: 2, afterPaymentDays: 15, chatQuietDays: 3,
   thankYou: 1, noteReplies: 1, standingOn: 1, thankOfferPct: 50, readScreenshots: 1, dispatchMsg: 1, receivedCheckDays: 2, polls: 1, albums: 1, waLabels: 1, catalog: 0, goodPayerSlow: 1, monthlyStatement: 0,
   lighterGapDays: 15, introGapDays: 30, cycleNudge: 1, leadReplies: 0, maxCards: 4, slowDays: 60,
-  maxPostsPerDay: 10, statusGapMinutes: 30, statusAnyTime: 1, listReadyHour: 18, autoApproveNext: 1, sendRefreshMinutes: 15,
+  maxPostsPerDay: 10, statusGapMinutes: 30, statusAnyTime: 1, pauseStopsStatus: 0, pauseStopsReplies: 1, listReadyHour: 18, autoApproveNext: 1, sendRefreshMinutes: 15,
 };
 // Hard ceilings: whatever is typed in the app, the agent never goes outside these.
 export const LIMIT_RANGES = {
   hoursStart: [8, 20], hoursEnd: [9, 21], maxNewPerDay: [1, 60], rampStart: [1, 60], rampStep: [0, 10], rampHoldDays: [0, 30], maxPerHour: [1, 12],
   gapSecondsMin: [45, 600], gapSecondsMax: [60, 1200], paymentGapDays: [1, 30], salesGapDays: [3, 90], salesEvery: [0, 20], salesSharePct: [0, 80],
-  minBalance: [0, 1000000], smallLeftover: [0, 100000], maxUnansweredPayment: [1, 20],
+  minBalance: [0, 1000000], smallLeftover: [0, 100000], maxUnansweredPayment: [1, 20], pauseStopsStatus: [0, 1], pauseStopsReplies: [0, 1],
   payWeeklyFromDays: [30, 365], payWeeklyGapDays: [3, 30], payFrequentFromDays: [45, 365], payFrequentGapDays: [1, 7], afterPaymentDays: [0, 45], chatQuietDays: [0, 14], thankYou: [0, 1], noteReplies: [0, 1], standingOn: [0, 1], thankOfferPct: [0, 100], readScreenshots: [0, 1], dispatchMsg: [0, 1], polls: [0, 1], albums: [0, 1], waLabels: [0, 1], catalog: [0, 1], receivedCheckDays: [0, 7], goodPayerSlow: [0, 1], monthlyStatement: [0, 1], lighterGapDays: [5, 60], introGapDays: [0, 120], cycleNudge: [0, 1], leadReplies: [0, 1], maxCards: [1, 8], slowDays: [30, 365], maxPostsPerDay: [0, 30], statusGapMinutes: [0, 240], salesCycleDays: [7, 180], statusAnyTime: [0, 1], listReadyHour: [12, 23], autoApproveNext: [0, 1], sendRefreshMinutes: [3, 120],
 };
 

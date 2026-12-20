@@ -64,6 +64,7 @@ const LIMIT_FIELDS = [
   ['maxCards', 'Product photos per reply', ''], ['slowDays', 'Slow stock: no sale or purchase for (days)', ''], ['leadReplies', 'Answer new numbers (not in parties, not in your phone)', '0 = only tell me (no reply) · 1 = namaste + photos without rates'], ['salesSharePct', 'Sales share of each day\'s messages (%)', '40 = 2 of every 5; unused slots go to payment'], ['minBalance', 'Skip balances below (₹)', ''], ['smallLeftover', 'Small old leftover (₹)', 'an old bill below this and under 10% of the balance doesn\'t make reminders faster'],
   ['maxUnansweredPayment', 'Stop after this many unanswered reminders', 'then it asks you to call'],
   ['maxPostsPerDay', 'Most Status posts a day', '0 turns Status posts off'], ['statusGapMinutes', 'Minutes between Status posts', '0 = everything due goes out together'], ['statusAnyTime', 'Post Status at any hour or day', '1 = always open, 0 = only in business hours'],
+  ['pauseStopsStatus', 'Pause also stops Status posts', '0 = no, Status posts keep going while messages are paused · 1 = yes'], ['pauseStopsReplies', 'Pause also stops automatic replies to customers', '1 = yes · 0 = replies (QR, account, bills…) keep going while reminders are paused'],
   ['autoApproveNext', 'A customer who joins an approved day is approved too', '1 = yes, 0 = it waits for your approval'],
   ['sendRefreshMinutes', 'Re-read payments before sending if data is older than (min)', 'smaller = fresher, more data use'],
 ];
@@ -104,6 +105,7 @@ const SETTING_GROUPS = [
   ['payment', 'Payment reminders', ['paymentGapDays', 'payWeeklyFromDays', 'payWeeklyGapDays', 'payFrequentFromDays', 'payFrequentGapDays', 'afterPaymentDays', 'chatQuietDays', 'minBalance', 'smallLeftover', 'maxUnansweredPayment', 'goodPayerSlow', 'standingOn', 'noteReplies', 'thankYou', 'thankOfferPct', 'readScreenshots', 'monthlyStatement']],
   ['sales', 'Sales follow-ups', ['salesGapDays', 'salesCycleDays', 'lighterGapDays', 'cycleNudge', 'introGapDays', 'maxCards', 'slowDays', 'leadReplies']],
   ['orders', 'Orders & dispatch', ['dispatchMsg', 'receivedCheckDays']],
+  ['pause', 'When paused', ['pauseStopsStatus', 'pauseStopsReplies']],
   ['status', 'Status posts', ['maxPostsPerDay', 'statusGapMinutes', 'statusAnyTime']],
   ['features', 'Polls, albums, labels, catalogue', ['polls', 'albums', 'waLabels', 'catalog']],
   ['contact', 'Payment details & alerts', []],

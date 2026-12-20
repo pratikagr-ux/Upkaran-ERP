@@ -75,7 +75,8 @@ export function createStanding({ erp, cfg, st = {}, todayYmd, thresholds = {} })
     const tone = stance === 'cooperative' || stance === 'light-sales' ? 'cooperative' : stance === 'recovery' ? (paceAge >= 60 ? 'firm' : 'normal') : 'normal';
     const replied = partyPhones(p).some(ph => lastIn[ph] && nowTs - lastIn[ph] < 30 * 86400000 + 43200000);
     let salesMode = stance === 'cooperative' ? 'push' : stance === 'light-sales' ? 'light' : stance === 'recovery' ? 'none' : stance === 'none' ? 'normal' : (bal > 0.5 ? 'none' : 'normal');
-    if (stance === 'recovery' && salesMode === 'none' && replied && !noReply) { salesMode = 'light'; why.push('replies to us, so a little sales stays'); }
+    if (stance === 'recovery' && salesMode === 'none' && replied && !noReply && broken === 0 && paceAge < 90) { salesMode = 'light'; why.push('replies to us, so a little sales stays'); }
+    else if (stance === 'recovery' && replied && (broken > 0 || paceAge >= 90)) why.push(broken > 0 ? 'replied but broke a payment promise: no sales until it is paid' : 'owes for 90+ days: no sales until it is paid');
     return { partyId: p.id, name: p.name, city: p.city || '', value, y1: Math.round(y1), habit, avgLate, bal: Math.round(bal), paceAge, oldest, nDelayed, overdue: Math.round(overdueAmt), unanswered, broken, kept, replied,
       stance, call, tone, salesMode, gapNow: stance === 'none' ? null : currentGap(paceAge, cfg), gapNew: stance === 'none' ? null : gapFor(stance, paceAge, cfg), reason: why.join(' · ') };
   }

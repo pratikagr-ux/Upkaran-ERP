@@ -56,8 +56,8 @@ export function canSendOutreach({ cand, now, cfg, st, planning = false }) {
 
 export function canReply({ phone, now, cfg, st, test = false }) {
   if (cfg.mode === 'off') return { ok: false, reason: 'agent is off' };
-  if (st.paused) return { ok: false, reason: 'paused by owner' };
-  if (st.appPaused) return { ok: false, reason: 'paused from the app' };
+  if (cfg.pauseStopsReplies !== 0 && st.paused) return { ok: false, reason: 'paused by owner' };              // Settings → When paused: does a pause also stop the automatic replies
+  if (cfg.pauseStopsReplies !== 0 && st.appPaused) return { ok: false, reason: 'paused from the app' };
   if (st.optouts.includes(phone)) return { ok: false, reason: 'customer opted out' };
   if (test) return { ok: true };
   if (!withinReplyHours(now, cfg)) return { ok: false, reason: 'outside reply hours' };
@@ -115,8 +115,8 @@ export const needsOwner = text => ESCALATE_RE.test(String(text || ''));
 // Status posts: a daily cap and a gap between posts. Business hours apply only if "any time" is switched off in Settings.
 export function canPostStatus({ now, cfg, st }) {
   if (cfg.mode === 'off') return { ok: false, reason: 'agent is off' };
-  if (st.paused) return { ok: false, reason: 'paused by owner' };
-  if (st.appPaused) return { ok: false, reason: 'paused from the app' };
+  if (cfg.pauseStopsStatus === 1 && st.paused) return { ok: false, reason: 'paused by owner' };               // Settings → When paused: by default Status posts keep going while messages are paused
+  if (cfg.pauseStopsStatus === 1 && st.appPaused) return { ok: false, reason: 'paused from the app' };
   if (!(cfg.maxPostsPerDay > 0)) return { ok: false, reason: 'status posts are turned off' };
   if (!cfg.statusAnyTime && !withinOutreachHours(now, cfg)) return { ok: false, reason: 'outside business hours' };
   const mine = (st.statusLog || []).filter(e => e.mode === cfg.mode);

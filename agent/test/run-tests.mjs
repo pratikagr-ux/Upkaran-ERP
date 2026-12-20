@@ -351,7 +351,7 @@ await t('status policy: hours, daily cap, gap, pause, off, and 0 turns posts off
   const c = cfgBase({ maxPostsPerDay: 2, statusGapMinutes: 30, statusAnyTime: 0 }), st = { paused: false, appPaused: false, statusLog: [] };
   ok(canPostStatus({ now: TUE_11, cfg: c, st }).ok);
   eq(canPostStatus({ now: Date.parse('2026-12-08T17:30:00Z'), cfg: c, st }).reason, 'outside business hours');
-  eq(canPostStatus({ now: TUE_11, cfg: c, st: { ...st, paused: true } }).reason, 'paused by owner'); eq(canPostStatus({ now: TUE_11, cfg: c, st: { ...st, appPaused: true } }).reason, 'paused from the app');
+  const pc = { ...c, pauseStopsStatus: 1 }; eq(canPostStatus({ now: TUE_11, cfg: pc, st: { ...st, paused: true } }).reason, 'paused by owner'); eq(canPostStatus({ now: TUE_11, cfg: pc, st: { ...st, appPaused: true } }).reason, 'paused from the app');
   eq(canPostStatus({ now: TUE_11, cfg: { ...c, mode: 'off' }, st }).reason, 'agent is off'); eq(canPostStatus({ now: TUE_11, cfg: { ...c, maxPostsPerDay: 0 }, st }).reason, 'status posts are turned off');
   eq(canPostStatus({ now: TUE_11, cfg: c, st: { ...st, statusLog: [{ ts: TUE_11 - 10 * 60000, mode: 'live' }] } }).reason, 'too soon after the last post');
   ok(canPostStatus({ now: TUE_11, cfg: c, st: { ...st, statusLog: [{ ts: TUE_11 - 40 * 60000, mode: 'live' }] } }).ok);
@@ -359,7 +359,7 @@ await t('status policy: hours, daily cap, gap, pause, off, and 0 turns posts off
   ok(canPostStatus({ now: TUE_11, cfg: c, st: { ...st, statusLog: [{ ts: TUE_11 - 10 * 60000, mode: 'shadow' }] } }).ok, 'shadow posts do not count against live');
   const any = { ...c, statusAnyTime: 1 };
   ok(canPostStatus({ now: Date.parse('2026-12-08T17:30:00Z'), cfg: any, st }).ok, 'any time: 11 pm is fine'); ok(canPostStatus({ now: Date.parse('2026-12-13T09:00:00Z'), cfg: any, st }).ok, 'any time: Sunday is fine');
-  eq(canPostStatus({ now: TUE_11, cfg: { ...any, maxPostsPerDay: 0 }, st }).reason, 'status posts are turned off'); eq(canPostStatus({ now: TUE_11, cfg: any, st: { ...st, paused: true } }).reason, 'paused by owner');
+  eq(canPostStatus({ now: TUE_11, cfg: { ...any, maxPostsPerDay: 0 }, st }).reason, 'status posts are turned off'); eq(canPostStatus({ now: TUE_11, cfg: { ...any, pauseStopsStatus: 1 }, st: { ...st, paused: true } }).reason, 'paused by owner');
   eq(canPostStatus({ now: TUE_11, cfg: any, st: { ...st, statusLog: [{ ts: TUE_11 - 10 * 60000, mode: 'live' }] } }).reason, 'too soon after the last post');
 });
 const fakePosts = (list = []) => { const db = { posts: list.map((p, i) => ({ id: i + 1, status: 'approved', caption: 'Naya stock aaya', image_url: 'https://img.example/p.jpg', audience: DEFAULT_AUDIENCE, ...p })), claimed: new Set(), finished: [] };
@@ -401,8 +401,8 @@ await t('status: the same post cannot be claimed twice (two agents, or a restart
   const { agent, transport } = await build({ cfg: cfgBase({ mode: 'live' }) }); const { db, cloud } = fakePosts([{}]); db.claimed.add(1);
   eq((await agent.tickStatus(cloud, async () => okImg())).action, 'claimed-elsewhere'); eq(transport.statuses.length, 0);
 });
-await t('status: nothing is posted while paused, outside hours (when hours are on), or with posts turned off', async () => {
-  for (const [cfg, mut] of [[{}, b => b.agent.applyCommand('pause')], [{ maxPostsPerDay: 0 }, null], [{ statusAnyTime: 0 }, b => { b.clock.t = Date.parse('2026-12-08T17:30:00Z'); }]]) {
+await t('status: nothing is posted while paused (when the pause covers Status), outside hours (when hours are on), or with posts turned off', async () => {
+  for (const [cfg, mut] of [[{ pauseStopsStatus: 1 }, b => b.agent.applyCommand('pause')], [{ maxPostsPerDay: 0 }, null], [{ statusAnyTime: 0 }, b => { b.clock.t = Date.parse('2026-12-08T17:30:00Z'); }]]) {
     const b = await build({ cfg: cfgBase({ mode: 'live', ...cfg }) }); if (mut) mut(b); const f = fakePosts([{}]); const r = await b.agent.tickStatus(f.cloud, async () => okImg()); eq(r.action, 'idle'); eq(b.transport.statuses.length, 0); eq(f.db.posts[0].status, 'approved');
   }
 });
@@ -1513,7 +1513,8 @@ await t('recovery / sales rules: a key buyer is chased gently (every 10 days) an
   ok(qs.length >= 3 && Math.round((Date.parse(qs[1]) - Date.parse(qs[0])) / 864e5) <= 2, 'small late payer: every 2 days at 90+');
   eq(placements(q, 'X', 'sales').length, 0, 'no sales for a small late payer');
   const rep = xSt({ log: [{ ts: Date.parse(TODAY + 'T05:00:00Z') - 5 * 864e5, phone: '919877777777', dir: 'in', text: 'dekhte hain' }] });
-  const r = await xProject(smallRows, rep, { standingOn: 1, afterPaymentDays: 0, chatQuietDays: 0 }); ok(placements(r, 'X', 'sales').length > 0, 'a customer who replies keeps a little sales');
+  const r = await xProject(xRows({ age: 70, payments: [] }), rep, { standingOn: 1, afterPaymentDays: 0, chatQuietDays: 0 }); ok(placements(r, 'X', 'sales').length > 0, 'a customer who replies keeps a little sales');
+  const r100 = await xProject(smallRows, rep, { standingOn: 1, afterPaymentDays: 0, chatQuietDays: 0 }); eq(placements(r100, 'X', 'sales').length, 0, 'but not when the money is 90+ days old, even if they reply');
 });
 
 await t('sales desk: enquiries are logged, converted when ordered, open then lost otherwise; what was asked for is suggested first; regulars get a next-order date', async () => {
@@ -1732,6 +1733,15 @@ await t('lighter customers are not pitched other products (no season line for an
   brain.setSalesBook(book);
   const cand = { kind: 'payment', partyId: 'A', name: 'Alpha', balance: 5000, overdueAmount: 5000, round: 0, bills: [{ date: realDay(40), remaining: 5000, daysSince: 40, overdue: 10 }] };
   ok(!/lakdi|stove|thand/i.test(brain.templateOutreach({ ...cand, lighter: true })), 'reminder to a lighter customer');
+});
+
+await t('pausing stops reminders and sales, but Status posts keep going unless Settings says the pause covers them', async () => {
+  const c = cfgBase(), paused = { ...baseSt(), paused: true }, fromApp = { ...baseSt(), appPaused: true };
+  ok(!canSendOutreach({ cand: { kind: 'payment', phone: '9811111111', balance: 5000, overdueAmount: 5000, bills: [] }, now: TUE_11, cfg: c, st: paused }).ok, 'messages stop');
+  ok(canPostStatus({ now: TUE_11, cfg: c, st: paused }).ok && canPostStatus({ now: TUE_11, cfg: c, st: fromApp }).ok, 'Status posts continue by default');
+  ok(!canPostStatus({ now: TUE_11, cfg: { ...c, pauseStopsStatus: 1 }, st: paused }).ok && !canPostStatus({ now: TUE_11, cfg: { ...c, pauseStopsStatus: 1 }, st: fromApp }).ok, 'setting: the pause covers Status posts');
+  ok(!canReply({ phone: '9811111111', now: TUE_11, cfg: c, st: paused }).ok, 'replies stop by default');
+  ok(canReply({ phone: '9811111111', now: TUE_11, cfg: { ...c, pauseStopsReplies: 0 }, st: paused }).ok, 'setting: replies keep going');
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

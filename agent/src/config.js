@@ -16,7 +16,7 @@ export function loadConfig(env = process.env) {
     gapSecondsMin: n(env.GAP_SECONDS_MIN, 90), gapSecondsMax: n(env.GAP_SECONDS_MAX, 240),
     salesEvery: n(env.SALES_EVERY, 4),                      // old direct mode only: every 4th new conversation is a sales check-in
     salesSharePct: n(env.SALES_SHARE_PCT, 40),             // calendar: this % of each day's messages are sales (P P S P S); unused slots go to the other side
-    statusAnyTime: n(env.STATUS_ANY_TIME, 1), maxPostsPerDay: n(env.MAX_POSTS_PER_DAY, 10), statusGapMinutes: n(env.STATUS_GAP_MINUTES, 30),     // Status posts: 0 per day turns them off
+    statusAnyTime: n(env.STATUS_ANY_TIME, 1), pauseStopsStatus: n(env.PAUSE_STOPS_STATUS, 0), pauseStopsReplies: n(env.PAUSE_STOPS_REPLIES, 1), maxPostsPerDay: n(env.MAX_POSTS_PER_DAY, 10), statusGapMinutes: n(env.STATUS_GAP_MINUTES, 30),     // Status posts: 0 per day turns them off
     dayPlan: env.DAY_PLAN !== '0',                           // 1 = build a daily list you approve; 0 = old behaviour (send straight from the ranked list)
     listReadyHour: n(env.LIST_READY_HOUR, 18), autoApproveNext: n(env.AUTO_APPROVE_NEXT, 1), sendRefreshMinutes: n(env.SEND_REFRESH_MINUTES, 15),
     paymentGapDays: n(env.PAYMENT_GAP_DAYS, 15), salesGapDays: n(env.SALES_GAP_DAYS, 21), salesCycleDays: n(env.SALES_CYCLE_DAYS, 30),
