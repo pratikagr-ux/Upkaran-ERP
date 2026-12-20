@@ -1953,6 +1953,10 @@ export const state = {
   // cluttering the board right now (e.g. a discontinued line they're not
   // reordering). Toggled back on from the same card's "Hidden (n)" sub-view.
   dashboardHiddenOOS: [],
+  // Books check findings the owner has looked at and marked as fine
+  booksIgnored: [],
+  // Payment screenshots parties sent on WhatsApp (written by the agent), used to name bank statement lines
+  paymentProofs: [],
   // Party ids permanently excluded from the Sales Follow-up module's queue
   // (request #2's "Hide" action) — distinct from the date-based snooze
   // (an open followups entry with a future followUpDate), which just skips
@@ -2056,6 +2060,7 @@ export const save = {
   stockReconciliations: mk('data:stockReconciliations', () => state.stockReconciliations),
   users:            mk('data:users',            () => state.users),
   dashboardHiddenOOS: mk('data:dashboardHiddenOOS', () => state.dashboardHiddenOOS),
+  booksIgnored: mk('data:booksIgnored', () => state.booksIgnored),
   salesFollowupHidden: mk('data:salesFollowupHidden', () => state.salesFollowupHidden),
   waGroups:         mk('data:waGroups',         () => state.waGroups),
   supplierReconciliations: mk('data:supplierReconciliations', () => state.supplierReconciliations),
@@ -2239,7 +2244,7 @@ const STORAGE_KEY_TO_STATE = {
   'data:cityOrder':'cityOrder', 'data:repairExpenses':'repairExpenses',
   'data:stockAdjustments':'stockAdjustments', 'data:users':'users',
   'data:stockReconciliations':'stockReconciliations',
-  'data:dashboardHiddenOOS':'dashboardHiddenOOS', 'data:salesFollowupHidden':'salesFollowupHidden',
+  'data:dashboardHiddenOOS':'dashboardHiddenOOS', 'data:booksIgnored':'booksIgnored', 'data:paymentProofs':'paymentProofs', 'data:salesFollowupHidden':'salesFollowupHidden',
   'data:waGroups':'waGroups', 'data:hiddenCategories':'hiddenCategories',
   'data:supplierReconciliations':'supplierReconciliations',
   'data:sourcingVendors':'sourcingVendors', 'data:sourcingProducts':'sourcingProducts',
@@ -2354,6 +2359,10 @@ export async function loadAll() {
     if (users)            state.users             = users;
     if (stockReconciliations) state.stockReconciliations = stockReconciliations;
     if (dashboardHiddenOOS) state.dashboardHiddenOOS = dashboardHiddenOOS;
+    const booksIgnored = await DB.get('data:booksIgnored');
+    if (booksIgnored) state.booksIgnored = booksIgnored;
+    const paymentProofs = await DB.get('data:paymentProofs');
+    if (paymentProofs) state.paymentProofs = paymentProofs;
     if (salesFollowupHidden) state.salesFollowupHidden = salesFollowupHidden;
     if (waGroups)         state.waGroups          = waGroups;
     if (hiddenCategories) state.hiddenCategories  = hiddenCategories;

@@ -11,6 +11,12 @@ import { daysBetween } from './time.js';
 const addDays = (ymd, n) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
 const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor((s.length - 1) / 2)] : null; };
 
+// the imported pre-ERP sales of a party, shaped like ERP sales
+export function oldSales(erp, p) {
+  return [p.name, ...(p.mergedNames || [])].flatMap(n => (erp.PARTY_HISTORY?.[n]?.s || [])).filter(s => s[1] > 0)
+    .map(([date, total, items]) => ({ date, total, items: (items || []).map(x => Array.isArray(x) ? { itemName: x[0], qty: x[1], rate: x[2], amount: x[1] * x[2] } : { itemName: String(x) }) }));
+}
+
 export function createSalesBook({ erp, cfg, sales, todayYmd, enquiries = [] }) {
   const S = erp.state, T = { ...DEFAULT_SALES_TEMPLATES, ...(sales?.templates || {}) };
   const catCfg = sales?.categories || [], seasons = sales?.seasons || [], lighterIds = new Set(sales?.lighterIds || []);
@@ -69,17 +75,24 @@ export function createSalesBook({ erp, cfg, sales, todayYmd, enquiries = [] }) {
     }
     return '';
   };
+  // sales from before the ERP (the imported history): the same purchases, so an old customer is never "new"
+  const loose = n => String(n || '').toLowerCase().replace(/\baj\b|brass top/g, ' ').replace(/[^a-z0-9.]+/g, '');
+  const byLoose = new Map(); for (const [n, it] of byName) if (!byLoose.has(loose(n))) byLoose.set(loose(n), it);
+  const guessCat = n => /lighter/i.test(n) ? 'Lighter' : /lakdi/i.test(n) ? 'Lakdi Chulha' : /infrared/i.test(n) ? 'Infrared' : /^\s*\d\s*b\b/i.test(n) ? 'Gas Stove' : null;
   const profiles = new Map();
   function profile(p) {
     if (profiles.has(p.id)) return profiles.get(p.id);
     const bills = erp.getPartyBills(p).filter(b => b.date >= '2000');
-    const dates = [...new Set(bills.map(b => b.date))].sort();
+    const billDates = bills.map(b => b.date);
     const catValue = {}, catLast = {}, bought = new Set(), lastRate = {}, itemDates = {};
     let lastItem = '', lastDate = '';
-    for (const s of S.sales || []) {
-      if (s.partyId !== p.id || s.type === 'return') continue;
+    const own = (S.sales || []).filter(s => s.partyId === p.id && s.type !== 'return');
+    const seen = new Set(own.map(s => s.date + '|' + Math.round(s.total)));                 // the first ERP days overlap the import
+    const old = oldSales(erp, p).filter(s => !seen.has(s.date + '|' + Math.round(s.total)));
+    for (const s of [...old, ...own]) {
       for (const l of s.items || []) {
-        const it = lineItem(l); if (!it) continue;
+        const it = lineItem(l) || byLoose.get(loose(l.itemName));
+        if (!it) { const c = guessCat(l.itemName || ''); if (c) { catValue[c] = (catValue[c] || 0) + (+l.amount || 1); if (!catLast[c] || s.date > catLast[c]) catLast[c] = s.date; } continue; }
         bought.add(it.id); catValue[it.cat] = (catValue[it.cat] || 0) + (+l.amount || (+l.qty || 1) * (+l.rate || 0));
         if (!catLast[it.cat] || s.date > catLast[it.cat]) catLast[it.cat] = s.date;
         (itemDates[it.id] ||= new Set()).add(s.date);
@@ -91,10 +104,11 @@ export function createSalesBook({ erp, cfg, sales, todayYmd, enquiries = [] }) {
       const it = byName.get(part.replace(/[×x]\s*\d+\s*$/i, '').trim().toLowerCase()); if (it) { bought.add(it.id); catValue[it.cat] = (catValue[it.cat] || 0) + 1; }
     }
     const total = Object.values(catValue).reduce((a, b) => a + b, 0);
+    const dates = [...new Set([...billDates, ...old.map(s => s.date), ...own.map(s => s.date)])].sort();
     const recent = dates.filter(d => d >= addDays(todayYmd, -365)), gaps = recent.slice(1).map((d, i) => daysBetween(recent[i], d)).filter(g => g > 0);
     const last = dates.at(-1) || null, yearAgo = addDays(todayYmd, -365);
     const pr = {
-      value365: bills.filter(b => b.date >= yearAgo).reduce((a, b) => a + (+(b.orig ?? b.total) || 0), 0),
+      value365: [...old, ...own].filter(s => s.date >= yearAgo).reduce((a, s) => a + (+s.total || 0), 0),
       last, count: dates.length, lastItem: lastItem || oldBillItem(bills, last),
       cats: Object.entries(catValue).sort((a, b) => b[1] - a[1]).map(([c]) => c), bought, lastRate,
       lighter: lighterIds.has(p.id) || (total > 0 && (catValue.Lighter || 0) / total > 0.5),
@@ -108,6 +122,8 @@ export function createSalesBook({ erp, cfg, sales, todayYmd, enquiries = [] }) {
       asked: enquiries.filter(e => e.partyId === p.id && e.ymd >= addDays(todayYmd, -60)).sort((a, b) => b.ts - a.ts),
       cycle: gaps.length >= 2 ? median(gaps) : null,
       regular: dates.length >= 3 && !!last && daysBetween(last, todayYmd) <= 90,
+      // worth showing new products to: buys often or buys a lot (the last year)
+      good: recent.length >= 3 || [...old, ...own].filter(s => s.date >= yearAgo).reduce((a, s) => a + (+s.total || 0), 0) >= 26000,
     };
     profiles.set(p.id, pr); return pr;
   }

@@ -20,6 +20,7 @@ import { C, fmt, fmtD, today, uid, ACCOUNTS, ACC_MAP, TXN_CATEGORIES, PAYEE_ITEM
 import { state, save } from './store.js';
 import { Btn, Badge, Modal, useToast, useIsMobile } from './App.jsx';
 import { parseCSV, detectLayout, extractRows, orderAndCheck, assignKeys, findDuplicates, buildHistoryIndex, suggestFor, buildEntries, normDesc } from './bankStatement.js';
+import { matchProofs } from './paymentProofs.mjs';
 import { pdfItemsToAoa, pdfStatementMeta, readPdfPages } from './pdfStatement.js';
 
 const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
@@ -129,9 +130,14 @@ export default function BankImportModal({ onClose, onDone }) {
     const keyed = assignKeys(checked.rows, acc);
     const dupes = findDuplicates(keyed, acc, state.txns);
     const idx = buildHistoryIndex(state.txns);
+    const proofs = matchProofs(keyed, state.paymentProofs);    // names from payment screenshots on WhatsApp
+    const isCustomer = id => state.parties.some(p => p.id === id && (p.type === 'customer' || p.type === 'both'));
     setRows(keyed.map((r, i) => {
-      const sug = suggestFor({ ...r, accountId: acc }, idx);
-      return { ...r, id: i, accountId: acc, skip: !!dupes[r.key], dupe: dupes[r.key] || null, cat: '', partyId: '', partyText: '', payee: '', toAcc: '', note: r.desc.slice(0, 160), sug: sug && (sug.cat === 'transfer' ? sug.toAcc : true) ? sug : null, posted: false, catManual: false };
+      const m = proofs[r.key];
+      const proof = m && { ...m, choices: m.choices.filter(c => isCustomer(c.partyId)) };
+      const named = proof && proof.partyId && isCustomer(proof.partyId) ? { cat: 'party_receipt', partyId: proof.partyId, partyName: proof.partyName, proof: proof.note, sure: proof.level === 'sure' } : null;
+      const sug = named || suggestFor({ ...r, accountId: acc }, idx);
+      return { ...r, id: i, accountId: acc, proof: proof && !named && proof.choices.length ? proof : null, skip: !!dupes[r.key], dupe: dupes[r.key] || null, cat: '', partyId: '', partyText: '', payee: '', toAcc: '', note: r.desc.slice(0, 160), sug: sug && (sug.cat === 'transfer' ? sug.toAcc : true) ? sug : null, posted: false, catManual: false };
     }));
     setMeta({ order: checked.order, checked: checked.balanceChecked, bad: checked.balanceBad });
     setSel(new Set()); setFilter('all');
@@ -455,7 +461,8 @@ export default function BankImportModal({ onClose, onDone }) {
                         <option value="">— choose —</option>{catOptions(r).map(x => <option key={x.id} value={x.id}>{x.icon} {x.label}</option>)}</select>
                       {r.cat === 'transfer' && <select value={r.toAcc} onChange={e => patchRows(new Set([r.id]), () => ({ toAcc: e.target.value }))} style={{ ...inp, padding: '5px', marginTop: 4, borderColor: r.toAcc ? C.bdr : C.amber }}>
                         <option value="">{dirRow === 'out' ? 'To account…' : 'From account…'}</option>{ACCOUNTS.filter(a => a.id !== accountId).map(a => <option key={a.id} value={a.id}>{a.label}</option>)}</select>}
-                      {!r.cat && r.sug && !r.skip && <div style={{ fontSize: 10, marginTop: 2, color: C.blue }}>💡 {catById[r.sug.cat]?.label}{r.sug.partyName ? ' · ' + r.sug.partyName : ''} <button onClick={() => applySuggestion(r)} style={{ border: `1px solid ${C.blue}`, background: '#fff', color: C.blue, borderRadius: 10, padding: '0 7px', fontSize: 10, cursor: 'pointer', fontFamily: 'inherit' }}>use</button></div>}
+                      {!r.cat && r.sug && !r.skip && <div style={{ fontSize: 10, marginTop: 2, color: C.blue }}>{r.sug.proof ? '📎' : '💡'} {catById[r.sug.cat]?.label}{r.sug.partyName ? ' · ' + r.sug.partyName : ''} <button onClick={() => applySuggestion(r)} style={{ border: `1px solid ${C.blue}`, background: '#fff', color: C.blue, borderRadius: 10, padding: '0 7px', fontSize: 10, cursor: 'pointer', fontFamily: 'inherit' }}>use</button>{r.sug.proof && <div style={{ color: r.sug.sure ? C.green : C.amber }}>{r.sug.proof}{r.sug.sure ? '' : ' (please check)'}</div>}</div>}
+                      {!r.cat && r.proof && !r.sug?.proof && !r.skip && <div style={{ fontSize: 10, marginTop: 2, color: C.sub }}>📎 {r.proof.note}: {r.proof.choices.map(c => <button key={c.partyId} onClick={() => patchRows(new Set([r.id]), () => suggestionPatch({ ...r, sug: { cat: 'party_receipt', partyId: c.partyId, partyName: c.partyName } }))} style={{ border: `1px solid ${C.bdr}`, background: '#fff', color: C.blue, borderRadius: 10, padding: '0 7px', margin: '2px 4px 0 0', fontSize: 10, cursor: 'pointer', fontFamily: 'inherit' }}>{c.partyName}</button>)}</div>}
                       {reversed && <div style={{ fontSize: 10, color: C.amber, marginTop: 2 }}>↩ booked as a reversal / refund</div>}
                       {err && <div style={{ fontSize: 10, color: C.red, marginTop: 2 }}>{err}</div>}
                     </>}

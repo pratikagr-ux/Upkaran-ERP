@@ -45,7 +45,7 @@ export function canSendOutreach({ cand, now, cfg, st, planning = false }) {
   }
   const last = (st.lastOut[cand.phone] || {})[cand.kind];
   // calendar items already follow the staged pace (15 days → weekly → every 2 days); the floor here is the fastest stage
-  const gap = cand.kind === 'payment' ? (cand.planned ? Math.min(cfg.paymentGapDays, cfg.payFrequentGapDays ?? cfg.paymentGapDays) : cfg.paymentGapDays) : cfg.salesGapDays;
+  const gap = cand.kind === 'payment' ? (cand.planned ? Math.min(cfg.paymentGapDays, cfg.payFrequentGapDays ?? cfg.paymentGapDays) : cfg.paymentGapDays) : cand.photoNudge ? cfg.photoGapDays : cfg.salesGapDays;
   if (!scheduled && last && daysBetween(ist(last).ymd, today) < gap) return { ok: false, reason: `contacted ${cand.kind === 'payment' ? 'about payment' : 'about sales'} recently` };
   // never pitch a sale to someone we are chasing for money, and don't pile a sales message onto a payment one
   const lastAny = st.lastOut[cand.phone] || {};

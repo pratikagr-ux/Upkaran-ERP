@@ -11,6 +11,7 @@ import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { C, fmt, fmtL, fmtD, today, uid, ROUTES, ACCOUNTS, ACC_MAP, TXN_CATEGORIES, HISTORICAL_EXPENSES, TAG_COLORS, APP_VERSION, PAYEE_ITEM_DEFAULTS } from './constants.js';
 import { DB } from './db.js';
+import { BooksCheck } from './BooksCheck.jsx';
 import { startBackups, runBackup, listBackups, loadBackup, compareWithCurrent, restoreMissing, restoreReplace, downloadBackupFile, downloadLocalCopy, labelFor } from './backup.js';
 import { supabase } from './supabaseClient.js';
 import SourcingModule from './Sourcing.jsx';
@@ -2628,6 +2629,7 @@ function SaleEntry({onSaved,mode='sale'}){
   const doSave=async()=>{
     if(!partyId)return toast('Select a party','error');
     if(!lines.length)return toast('Add at least one item','error');
+    if(!date)return toast('Enter the date','error');
     if(!confirmCreditRisk(sel))return;
     setSaving(true);
     const allItems=[...lines,...freightLine].map(l=>({itemId:l.itemId,itemName:l.itemName,customerName:l.customerName,dispatchName:l.dispatchName,qty:l.qty,rate:l.rate,amount:l.qty*l.rate,warranty:l.warranty,bundledJaali:l.bundledJaali}));
@@ -3306,6 +3308,7 @@ function EditSaleModal({sale,onClose,onSaved}){
   const editLine=(i,k,v)=>setLines(p=>p.map((l,j)=>j!==i?l:{...l,[k]:k==='qty'||k==='rate'?Number(v)||0:v}));
   const doSave=()=>{
     if(!lines.length)return toast('Add at least one item','error');
+    if(!date)return toast('Enter the date','error');
     const updated={...sale,date,partyId,partyName:selParty?.name||sale.partyName,transport,bilty,freightMode:fMode,freightAmt:Number(fAmt)||0,creditDays:credit,items:lines.map(l=>({itemId:l.itemId,itemName:l.itemName,customerName:l.customerName,dispatchName:l.dispatchName,qty:l.qty,rate:l.rate,amount:l.qty*l.rate,bundledJaali:l.bundledJaali})),total,updatedAt:new Date().toISOString()};
     state.sales=state.sales.map(s=>s.id===sale.id?updated:s);save.sales();
     const oldQty={},newQty={};
@@ -3461,6 +3464,7 @@ function EditOrderModal({order,onClose,onSaved}){
   const editLine=(i,k,v)=>setLines(p=>p.map((l,j)=>j!==i?l:{...l,[k]:k==='qty'||k==='rate'?Number(v)||0:v}));
   const doSave=()=>{
     if(!lines.length)return toast('Add at least one item','error');
+    if(!date)return toast('Enter the date','error');
     const finalItems=lines.map(l=>{
       if(!l.changed)return{itemId:l.itemId,itemName:l.itemName,customerName:l.customerName,dispatchName:l.dispatchName,qty:l.qty,rate:l.rate,amount:l.qty*l.rate,bundledJaali:l.bundledJaali,availability:l.availability,linkedPoId:l.linkedPoId};
       const it=state.items.find(x=>x.id===l.itemId);
@@ -3634,6 +3638,7 @@ function SalesReturnModal({sale,initialParty,initialDate,onClose,onSaved}){
   const doSave=()=>{
     if(!party)return toast('Select a party','error');
     if(!selected.length)return toast('Select at least one item','error');
+    if(!date)return toast('Enter the date','error');
     const ret={id:uid('RET'),type:'return',date,partyId:party.id,partyName:party.name,refSaleId:sale?.id||null,
       reason:[reason,...selected.filter(l=>l.destination==='damaged'&&l.damageNote.trim()).map(l=>(l.customerName||l.itemName)+': '+l.damageNote.trim())].filter(Boolean).join(' · '),
       items:selected.map(l=>({itemId:l.itemId,itemName:l.itemName,customerName:l.customerName||l.itemName,qty:-(Number(l.returnQty)||0),rate:Number(l.rate)||0,amount:-(Number(l.returnQty)||0)*(Number(l.rate)||0),destination:l.destination,damageNote:l.destination==='damaged'?l.damageNote.trim():undefined})),
@@ -6747,6 +6752,7 @@ function EditTxnModal({txn,onClose,onSaved}) {
   const doSave=()=>{
     const amt=parseFloat(amount);
     if(!amt||amt<=0) return toast('Enter a valid amount','error');
+    if(!date)return toast('Enter the date','error');
     const signedAmt = catMeta.dir==='contra' ? amt : (dir===catMeta.dir?amt:-amt);
     let savedType=txn.type, savedCategory=txn.category, savedSource=txn.source;
     if(!lockCategory){
@@ -7109,6 +7115,7 @@ function AccountsModule() {
   const doSave = () => {
     const amtRaw=parseFloat(amount)||0;
     if(!canSave) return toast('Enter a valid amount or discount','error');
+    if(!date) return toast('Enter the date','error');
     if(!categoryId){ toast('Choose a category','error'); foc('acct-category'); return; }
     if(isTransfer&&account===toAccount) return toast('From and To must differ','error');
     // A party-type category (supplier/customer/transporter payment) with text
@@ -8144,6 +8151,7 @@ function Dashboard({navigate,reviewOrder,setReviewOrder,doneSale,setDoneSale}){
       </div>
       {!mobile&&quickActionsBlock}
     </div>
+    {role==='owner'&&<BooksCheck/>}
     {/* Request #98: exactly 4 top tiles, in this order — Sales This Month,
         Profit This Month, Net of Business Expenses, Pending Sale Orders
         (count, clickable). Profit/Net stay owner-only, consistent with
@@ -10588,6 +10596,7 @@ function PurchaseEntry({onSaved}){
   const doSave=()=>{
     if(!partyId)return toast('Select a supplier','error');
     if(!lines.length)return toast('Add at least one item','error');
+    if(!date)return toast('Enter the date','error');
     if(restoreOnly&&!requireOwner(toast))return;
     setSaving(true);
     const id=uid('PUR');
@@ -11079,6 +11088,7 @@ function PurchaseReturnModal({purchase,onClose,onSaved}){
   const doSave=()=>{
     if(!party)return toast('Select a supplier','error');
     if(!selected.length)return toast('Select at least one item','error');
+    if(!date)return toast('Enter the date','error');
     const ret={id:uid('PUR'),type:'return',date,bookedDate:date,receivedDate:date,partyId:party.id,partyName:party.name,refPurchaseId:purchase?.id||null,reason,
       items:selected.map(l=>({itemId:l.itemId,itemName:l.itemName,customerName:l.supplierName||l.itemName,supplierName:l.supplierName||l.itemName,qty:-(Number(l.returnQty)||0),rate:Number(l.rate)||0,amount:-(Number(l.returnQty)||0)*(Number(l.rate)||0)})),
       total:-returnAmt,createdAt:new Date().toISOString()};

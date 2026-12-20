@@ -7,7 +7,7 @@ import { inr, fmtDate } from './plan.js';
 import { ist } from './time.js';
 import { parsePromise } from './promise.js';
 import { STARTER_RULES, matchAllRules, fillTemplate, ATTACH_ACTIONS } from '../../src/agentRules.mjs';
-import { PAYMENT_VARIANTS, FIRM_VARIANTS, RIGOROUS, rigorousStep, SALES_VARIANTS, PAY_HINT, PROMISE_VARIANT, STATEMENT_VARIANT, fill, ageText, ageWords } from './variants.js';
+import { composePayment, pendingDays, SALES_VARIANTS, PROMISE_VARIANT, STATEMENT_VARIANT, PAY_HINT, fill, ageText, ageWords } from './variants.js';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -88,31 +88,25 @@ export function createBrain({ cfg, erp, client = null }) {
     return !round ? E.applyTemplate('followup', { partyName: cand.name, lastItem: cand.lastItem || 'maal', lastDate: cand.lastSaleDate ? fmtDate(cand.lastSaleDate) : '' })
       : fill(SALES_VARIANTS[(round - 1) % SALES_VARIANTS.length], { partyName: cand.name, lastItem: cand.lastItem || 'pichhle maal' });
   }
-  // your lines from your last edit for this customer go in after the greeting, with today's figures
   function paymentText(cand) {
-    const text = paymentBase(cand);
-    if (!cand.ownLines || !cand.ownLines.length || cand.statement) return text;
-    const oldest = Math.max(0, ...cand.bills.filter(b => b.date >= '2000').map(b => b.daysSince));
-    const own = cand.ownLines.map(l => fill(l, { amount: inr(cand.balance), overdue: inr(cand.overdueAmount), partyName: cand.name, ageText: ageText(oldest) }));
-    const lines = text.split('\n'), at = /^(namaste|namaskar|bhaiya|ji|dhanyawad)/i.test(lines[0] || '') ? 1 : 0;
-    return [...lines.slice(0, at), ...own, ...lines.slice(at)].join('\n');
-  }
-  function paymentBase(cand) {
     const round = cand.round || 0;
-    {
-      const shown = cand.bills.slice(0, 8), more = cand.bills.length - shown.length;
-      const lines = shown.map(b => b.date < '2000' ? `• Purana baaki — ${inr(b.remaining)}` : `• ${fmtDate(b.date)} — ${inr(b.remaining)} (${b.daysSince} din)`).join('\n') + (more > 0 ? `\n• aur ${more} bill` : '');
-      const hint = payInfo.qrUrl || payInfo.account ? PAY_HINT : '';
-      if (cand.statement) return fill(STATEMENT_VARIANT, { partyName: cand.name, amount: inr(cand.balance), bills: lines, month: MONTHS[+cand.statement.slice(5, 7) - 1] || '' });
-      if (cand.promised) return fill(PROMISE_VARIANT, { partyName: cand.name, amount: inr(cand.balance), bills: lines, promiseDate: fmtDate(cand.promised), payHint: hint });
-      // the party's name above the bill list reads "Pending Bills" instead (also in a template saved earlier)
-      if (!round && cand.tone !== 'firm') return E.applyTemplate('payment', { partyName: cand.name, amount: inr(cand.balance), invoiceDetails: lines }).split('\n').map(l => l.trim() === `*${cand.name}*` ? '*Pending Bills*' : l).join('\n');
-      const oldest = Math.max(0, ...cand.bills.filter(b => b.date >= '2000').map(b => b.daysSince));
-      const vars = { partyName: cand.name, amount: inr(cand.balance), bills: lines, oldest, ageText: ageText(oldest), age: ageWords(oldest), payHint: hint };
-      if (!cand.tone && cand.stage === 'frequent') return fill(RIGOROUS[rigorousStep(cand.frRound || 0)], vars);   // 90+ days: a series that builds up
-      const pool = cand.tone === 'firm' ? FIRM_VARIANTS : cand.tone === 'gentle' ? PAYMENT_VARIANTS.early : PAYMENT_VARIANTS[cand.stage] || PAYMENT_VARIANTS.early;
-      return fill(pool[Math.max(0, round - 1) % pool.length], vars);
-    }
+    const shown = cand.bills.slice(0, 8), more = cand.bills.length - shown.length;
+    const lines = shown.map(b => b.date < '2000' ? `• Purana baaki — ${inr(b.remaining)}` : `• ${fmtDate(b.date)} — ${inr(b.remaining)} (${b.daysSince} din)`).join('\n') + (more > 0 ? `\n• aur ${more} bill` : '');
+    const hint = payInfo.qrUrl || payInfo.account ? PAY_HINT : '';
+    if (cand.statement) return fill(STATEMENT_VARIANT, { partyName: cand.name, amount: inr(cand.balance), bills: lines, month: MONTHS[+cand.statement.slice(5, 7) - 1] || '' });
+    if (cand.promised) return fill(PROMISE_VARIANT, { partyName: cand.name, amount: inr(cand.balance), bills: lines, promiseDate: fmtDate(cand.promised), payHint: hint });
+    // the first reminder is your own ERP template, unless you have set a tone or typed lines for this customer
+    // (the party's name above the bill list reads "Pending Bills" instead, also in a template saved earlier)
+    if (!round && cand.tone !== 'firm' && !(cand.ownLines || []).length) return E.applyTemplate('payment', { partyName: cand.name, amount: inr(cand.balance), invoiceDetails: lines }).split('\n').map(l => l.trim() === `*${cand.name}*` ? '*Pending Bills*' : l).join('\n');
+    const oldest = Math.max(0, ...cand.bills.filter(b => b.date >= '2000').map(b => b.daysSince));
+    const since = cand.since || {};
+    const pending = pendingDays(cand.bills);
+    const vars = { partyName: cand.name, amount: inr(cand.balance), overdue: inr(cand.overdueAmount), oldest, pendingDays: pending, age: ageWords(pending || 0), ageText: ageText(pending || 0),
+      paid: since.paid ? inr(since.paid) : '', lastDate: since.lastDate ? fmtDate(since.lastDate) : '', promiseDate: since.missed ? fmtDate(since.missed) : '' };
+    const msg = composePayment(cand, vars);
+    // the bill list goes with every other reminder, so two in a row don't look the same
+    const list = round % 2 === 0 ? ['', '*Pending Bills*', lines] : [];
+    return ['Namaste Bhaiya 🙏', ...msg.lines, ...list].join('\n') + (list.length ? hint : '');
   }
 
   async function composeOutreach(cand) {

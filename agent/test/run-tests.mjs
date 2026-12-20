@@ -6,7 +6,7 @@ import { createAgent } from '../src/agent.js';
 import { isPostDue } from '../src/cloud.js';
 import { project, addDays } from '../src/calendar.js';
 import { createSalesBook } from '../src/sales.js';
-import { PAYMENT_VARIANTS, ageText } from '../src/variants.js';
+import { PAY_LINES, HARSH, ageText } from '../src/variants.js';
 import { createBrain } from '../src/brain.js';
 import { createFakeTransport } from '../src/transport/fake.js';
 import { sentTodayCount, canPostStatus, dailyLimit, canSendOutreach, canReply, checkDraft, isStopRequest, needsOwner, withinOutreachHours, amountsIn } from '../src/policy.js';
@@ -27,7 +27,7 @@ const realDay = off => new Date(Date.now() - off * 86400000).toISOString().slice
 const TUE_11 = Date.parse('2026-12-08T05:30:00Z');
 // the older tests were written for a flat 4-day payment gap; the staged pace (15 days → weekly → 3 a week) has its own tests below
 const OLD_PACE = { paymentGapDays: 4, maxUnansweredPayment: 3, payWeeklyFromDays: 5000, payFrequentFromDays: 6000, afterPaymentDays: 0, chatQuietDays: 0, thankYou: 0, goodPayerSlow: 0, monthlyStatement: 0, introGapDays: 0, leadReplies: 0 };
-const cfgBase = (over = {}) => ({ ...loadConfig({}), dayPlan: false, standingOn: 0, mode: 'live', ownerPhone: '919000000001', model: 'x', apiKey: '', ...OLD_PACE, ...over });
+const cfgBase = (over = {}) => ({ ...loadConfig({}), dayPlan: false, standingOn: 0, booksReport: 0, photoFill: 0, mode: 'live', ownerPhone: '919000000001', model: 'x', apiKey: '', ...OLD_PACE, ...over });
 
 const rows = () => ({
   'data:parties': [
@@ -806,10 +806,11 @@ await t('message variety: first = your ERP template, later ones rotate by stage 
   const first = b.brain.templateOutreach({ ...base, round: 0 }); ok(/outstanding balance/.test(first), 'ERP template');
   const texts = [1, 2, 3, 4, 5].map(r => b.brain.templateOutreach({ ...base, round: r, frRound: r - 1, stage: 'frequent' }));   // the 90+ day series: each message a step further
   for (let i = 1; i < texts.length; i++) ok(texts[i] !== texts[i - 1], 'differs from the previous one');
-  ok(texts.every(x => !/Pratik, Upkaran/.test(x)), 'no sign-off for existing customers'); ok(/Funds ki zaroorat hai/.test(texts[0]) && /\*Pending Bills\*\n• /.test(texts[0]) && !/Bhaiya 10,000/.test(texts[0]), texts[0]);
-  ok(/kam se kam aadha/.test(texts[1]) && /ek date bata dijiye/.test(texts[2]) && /4 mahine ho gaye hain|3 mahine ho gaye hain/.test(texts[3]), 'ask for something smaller each time, then a date, then today');
+  ok(texts.every(x => !/Pratik, Upkaran/.test(x)), 'no sign-off for existing customers'); ok(texts.every(x => !HARSH.test(x) && /₹10,000/.test(x)), texts.join('\n---\n'));
+  ok(/\*Pending Bills\*\n• /.test(texts[1]) && !/Pending Bills/.test(texts[0]), 'the bill list goes with every other one');
+  const again = b.brain.templateOutreach({ ...base, round: 1, stage: 'frequent', recent: [texts[0]] }); ok(again !== texts[0], 'what was sent last time is not sent again');
   for (const x of [...texts, ...[1, 2].map(r => b.brain.templateOutreach({ ...base, round: r, stage: 'weekly' }))]) ok(checkDraft(x, base).ok, 'passes the safety check: ' + x);
-  await withPayInfo(b); ok(/QR/.test(b.brain.templateOutreach({ ...base, round: 1, stage: 'early' })), 'hint about QR once payment details are saved');
+  await withPayInfo(b); ok(/QR/.test(b.brain.templateOutreach({ ...base, round: 2, stage: 'early' })), 'hint about QR once payment details are saved');
 });
 await t('policy: calendar reminders may follow the faster pace (2 days), other sends keep the normal gap', async () => {
   const c = cfgBase(NEW_PACE), st = { ...baseSt(), lastOut: { '919811111111': { payment: TUE_11 - 2 * 864e5 } } };
@@ -1041,7 +1042,7 @@ await t('90+ day reminder says how old the bill really is: 1 saal / 6 mahine / 3
   eq([394, 800, 200, 95, 61, 45].map(ageText), ['1 saal se zyada', '2 saal se zyada', '6 mahine se zyada', '3 mahine se zyada', '2 mahine se zyada', '45 din se']);
   const b = await fetchStub(() => sBuild()); const d = b.agent.calendar.view.days.flatMap(x => x.items).find(i => i.partyId === 'D' && i.kind === 'payment');
   const txt = b.brain.templateOutreach({ ...d.cand, stage: 'frequent', round: 4, frRound: 3, bills: [{ date: '2025-11-12', remaining: 2350, daysSince: 394, overdue: 364 }] });
-  ok(/1 saal ho gaye hain/.test(txt), txt);
+  ok(/\(394 din\)/.test(txt), 'the bill list says how old: ' + txt);
 });
 // ── replies: no holding lines, your chats, acks, not-now, orders, Status replies (owner's review of 5 Dec)
 const tntRows = () => { const r = sRows()(); r['data:items'].push(card('TP', 'Gas Stove', '3B TNT Plating Top', 1700, { waGroup: '3 Burner TNT Gas Stove 3.9 kg' }), card('TB', 'Gas Stove', '3B TNT Brass Top', 2000, { waGroup: '3 Burner TNT Gas Stove 3.9 kg', photos: [] })); return r; };
@@ -1121,7 +1122,7 @@ await t('reschedule: a message moves to another day (later, or earlier than the 
 await t('tone: Firm for a customer → firm wording; firm words in your edit set it, and your added line is carried (with new figures) into the next reminder', async () => {
   const b = await planBuild();
   await b.agent.applyPlanActions([{ op: 'tone', key: 'G', text: 'firm' }]);
-  const g = item(b, 'Eta Both'); ok(/Kai baar yaad dila chuke|aage ka maal|aakhri/.test(g.text), g.text); ok(!/naya order/i.test(g.text), 'no "naya order" line in a firm reminder');
+  const g = item(b, 'Eta Both'); ok(!HARSH.test(g.text) && PAY_LINES.ask.firm.some(x => g.text.includes(x)), 'firm, but politely: ' + g.text); ok(!/naya order/i.test(g.text), 'no "naya order" line in a firm reminder');
   eq(b.agent.publicPlan().days[0].items.find(i => i.partyId === 'G').tone, 'firm');
   const a = item(b, 'Alpha Traders'), amt = a.text.match(/₹[\d,]+/)[0];
   await act(b, 'edit', a.key, a.text.replace(/\n/, `\nBhaiya ${amt} bahut din se ruka hai, ab turant clear kijiye.\n`));
@@ -1447,7 +1448,7 @@ await t('payment pace: weekly from a month, every 2nd day from 90 days; the 90+ 
   const b = await fetchStub(() => sBuild()); const d = b.agent.calendar.view.days.flatMap(x => x.items).find(i => i.partyId === 'D' && i.kind === 'payment');
   const seq = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(i => b.brain.templateOutreach({ ...d.cand, stage: 'frequent', round: i + 1, frRound: i }));
   eq(new Set(seq.slice(0, 8)).size, 8, 'eight different messages'); ok(seq.every(x => /^(Namaste Bhaiya|Bhaiya namaste) 🙏/.test(x)), 'always polite'); ok(seq.every(x => !/Hamare products dekhne|Pratik, Upkaran/.test(x)));
-  eq(seq[8], seq[1], 'after the last step it goes on with the closing steps in turn');
+  ok(seq.every((x, i) => i === 0 || x !== seq[i - 1]) && seq.every(x => !HARSH.test(x)), 'never the same twice in a row, never harsh');
 });
 await t('sign-off: none for existing customers (also in wording saved earlier); "-Pratik Agrawal, Upkaran- Raipur" for introductions and new numbers', async () => {
   const b = await fetchStub(() => sBuild()); const n = salesItems(b, 'N')[0]; ok(/-Pratik Agrawal, Upkaran- Raipur$/.test(n.text) && !/— Pratik/.test(n.text), n.text);
@@ -1559,6 +1560,118 @@ await t('quiet entries: sales and payments written up during a quiet window are 
 await t('a message cut in the middle of an emoji still saves to the cloud (half characters are replaced)', async () => {
   const { toJson } = await import('../src/json.js'); const cut = 'Namaste 🙏'.slice(0, 9); ok(!cut.isWellFormed(), 'the cut leaves half an emoji');
   const out = JSON.parse(toJson({ a: [cut], b: 'ok 🙏' })); ok(out.a[0].isWellFormed() && out.b === 'ok 🙏');
+});
+
+// ── books check (accounting rules) ──
+const ACC = [{ id: 'cash', short: 'Cash', ob: 1000 }, { id: 'od', short: 'OD', ob: -5000 }];
+const clean = () => ({
+  parties: [{ id: 'X', name: 'Xavier', type: 'customer', ob: 0 }, { id: 'S', name: 'Supplier', type: 'supplier', ob: 0 }],
+  items: [{ id: 'I', internal: 'Lighter', stock: 7, purch: 10, active: true }],
+  stockReconciliations: [{ id: 'R', itemId: 'I', date: '2026-12-01', physicalQty: 5, createdAt: '2026-12-01T10:00:00Z' }],
+  purchases: [{ id: 'P1', partyId: 'S', date: '2026-12-02', receivedDate: '2026-12-02', createdAt: '2026-12-02T10:00:00Z', total: 100, items: [{ itemId: 'I', qty: 10, rate: 10, amount: 100 }] }],
+  sales: [{ id: 'S1', partyId: 'X', date: '2026-12-03', createdAt: '2026-12-03T10:00:00Z', total: 160, items: [{ itemId: 'I', qty: 8, rate: 20, amount: 160 }] }],
+  payments: [{ id: 'p1', partyId: 'X', date: '2026-12-04', amount: 160, account: 'cash', txnId: 't1' }],
+  supplierPayments: [{ id: 'sp', partyId: 'S', date: '2026-12-04', amount: 100, account: 'cash', txnId: 't2' }],
+  txns: [{ id: 't1', partyId: 'X', date: '2026-12-04', amount: 160, account: 'cash', type: 'party_payment' }, { id: 't2', partyId: 'S', date: '2026-12-04', amount: 100, account: 'cash', type: 'payment' }],
+});
+const audit = async (change, ignored) => { const { auditBooks } = await import('../../src/booksAudit.mjs'); const d = clean(); change?.(d); return auditBooks(d, { today: '2026-12-08', accounts: ACC, ignored }); };
+const titles = r => r.findings.map(f => f.title);
+
+await t('books: a clean set of books has nothing to report (an overdraft account is not "below zero")', async () => { eq(titles(await audit()), []); });
+await t('books: stock that did not move with a bill is caught, and a fresh count clears it', async () => {
+  eq(titles(await audit(d => { d.items[0].stock = 15; })), ['Stock does not match the bills']);
+  eq(titles(await audit(d => { d.items[0].stock = 15; d.stockReconciliations.push({ id: 'R2', itemId: 'I', date: '2026-12-07', physicalQty: 15, createdAt: '2026-12-07T10:00:00Z' }); })), []);
+});
+await t('books: money entries that do not tie up are caught', async () => {
+  eq(titles(await audit(d => { d.txns = d.txns.filter(x => x.id !== 't1'); })), ['Receipt without a cash/bank entry']);
+  eq(titles(await audit(d => { d.txns[0].amount = 150; })), ['Receipt and cash/bank entry disagree']);
+  eq(titles(await audit(d => { d.payments = []; })), ['Cash/bank entry not in the party account']);
+  eq(titles(await audit(d => { d.txns.push({ id: 'e', date: '', amount: 10, account: 'cash', type: 'payment', category: 'office', createdAt: '2026-12-04T00:00:00Z' }); })), ['Entry without a date']);
+  ok(titles(await audit(d => { d.txns.push({ id: 'e', date: '2026-12-05', amount: 9000, account: 'cash', type: 'payment', category: 'office' }); })).includes('Cash went below zero'));
+});
+await t('books: bills that do not add up, repeats, below zero stock, missing bills', async () => {
+  eq(titles(await audit(d => { d.sales[0].total = 999; d.payments[0].amount = d.txns[0].amount = 999; })), ['Sale total differs from its lines']);
+  ok(titles(await audit(d => { d.sales.push({ ...d.sales[0], id: 'S2' }); d.items[0].stock = -1; })).includes('Same sale bill twice?'));
+  ok(titles(await audit(d => { d.payments[0].amount = d.txns[0].amount = 2000; })).includes('Received more than was billed'));
+});
+await t('books: something marked as fine stays away', async () => {
+  const twice = d => { d.txns.push({ id: 'e1', date: '2026-12-05', amount: 1000, account: 'od', type: 'payment', category: 'office' }, { id: 'e2', date: '2026-12-05', amount: 1000, account: 'od', type: 'payment', category: 'office' }); };
+  const r = await audit(twice); eq(titles(r), ['Same expense entered twice?']); eq(titles(await audit(twice, [r.findings[0].id])), []);
+});
+await t('books: the owner gets one message each morning, only new problems are listed again, and "hisab" asks for it', async () => {
+  const b = await build({ cfg: cfgBase({ booksReport: 1 }) });
+  const sent = () => b.transport.sent.filter(m => /Books —/.test(m.text));
+  await b.agent.tick(); await b.agent.tick(); eq(sent().length, 1); ok(sent()[0].text.includes('Sales ₹'), sent()[0].text);
+  await b.agent.handleInbound({ phone: b.cfg.ownerPhone, text: 'hisab', ts: b.clock.t, fromMe: true, selfChat: true });
+  eq(sent().length, 2); ok(!sent()[1].text.includes('*New ('), 'already reported ones are not repeated');
+});
+
+await t('firm reminder: no "last reminder", no threat, and your saved line is not repeated', async () => {
+  const brain = createBrain({ cfg: cfgBase(), erp: await loadErp(rows()) });
+  const text = brain.templateOutreach({ kind: 'payment', name: 'Alpha', balance: 13900, overdueAmount: 13900, tone: 'firm', round: 3, bills: [{ date: realDay(165), remaining: 13900, daysSince: 165, overdue: 135 }], ownLines: ['*{amount}* ka payment 5 mahine se pending hai.', '.'] });
+  ok(!text.split('\n').includes('.'), text);
+  eq(text.split('ka payment 5 mahine se pending hai').length - 1, 1, text); ok(!HARSH.test(text) && !/Turant/.test(text), text);
+});
+
+await t('wording: Gentle stays gentle, harsh lines are never sent, and what you saw last is not repeated', async () => {
+  const brain = createBrain({ cfg: cfgBase(), erp: await loadErp(rows()) });
+  const base = { kind: 'payment', partyId: 'A', name: 'Alpha', balance: 5000, overdueAmount: 5000, stage: 'frequent', bills: [{ date: realDay(200), remaining: 5000, daysSince: 200, overdue: 170 }] };
+  const gentleAsks = PAY_LINES.ask.gentle;
+  let last = '';
+  for (let round = 1; round <= 9; round++) {
+    const x = brain.templateOutreach({ ...base, tone: 'gentle', round, recent: [last], ownLines: ['Aaj-kal mein karwa dijiye nahi to aage ka maal bhejna mushkil hoga', 'Turant payment kijiye'] });
+    ok(gentleAsks.some(a => x.includes(a)), 'gentle ask: ' + x); ok(!HARSH.test(x) && !/turant|se ruka/i.test(x), x); ok(x !== last, 'different from the last one'); last = x;
+  }
+  const paid = brain.templateOutreach({ ...base, round: 2, since: { paid: 2000 } }); ok(/₹2,000\*/.test(paid) && /dhanyawad/.test(paid), paid);
+  ok(/dekh nahi paaye|phir/.test([1, 4, 7].map(r => brain.templateOutreach({ ...base, round: r, since: { lastDate: realDay(10) } })).join(' ')), 'mentions the earlier message now and then');
+});
+await t('old customers: sales from before the ERP count, so they are not introduced as new', async () => {
+  const erp = await loadErp(rows()); erp.PARTY_HISTORY['Zz History Test'] = { s: [['2026-01-10', 30000, [['Lighter', 3, 10000]]], ['2026-02-10', 5000, [['Lighter', 1, 5000]]], ['2026-03-10', 5000, [['Lighter', 1, 5000]]]], p: [] };
+  const book = createSalesBook({ erp, cfg: cfgBase(), sales: null, todayYmd: '2026-12-08', enquiries: [] });
+  const pr = book.profile({ id: 'H1', name: 'Zz History Test', ob: 0 });
+  delete erp.PARTY_HISTORY['Zz History Test'];
+  eq([pr.last, pr.count, pr.lighter, pr.value365, pr.good], ['2026-03-10', 3, true, 40000, true]);
+});
+
+await t('how long it is pending is worked out from each customer\'s own bills, never copied from a line you typed', async () => {
+  const brain = createBrain({ cfg: cfgBase(), erp: await loadErp(rows()) });
+  const bill = (age, remaining) => ({ date: realDay(age), remaining, daysSince: age, overdue: Math.max(0, age - 30) });
+  const say = (bills, extra = {}) => [1, 2, 3, 4, 5, 6].map(round => brain.templateOutreach({ kind: 'payment', partyId: 'Q', name: 'Q', balance: bills.reduce((a, b) => a + b.remaining, 0), overdueAmount: 1, stage: 'frequent', round, bills, ...extra })).join('\n');
+  const typed = { ownLines: ['*{amount}* ka payment 5 mahine se pending hai.'], common: ['*{amount}* ka payment 5 mahine se pending hai.', 'bhaiya {amount} (6 mahine se) pending hai'] };
+  ok(!/mahine|kaafi din|kaafi samay/i.test(say([bill(33, 19340)], typed)), 'a 33-day bill is never "months": ' + say([bill(33, 19340)], typed));
+  const old = say([bill(95, 8000)], typed); ok(/3 mahine/.test(old) && !/[56] mahine/.test(old), old);
+  ok(!/mahine se|mahine ho/.test(say([bill(200, 300), bill(40, 20000)])), 'a small old leftover does not make it all old');
+  ok(!/mahine|saal/.test(say([{ date: '1900-01-01', remaining: 5000, daysSince: 46000, overdue: 45970 }], typed)), 'no age for an opening balance');
+});
+
+// ── payment screenshots → names on bank statement lines ──
+await t('proofs: reference numbers are read from a screenshot, phone numbers and IFSC codes are not', async () => {
+  const { refsFromText } = await import('../../src/paymentProofs.mjs');
+  eq(refsFromText('UPI transaction ID 429912345678\nTo: +91 98261 29997 919826129997\nIFSC ICIC0001234 UTR ICICR12026121400123'), ['429912345678', 'ICICR12026121400123']);
+});
+await t('proofs: statement lines get a name by reference, then by amount and date; doubtful ones are only offered', async () => {
+  const { matchProofs } = await import('../../src/paymentProofs.mjs');
+  const P = (id, who, date, amount, refs = []) => ({ id, partyId: who, partyName: who, date, amount, alts: [], refs, media: 'photo' });
+  const rows = [
+    { key: 'r1', date: '2026-12-10', desc: 'UPI/429912345678/payment', ref: '', credit: 5000 },
+    { key: 'r2', date: '2026-12-10', desc: 'UPI/x', ref: '', credit: 7000 },
+    { key: 'r3', date: '2026-12-11', desc: 'UPI/y', ref: '', credit: 900 },
+    { key: 'r4', date: '2026-12-13', desc: 'NEFT', ref: '', credit: 1234 },
+    { key: 'r5', date: '2026-12-10', desc: 'paid out', ref: '', credit: 0, debit: 7000 },
+  ];
+  const m = matchProofs(rows, [P('a', 'A', '2026-12-11', null, ['429912345678']), P('b', 'B', '2026-12-10', 7000), P('c', 'C', '2026-12-11', 900), P('d', 'D', '2026-12-11', 900), P('e', 'E', '2026-12-13', null), P('f', 'F', '2026-12-01', 1234)]);
+  eq([m.r1.level, m.r1.partyId], ['sure', 'A']); eq([m.r2.level, m.r2.partyId], ['likely', 'B']);
+  eq(m.r3.level, 'pick'); eq(m.r3.choices.map(c => c.partyId), ['C', 'D']); eq(m.r4.choices.map(c => c.partyId), ['E']); eq(m.r5, undefined);
+});
+await t('proofs: a photo from a party is noted in the ERP once, with what could be read from it', async () => {
+  const saved = [];
+  const erpWriter = { update: async (key, change) => { if (key !== 'data:paymentProofs') return true; const next = change(saved); if (!next) return false; saved.splice(0, saved.length, ...next); return true; } };
+  const store = openState(tmp()), transport = createFakeTransport(), cfg = cfgBase(), clock = { t: TUE_11 };
+  const agent = createAgent({ cfg, loadRows: async () => rows(), loadErp, transport, brain: createBrain({ cfg, erp: await loadErp(rows()), client: null }), store, erpWriter, now: () => clock.t, rnd: () => 0.5,
+    readImage: async () => 'Payment successful ₹5,000 UPI transaction ID 429912345678' });
+  const msg = { phone: '919811111111', text: '', media: 'photo', id: 'w1', ts: TUE_11, getMedia: async () => Buffer.from('x') };
+  await agent.handleInbound(msg); await agent.handleInbound(msg);
+  eq(saved.length, 1); eq([saved[0].partyId, saved[0].amount, saved[0].refs], ['A', 5000, ['429912345678']]);
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

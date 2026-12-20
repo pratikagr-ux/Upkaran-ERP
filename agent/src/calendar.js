@@ -21,7 +21,7 @@
 //   Monthly statement: from the 1st (to the 10th) everyone with a balance gets their hisaab once; it counts as that
 //   month's reminder, so the next payment reminder comes after the usual gap.
 import { inr, fmtDate } from './plan.js';
-import { payStage, STAGE_LABEL } from './variants.js';
+import { payStage, STAGE_LABEL, unfixAge } from './variants.js';
 import { createStanding, gapFor } from './standing.js';
 import { ist, daysBetween } from './time.js';
 import { normPhone } from './phone.js';
@@ -116,6 +116,25 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
   const sentCount = {};                                       // reminders already sent in this chase (for message variety)
   for (const e of st.log) if (e.dir === 'out' && (e.kind === 'payment' || e.kind === 'sales') && !e.test && e.status !== 'failed' && e.mode === cfg.mode) (sentCount[e.kind + ':' + e.partyId] ||= []).push(ymdOf(e.ts));
   const hidden = new Set(S.salesFollowupHidden || []);
+  // what each customer was last sent (so wording is not repeated), and your lines that fit anyone (typed for 2+ customers)
+  const paySent = {}, contacted = {};                        // partyId → payment messages sent; last day any message went
+  for (const e of st.log) if (e.dir === 'out' && !e.test && e.status !== 'failed' && e.mode === cfg.mode && e.partyId && ['payment', 'sales', 'card'].includes(e.kind)) {
+    if (e.kind === 'payment') (paySent[e.partyId] ||= []).push(e);
+    const d = ymdOf(e.ts); if (!contacted[e.partyId] || d > contacted[e.partyId]) contacted[e.partyId] = d;
+  }
+  const lineUse = {};
+  for (const w of Object.values(st.partyWords || {})) for (const l of new Set(w.lines || [])) lineUse[l] = (lineUse[l] || 0) + 1;
+  const common = Object.keys(lineUse).filter(l => lineUse[l] >= 2);
+  // since our last reminder: did they pay, miss a date they gave, or write back?
+  const sinceLast = (p, phone) => {
+    const e = (paySent[p.id] || []).at(-1); if (!e) return {};
+    const d = ymdOf(e.ts), paid = (S.payments || []).filter(x => x.partyId === p.id && x.date > d && x.amount > 0 && x.account !== 'writeoff').reduce((a, x) => a + +x.amount, 0);
+    const pr = st.promises?.[p.id];
+    if (paid > 0) return { paid };
+    if (pr && pr < realToday && pr >= addDays(realToday, -14)) return { missed: pr };
+    if (lastIn[phone] > e.ts) return { replied: true };
+    return { lastDate: d };
+  };
   const parties = new Map(S.parties.map(p => [p.id, p]));
   const excluded = {};                                       // partyId → why nobody is planned for them
   const trackers = [], scheduled = [];
@@ -169,6 +188,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       const k0 = Math.min(...bills.map(b => Math.max(0, credit - b.daysSince + 1))) + (good || (byStance && sd.stance === 'cooperative') ? 7 : 0);
       const pb = paceBills(bills), ageOn = d => Math.max(...pb.map(b => b.daysSince)) + shift(d);   // the pace: oldest bill that isn't a small leftover
       const gapAt = d => { const a = ageOn(d); if (byStance) return gapFor(sd.stance, a, cfg); return G(a >= cfg.payFrequentFromDays ? cfg.payFrequentGapDays : a >= cfg.payWeeklyFromDays ? cfg.payWeeklyGapDays : cfg.paymentGapDays); };
+      const youGentle = st.partyTone?.[p.id]?.tone === 'gentle' && st.partyTone[p.id].by === 'you';   // you chose Gentle: never faster than weekly
       // the next reminder after one on day d; when the bill crosses into a faster stage, the faster pace starts then
       const nextAfter = d => {
         let n = addDays(d, gapAt(d));
@@ -180,7 +200,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
         return n;
       };
       let due = later(addDays(realToday, k0), t0), origin = 'overdue';
-      if (last.payment) { const g = nextAfter(ymdOf(last.payment)); if (g > due) { due = g; origin = 'repeat'; } }
+      if (last.payment) { const g = youGentle ? later(nextAfter(ymdOf(last.payment)), addDays(ymdOf(last.payment), cfg.payWeeklyGapDays)) : nextAfter(ymdOf(last.payment)); if (g > due) { due = g; origin = 'repeat'; } }
       if (lastPay[p.id] && cfg.afterPaymentDays) { const g = addDays(lastPay[p.id], cfg.afterPaymentDays); if (g > due) { due = g; origin = 'afterPayment'; } }
       const fu = openFU.payment[p.id];
       if (fu && fu.followUpDate && fu.followUpDate > t0 && fu.followUpDate >= due) { due = fu.followUpDate; origin = 'followup'; }
@@ -192,9 +212,10 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       const paidSince = lastPay[p.id] || '0000';
       let payTr = null;
       if (hh) trackers.push(payTr = { key: 'payment:' + p.id, kind: 'payment', p, phone, bal, bills, credit, due: hh.due, origin, holdNote: hh.note, note: fu ? fu.response : null, eligible: overdueOn,
-        gap: nextAfter, ageOn, good, stance: byStance ? sd.stance : null, promised: origin === 'promise' ? pr : null, round: (sentCount['payment:' + p.id] || []).filter(d => d > paidSince).length,
+        gap: youGentle ? d => later(nextAfter(d), addDays(d, cfg.payWeeklyGapDays)) : nextAfter, ageOn, good, stance: byStance ? sd.stance : null, promised: origin === 'promise' ? pr : null, round: (sentCount['payment:' + p.id] || []).filter(d => d > paidSince).length,
         frRound: (sentCount['payment:' + p.id] || []).filter(d => d > paidSince && ageOn(realToday) - daysBetween(d, realToday) >= cfg.payFrequentFromDays).length });   // how many 90+ day reminders went already: picks the next step of the series
       else excluded[p.id] = held.at(-1).reason;
+      if (payTr) payTr.round0 = payTr.round;
       // ── monthly statement (also to customers not yet overdue)
       const h = holds['payment:' + p.id];
       if (hh) for (const m of months) {
@@ -220,7 +241,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       if (!lp) { tpl = 'intro'; gapDays = cfg.introGapDays; }
       else if (prof && prof.lighter) { tpl = 'lighter'; first = addDays(lp, cfg.lighterGapDays ?? 15); gapDays = cfg.lighterGapDays ?? 15; }
       else if (prof && prof.lakdi) { tpl = 'lakdi'; first = addDays(lp, cfg.lighterGapDays ?? 15); gapDays = cfg.lighterGapDays ?? 15; }
-      else if (prof && cfg.cycleNudge && prof.cycle && prof.cycle <= (cfg.salesCycleDays ?? 30)) { tpl = 'cycle'; first = addDays(lp, Math.max(7, Math.round(prof.cycle * 0.9))); }
+      else if (prof && cfg.cycleNudge && prof.cycle && prof.cycle <= (cfg.salesCycleDays ?? 30) && daysBetween(lp, t0) <= 90) { tpl = 'cycle'; first = addDays(lp, Math.max(7, Math.round(prof.cycle * 0.9))); }
       let due = later(first, t0), origin = tpl === 'intro' ? 'intro' : 'sales';
       if (last.sales) due = later(due, addDays(ymdOf(last.sales), gapDays));
       const salesOK = !!sd && ['push', 'light'].includes(sd.salesMode);                      // a big buyer / a small amount: sales may go on while a bill is overdue
@@ -230,7 +251,14 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       if (fu && fu.followUpDate && fu.followUpDate > t0 && fu.followUpDate >= due) { due = fu.followUpDate; origin = 'followup'; }
       for (const d of schedOn[p.id + ':sales'] || []) if (d >= due && daysBetween(due, d) < cfg.salesGapDays) due = addDays(d, cfg.salesGapDays);
       const hh = applyHolds('sales:' + p.id, 'sales', due, o => { origin = o; });
-      if (hh) trackers.push(salesTr = { key: 'sales:' + p.id, kind: 'sales', p, phone, due: hh.due, rawDue: first, origin, holdNote: hh.note, note: fu ? fu.response : null, eligible: d => salesOK || !overdueOn(d), gap: d => addDays(d, gapDays), salesOK,
+      // product photos in a day's spare room must still respect: your holds, a recent chat, a follow-up date, a payment talk
+      let floor = t0;
+      if (last.payment) floor = later(floor, addDays(ymdOf(last.payment), 14));
+      if (lastPay[p.id]) floor = later(floor, addDays(lastPay[p.id], 3));
+      if (fu && fu.followUpDate && fu.followUpDate > t0) floor = later(floor, fu.followUpDate);
+      const hold = holds['sales:' + p.id]; if (hold) floor = later(later(floor, hold.until), hold.on);
+      if (ch && quiet > 0) floor = later(floor, addDays(ymdOf(ch.ts), quiet));
+      if (hh) trackers.push(salesTr = { key: 'sales:' + p.id, kind: 'sales', p, phone, due: hh.due, rawDue: first, origin, holdNote: hh.note, note: fu ? fu.response : null, floor, eligible: d => salesOK || !overdueOn(d), gap: d => addDays(d, gapDays), salesOK,
         tpl, prof, lp, shown: new Set(), round: (sentCount['sales:' + p.id] || []).filter(d => !lp || d > lp).length });
     }
     // ── new arrivals: to customers who buy that category, within its 14 days (takes the place of their next check-in)
@@ -248,7 +276,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
   // the tone you chose for a customer (or that your edits showed), and the lines you added to their last reminder
   const toneOf = pid => { const t = (st.partyTone || {})[pid], w = (st.partyWords || {})[pid]; return { ...(t && t.tone && t.tone !== 'normal' ? { tone: t.tone } : {}), ...(w && w.lines && w.lines.length ? { ownLines: w.lines } : {}) }; };
 
-  const candFor = (tr, d) => {
+  const candFor = (tr, d, photos = false) => {
     const k = shift(d);
     if (tr.kind === 'payment') {
       const bills = tr.bills.map(b => ({ date: b.date, remaining: b.remaining, daysSince: b.daysSince + k, overdue: Math.max(0, b.daysSince + k - tr.credit) }));
@@ -258,6 +286,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
         day: d, round: tr.statement ? 0 : tr.round || 0, frRound: tr.frRound || 0, stage: tr.round && !tr.statement ? payStage(tr.ageOn(d), cfg) : 'due', planned: true,
         ...(tr.stance && tr.stance !== 'recovery' ? { tone: 'gentle' } : {}), stance: tr.stance || null,
         ...(tr.statement ? { statement: tr.statement } : {}), ...(tr.origin === 'promise' && tr.promised ? { promised: tr.promised } : {}), ...(tr.good ? { goodPayer: true } : {}),
+        recent: (paySent[tr.p.id] || []).slice(-3).map(e => e.text), since: tr.round === tr.round0 ? sinceLast(tr.p, tr.phone) : {}, common,
         ...toneOf(tr.p.id) };
     }
     const lp = tr.lp !== undefined ? tr.lp : lastSale[tr.p.id];
@@ -265,6 +294,15 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
     if (!book || !tr.prof) return base;
     const card = it => { const r = book.rateFor(tr.prof, it); return { itemId: it.id, cat: it.cat, rate: r, rates: book.ratesOf(r), media: it.photos[0] }; };
     if (tr.newItem) return { ...base, tpl: 'newArrival', ...card(tr.newItem) };
+    if (photos) {                                              // product photos in a day's spare room
+      const seen = (st.salesShown || {})[tr.p.id] || {}, avoid = new Set([...tr.shown, ...Object.keys(seen).filter(id => daysBetween(seen[id], d) < 60)]);
+      const next = () => book.recommendFor(tr.prof, avoid, tr.round || 0) || book.readyItems.find(x => !book.bought(tr.prof, x) && !avoid.has(x.id));
+      const picked = [];
+      while (picked.length < (cfg.albums ? Math.min(3, cfg.maxCards || 3) : 1)) { const x = next(); if (!x) break; avoid.add(x.id); tr.shown.add(x.id); picked.push(card(x)); }
+      if (!picked.length) return null;
+      const [main, ...more] = picked;
+      return { ...base, tpl: 'recommend', photoNudge: true, ...main, ...(more.length ? { more, rates: [...main.rates, ...more.flatMap(m => m.rates)] } : {}) };
+    }
     if (tr.prof.regular && !['intro', 'lighter', 'lakdi'].includes(tr.tpl)) {                 // regular buyers: a product they haven't bought
       const seen = (st.salesShown || {})[tr.p.id] || {}, avoid = new Set([...tr.shown, ...Object.keys(seen).filter(id => daysBetween(seen[id], d) < 60)]);
       const it = book.recommendFor(tr.prof, avoid, tr.round || 0);
@@ -324,7 +362,7 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
         if (tr && skips[item.key]) tr.due = tr.gap(D);          // skipping = this round is done; next one after the usual gap
         return false;
       }
-      day.items.push(item); placed[item.key] ||= D; slots--;
+      day.items.push(item); placed[item.key] ||= D; slots--; contacted[item.partyId] = D;
       if (tr) { if (tr.kind === 'payment' && !tr.statement && tr.round && tr.ageOn(D) >= cfg.payFrequentFromDays) tr.frRound = (tr.frRound || 0) + 1; tr.due = tr.gap(D); tr.round = (tr.round || 0) + 1; }   // assume no payment / sale meanwhile: the next round after the usual gap
       if (tr && tr.kind === 'payment') plannedPay[tr.p.id] = D;
       if (tr && tr.newItem && tr.salesTr) tr.salesTr.due = later(tr.salesTr.due, tr.salesTr.gap(D));   // the new-arrival message was their check-in
@@ -363,6 +401,18 @@ export function project({ erp, cfg, st, nowTs, overrides = {}, horizon = HORIZON
       tr.holdNote = null;
       if (take(item, tr)) { seq++; nTaken++; if (tr.kind === 'sales') nSales++; if (tr.origin !== 'sales' && tr.origin !== 'intro' && !tr.statement && !tr.newItem) tr.origin = tr.kind === 'payment' ? 'repeat' : 'sales'; }
     }
+    // 3. spare room in the day: product photos to good and regular customers, never within `photoGapDays` of any message
+    if (book && cfg.photoFill > 0 && slots > 0) {
+      let left = Math.min(slots, cfg.photoFill);
+      const wanted = trackers.filter(tr => tr.kind === 'sales' && !tr.newItem && tr.prof && tr.prof.good && tr.floor <= D && !sentKeys.has(tr.key) && tr.eligible(D)
+        && (!contacted[tr.p.id] || daysBetween(contacted[tr.p.id], D) >= cfg.photoGapDays) && !day.items.some(i => i.partyId === tr.p.id));
+      const worth = tr => (1 + Math.log10(1 + tr.prof.value365 / 10000)) * (1 + 0.05 * Math.min(60, contacted[tr.p.id] ? daysBetween(contacted[tr.p.id], D) : 60));
+      for (const tr of wanted.sort((a, b) => worth(b) - worth(a) || a.p.name.localeCompare(b.p.name))) {
+        if (left <= 0 || slots <= 0) break;
+        const cand = candFor(tr, D, true); if (!cand) continue;
+        if (take({ key: tr.key, kind: 'sales', partyId: tr.p.id, name: tr.p.name, phone: tr.phone, origin: 'photos', due: D, movedFrom: null, holdNote: null, cand }, tr)) { left--; tr.origin = 'sales'; }
+      }
+    }
     out.push(day);
   }
   const seenHeld = new Set(), heldList = held.filter(h => { const k = h.partyId + '|' + (h.resume ? h.key : h.reason); if (seenHeld.has(k)) return false; seenHeld.add(k); return true; });
@@ -395,8 +445,9 @@ export function createCalendar({ cfg, st, save, event, brain, now, getErp, getBo
     const lines = [];
     for (const raw of text.split('\n')) {
       const l = raw.trim(), n = norm(l);
-      if (!l || autoSet.has(n) || /^[•*-]\s/.test(l) || /^—\s*pratik/i.test(l) || /^(namaste|namaskar|bhaiya namaste|ram ram|jai shree ram)\b[^a-z]*(bhaiya|ji|sir)?[^a-z]*$/i.test(l)) continue;
+      if (!l || !/[\p{L}\p{N}]/u.test(l) || autoSet.has(n) || /^[•*-]\s/.test(l) || /^—\s*pratik/i.test(l) || /^(namaste|namaskar|bhaiya namaste|ram ram|jai shree ram)\b[^a-z]*(bhaiya|ji|sir)?[^a-z]*$/i.test(l)) continue;
       let x = l; for (const [a, b] of money) x = x.split(a).join(b);
+      x = unfixAge(x);
       if (/₹\s*\d/.test(x) || /\b\d{1,2}\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b|\b\d{1,2}[\/.-]\d{1,2}\b|\b(aaj|kal|parso|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i.test(x)) continue;   // other amounts / dates go stale
       if (!checkDraft(x.replace(/\{\w+\}/g, ''), { balance: 0, overdueAmount: 0, bills: [] }).ok) continue;   // a word the agent never sends on its own
       lines.push(x.slice(0, 200));
@@ -437,7 +488,8 @@ export function createCalendar({ cfg, st, save, event, brain, now, getErp, getBo
         if (it.cand.goodPayer && it.origin !== 'monthly') it.originLabel += ' · good payer: gentler pace';
         if (p.brokenPromises[it.partyId] && it.kind === 'payment') it.originLabel += ` · broke ${p.brokenPromises[it.partyId]} promise${p.brokenPromises[it.partyId] > 1 ? 's' : ''}`;
         if (it.holdNote) it.note ||= it.holdNote;
-        if (it.kind === 'sales' && it.origin !== 'scheduled') {
+        if (it.origin === 'photos') it.originLabel = 'Good customer · product photos, as the day has room';
+        else if (it.kind === 'sales' && it.origin !== 'scheduled') {
           const t = it.cand.tpl, ds = it.cand.daysSince;
           it.originLabel = t === 'intro' ? ORIGIN.intro : t === 'newArrival' ? ORIGIN.newArrival : t === 'lighter' ? `Lighter customer · last order ${ds} days ago` : t === 'lakdi' ? `Lakdi chulha customer · last order ${ds} days ago`
             : t === 'recommend' ? `Regular buyer · suggesting a product they haven't bought` : t === 'cycle' ? `Their usual order time · last order ${ds} days ago` : `No purchase for ${ds} days`;

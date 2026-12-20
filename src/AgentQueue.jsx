@@ -287,7 +287,7 @@ export default function AgentQueue({ shadow }) {
         {i.toneBy === 'edit' && i.tone === 'firm' && <span style={{ color: C.sub }}>(from the firm words in your edit)</span>}
       </div>}
       {!dim && !past && i.kind === 'payment' && i.ownLines && i.ownLines.length > 0 && <div style={{ margin: `4px 0 0 ${ind}px`, fontSize: 12, color: C.sub }}>
-        ✍️ Your lines from your last edit are in this message: {i.ownLines.map((l, k) => <i key={k}>“{l}” </i>)}
+        ✍️ Learnt from your last edit (used in turn, so messages don't repeat): {i.ownLines.map((l, k) => <i key={k}>“{l}” </i>)}
         <button onClick={async () => { if (await send('words', i.partyId)) toast('Your lines will no longer be added for ' + i.name); }} style={{ all: 'unset', cursor: 'pointer', color: C.blue, fontWeight: 600, marginLeft: 4 }}>Stop adding them</button>
       </div>}
       {!dim && i.chat && <details style={{ margin: `4px 0 0 ${ind}px`, fontSize: 12 }}><summary style={{ cursor: 'pointer', color: C.blue }}>Last conversation ({i.chat.length})</summary>

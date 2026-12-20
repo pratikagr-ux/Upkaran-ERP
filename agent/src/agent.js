@@ -1,4 +1,5 @@
 // The agent's day-to-day loop, written so it can be tested without WhatsApp, the AI or the cloud.
+import { booksMessage } from './booksReport.js';
 import { buildCandidates, pickNext, inr, fmtDate } from './plan.js';
 import { canSendOutreach, canReply, nextGapMs, checkDraft, dailyLimit, canPostStatus } from './policy.js';
 import { pushConvo } from './agentState.js';
@@ -17,9 +18,10 @@ import { parseOrderText, describeParsed, orderReady, matchParty } from '../../sr
 import { parseCommand, amountIn } from './selfCommands.js';
 import { billsPdf } from './billsPdf.js';
 import { readImageText, amountFromText, pickAmount } from './ocr.js';
+import { refsFromText } from '../../src/paymentProofs.mjs';
 import { addSticker } from './stickers.js';
 
-export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, erpWriter = null, now = () => Date.now(), rnd = Math.random, log = () => {} }) {
+export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, erpWriter = null, now = () => Date.now(), rnd = Math.random, log = () => {}, readImage = readImageText }) {
   const { st, save, event } = store;
   st.promises ||= {}; st.promiseAt ||= {};
   if (!st.statementSince) { st.statementSince = ist(now()).ymd; save(); }   // monthly statements start from the next 1st
@@ -473,6 +475,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     if (!t) return { action: 'self' };
     if (/^(help|commands|madad|\?)$/.test(lo)) { await say(HELP); return { action: 'self-help' }; }
     if (/^status$/.test(lo)) { await say(statusText()); return { action: 'self-status' }; }
+    if (/^(books|hisab|hisaab)$/.test(lo)) { await refresh(true); await sendBooks(say, ist(now()).ymd); return { action: 'self-books' }; }
     if (/^(pause|stop agent|rok do)$/.test(lo)) { st.paused = true; save(); await say('⏸ Agent paused. Send "resume" to start again.'); return { action: 'self-pause' }; }
     if (/^(resume|start agent|chalu)$/.test(lo)) { st.paused = false; failures = 0; save(); await say('▶️ Agent resumed.'); return { action: 'self-resume' }; }
     const P = st.pendingOrder && now() - st.pendingOrder.ts < 60 * 60000 ? st.pendingOrder : null;
@@ -805,7 +808,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
   async function tickPlan() {
     lastTickAt = now();
     await refresh(); await revalidateIfNew(); if (!cal.view) cal.rebuild();
-    await maybeSummary(); await maybeWeeklyReport();
+    await maybeSummary(); await maybeWeeklyReport(); await maybeBooksReport();
     if (now() < nextSendAt) return { action: 'waiting' };
     const today = ist(now()).ymd;
     for (let guard = 0; guard < 12; guard++) {
@@ -863,6 +866,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     lastTickAt = now();
     await refresh();
     await maybeSummary();
+    await maybeBooksReport();
     if (now() < nextSendAt) return { action: 'waiting' };
     const { cand, stop, skipped } = pickNext(cands, c => canSendOutreach({ cand: c, now: now(), cfg, st }), { seq: st.outreachSeq || 0, salesEvery: cfg.salesEvery });
     if (!cand) return { action: 'idle', reason: stop || 'nobody eligible', skipped };
@@ -1051,6 +1055,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     if (/^(pause|stop agent|rok do)\b/.test(t)) { st.paused = true; save(); await notifyOwner('⏸ Agent paused. Send "resume" to start again.'); return true; }
     if (/^(resume|start agent|chalu)\b/.test(t)) { st.paused = false; failures = 0; save(); await notifyOwner('▶️ Agent resumed.'); return true; }
     if (/^status\b/.test(t)) { await notifyOwner(statusText()); return true; }
+    if (/^(books|hisab|hisaab)$/.test(t)) { await refresh(true); await sendBooks(notifyOwner, ist(now()).ymd); return true; }
     return false;
   };
   function statusText() {
@@ -1145,6 +1150,18 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     'dhanyawad', 'dhanyavad', 'dhanyawaad', 'shukriya', 'accha', 'achha', 'acha', 'achchha', 'bhaiya', 'bhai', 'sir', 'namaste', 'namaskar', 'jai', 'shree', 'shri', 'ram', 'radhe', 'sure', 'done', 'ठीक', 'है', 'जी', 'हाँ', 'हां', 'धन्यवाद', 'ओके', 'नमस्ते', 'राम']);
   const isAck = t => { const n = normText(t); if (!n) return true; const w = n.split(' '); return w.length <= 5 && w.every(x => ACK.has(x)) && !(w.length === 1 && ['hai', 'he', 'you', 'है', 'done'].includes(w[0])); };
 
+  // Every photo / PDF a party sends is noted in the ERP (data:paymentProofs): who, when, and the amount and reference number
+  // read from a photo. The bank statement import uses these to put names on incoming lines. The picture itself is not kept.
+  async function keepProof(party, { media, getMedia, ts, id }) {
+    let text = '';
+    if (media === 'photo' && getMedia && cfg.readScreenshots !== 0) { try { text = await readImage(await getMedia()); } catch { /* noted without a reading */ } }
+    const r = amountFromText(text), proof = { id: 'PRF-' + (id || ts) + '-' + party.id, partyId: party.id, partyName: party.name, date: ist(ts).ymd, media,
+      amount: r ? r.amount : null, alts: r ? r.alts : [], refs: refsFromText(text), at: new Date(now()).toISOString() };
+    if (erpWriter) { try { await erpWriter.update('data:paymentProofs', list => { const L = Array.isArray(list) ? list : []; return L.some(x => x.id === proof.id) ? null : [proof, ...L]; }); }
+      catch (e) { event({ ts: now(), type: 'send-failed', error: 'screenshot not noted: ' + String(e.message || e) }); } }
+    return r;
+  }
+
   async function handleInbound({ phone, text = '', ts = now(), fromMe = false, media = null, statusReply = null, quoted = null, selfChat = false, id = null, poll = null, cart = null, getMedia = null }) {
     let tapped = null, cartCards = null;
     if (cart) {                                                     // a cart from your WhatsApp catalogue: an order, in words
@@ -1168,6 +1185,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     const shownIn = tapped ? `[tapped] ${tapped}` : (statusReply ? `[reply to your Status${statusReply.caption ? ': ' + String(statusReply.caption).replace(/\s+/g, ' ').slice(0, 60) : ''}] ` : '') + (media ? `[${media}]${text ? ' ' + text : ''}` : text);
     st.log.push({ ts, phone, kind: 'inbound', dir: 'in', mode: cfg.mode, text: shownIn, partyId: party?.id, ...(media ? { media } : {}), ...(statusReply ? { statusReply: true } : {}) });
     event({ ts, type: 'message', dir: 'in', phone, name: party?.name, text: shownIn });
+    const shot = party && !party.test && (media === 'photo' || media === 'document') ? await keepProof(party, { media, getMedia, ts, id }) : null;
     const quiet = action => { if (party) { pushConvo(st, phone, 'them', shownIn, ts); for (const ph of partyPhones(party)) st.unanswered[ph] = 0; dirty = true; } save(); return { action }; };
     if (!media && isAck(text)) return quiet('ack');                // "ok", 👍: nothing to answer or tell you
     // the same message twice within a minute (a double send): one answer
@@ -1216,7 +1234,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       event({ ts: now(), type: 'escalation', partyId: party.id, name: party.name, phone, text: shownIn, note: `Sent a ${media} — maybe a payment screenshot; please check`, intent: 'media' });
       if (media === 'photo' || media === 'document') st.lastShot = { partyId: party.id, ts: now(), ymd: ist(ts).ymd };
       let shotText = '';
-      if (media === 'photo' && getMedia && cfg.readScreenshots !== 0) { try { const r = amountFromText(await readImageText(await getMedia())), n = pickAmount(r, cand.balance); if (n) shotText = String(n); } catch { /* no reading: you get the usual alert */ } }
+      { const n = pickAmount(shot, cand.balance); if (n) shotText = String(n); }
       await notifyOwner(`📎 ${party.name} (+${phone}) sent a ${media}. Please check WhatsApp.${about ? '\n' + about : ''}${cand.balance ? `\nOutstanding: ${inr(cand.balance)}` : ''}${media === 'photo' || media === 'document' ? '\n\n' + bankHint(party) + (erpWriter ? `\n\nIf it is a payment, record it here in "message yourself": *upkaran <amount>* or *mm <amount>* (cash / ashi too) — e.g. *mm 5000*` : '') : ''}`);
       if (media === 'photo' || media === 'document') await proposePayment(party, { text: shotText, ts, why: `${party.name} sent a ${media}${shotText ? ' (amount read from the screenshot — please check it)' : ''}.` });
       save(); return { action: 'handled', intent: 'media', escalated: true };
@@ -1296,6 +1314,20 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     return { action: 'handled', intent: d.intent, escalated: d.escalate, replied: !!d.reply, sent: (d.sends || []).map(x => x.type) };
   }
 
+
+  // ── books check: each morning yesterday's numbers and whatever does not tally; "books" / "hisab" asks for it any time
+  async function sendBooks(say, day) {
+    if (!erp?.auditBooks) return false;
+    const r = booksMessage(erp, { day, today: ist(now()).ymd, seen: st.booksSeen || [] });
+    st.booksSeen = r.ids; save();
+    await say(r.text); return true;
+  }
+  async function maybeBooksReport() {
+    const t = ist(now());
+    if (!cfg.booksReport || t.hour < 9 || t.hour >= 21 || st.lastBooksYmd === t.ymd || !alertTo()) return;
+    st.lastBooksYmd = t.ymd; save();
+    await sendBooks(notifyOwner, addDays(t.ymd, -1));
+  }
 
   async function maybeSummary() {
     const t = ist(now());

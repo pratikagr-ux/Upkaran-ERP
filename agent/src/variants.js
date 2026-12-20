@@ -2,43 +2,83 @@
 // The first reminder uses your own template from the ERP (Settings → WhatsApp templates); later ones rotate through these.
 // All polite and natural; the tone gets a little more direct as the bill gets older, never rude, never a threat.
 // {partyName} {amount} {bills} {oldest} {ageText} {lastItem} are filled in; {payHint} becomes a line about QR / account (if saved).
-export const PAYMENT_VARIANTS = {
-  early: [
-    'Namaste Bhaiya 🙏\nBas ek chhota sa yaad dilana tha — aapka *{amount}* abhi baaki hai.\nSamay mile to payment karwa dijiyega.\n\n*Pending Bills*\n{bills}{payHint}',
-    'Namaste Bhaiya 🙏\nUmeed hai kaam-kaaj badhiya chal raha hai. Hamare yahan *{amount}* ka payment pending dikh raha hai.\nKripya ek baar dekh lijiye.\n\n*Pending Bills*\n{bills}{payHint}',
-    'Bhaiya namaste 🙏\nPayment ka thoda dekh lijiye please — *{amount}* baaki hai.\n\n*Pending Bills*\n{bills}{payHint}',
-  ],
-  weekly: [
-    'Namaste Bhaiya 🙏\n*{amount}* ka payment kaafi din se pending hai (sabse purana bill {oldest} din ka).\nJitni jaldi ho sake karwa dijiye, badi meherbani hogi.\n\n*Pending Bills*\n{bills}{payHint}',
-    'Bhaiya namaste 🙏\nPichhle message ke baad bhi *{amount}* baaki dikh raha hai.\nKab tak ho payega, ek baar bata dijiye to hum note kar lein.\n\n*Pending Bills*\n{bills}{payHint}',
-    'Namaste Bhaiya 🙏\nAapke *{amount}* ke payment ka intezaar hai. Is hafte tak ho sake to bahut accha rahega.\n\n*Pending Bills*\n{bills}{payHint}',
-    'Namaste Bhaiya 🙏\nPlease payment ka thoda dekhiye, funds ki thodi zaroorat hai. *{amount}* baaki hai — poora na ho sake to jitna ho sake utna bhej dijiye.\n\n*Pending Bills*\n{bills}{payHint}',
-  ],
-  // kept for a customer set to "Gentle"/old saved wording; the 90+ day stage uses RIGOROUS below
-  frequent: [
-    'Namaste Bhaiya 🙏\n*{amount}* ka payment {age} se pending hai.\nAapse vinti hai ki jaldi karwa dijiye, ya payment ki ek date bata dijiye.\n\n*Pending Bills*\n{bills}{payHint}',
-  ],
+// A payment reminder is put together line by line for this customer and this moment (composePayment below), in the
+// wording you use when you edit messages. Always gentle; where it has to be firm it is firm politely: no "last
+// reminder", no threat about stopping goods.
+export const PAY_LINES = {
+  amount: {
+    gentle: ['Apna *{amount}* balance hai.', 'Abhi *{amount}* baaki hai.', 'Aapka *{amount}* ka hisaab baaki hai.', '*{amount}* ka payment baaki hai.'],
+    normal: ['Apka *{amount}* outstanding balance hai.', '*{amount}* ka payment kaafi din se pending hai.', 'Abhi *{amount}* baaki hai.', 'Apna *{amount}* balance hai.'],
+    firm: ['*{amount}* ka payment {age} se pending hai.', 'Abhi *{amount}* baaki hai, {age} ho gaye hain.', 'Apna *{amount}* ka payment {age} se ruka hua hai.', 'Apka *{amount}* outstanding balance hai.'],
+  },
+  ask: {
+    gentle: ['Samay mile to ek baar dekh lijiyega.', 'Jab suvidha ho, payment karwa dijiyega bhaiya.', 'Please thoda payment ka dekhiyega.', 'Ek baar dekh lijiyega, jitna ho sake.', 'Kripya payment ka dekhiyega.'],
+    normal: ['Please payment ka dekhiyega.', 'Please thoda dekh ke clear kar dijiye.', 'Jitni jaldi ho sake karwa dijiye, badi meherbani hogi.', 'Is hafte ho sake to bahut accha rahega.', 'Please payment kara ke nakki kijiye bhaiya.', 'Kab tak ho payega, ek baar bata dijiye to hum note kar lein.'],
+    firm: ['Please is hafte payment karwa dijiye bhaiya, badi madad ho jayegi.', 'Please aaj payment karke screenshot bhej dijiye.', 'Kaafi samay ho gaya hai bhaiya, please ab clear karwa dijiye.', 'Please ek pakki date bata dijiye, hum usi hisaab se rakh lenge.',
+      'Ek saath na ho sake to thoda-thoda karke bhi chalega, please shuruaat kar dijiye.', 'Aaj kuchh payment kar dijiye bhaiya, funds ki thodi zaroorat hai.'],
+  },
+  paid: ['Aapka *{paid}* mil gaya, dhanyawad 🙏', '*{paid}* ke liye dhanyawad bhaiya 🙏'],
+  missed: ['Aapne {promiseDate} ka bataya tha, shayad reh gaya hoga 🙏'],
+  replied: ['Ek baar phir yaad dila raha hu 🙏'],
+  silent: ['Pichhle message ke silsile mein ek baar phir yaad dila raha hu.', '{lastDate} ko bhi message kiya tha, shayad dekh nahi paaye honge.', 'Hisaab ek baar phir bhej raha hu.'],
 };
-// The 90+ day chase: one message every 2nd day, each a step further than the one before — not the same text again.
-// Warm and polite throughout, direct about what is needed (funds, even half, a date, today). {age} = "4 mahine" / "1 saal".
-// Steps 1–2 carry the bills; after the last step it goes on with the closing ones (step 2 onwards) in turn.
-export const RIGOROUS = [
-  'Namaste Bhaiya 🙏\nBahut din ho gaye, please thoda payment ka dekhiye. Funds ki zaroorat hai.\n\n*Pending Bills*\n{bills}{payHint}',
-  'Namaste Bhaiya 🙏\nPlease thoda dekhiye — kam se kam aadha hi karwa dijiye, baaki baad mein kar dena.\nAbhi *{amount}* baaki hai.',
-  'Bhaiya namaste 🙏\nPlease ek date bata dijiye, kab tak ho jayega? Hum usi hisaab se rakh lenge.',
-  'Namaste Bhaiya 🙏\nPlease thoda dekhiye, {age} ho gaye hain. Please aaj kuchh payment karwa dijiye.',
-  'Bhaiya namaste 🙏\nAaj thoda bhi bhej dijiye to badi madad ho jayegi. *{amount}* baaki hai aur funds ki dikkat chal rahi hai.',
-  'Namaste Bhaiya 🙏\nAgar koi dikkat hai to khul ke bata dijiye bhaiya, baat karke koi raasta nikal lete hain. Payment {age} se pending hai.',
-  'Namaste Bhaiya 🙏\nHisaab ek baar phir bhej raha hu, ek nazar dekh lijiye. Bas payment ka thoda dekhiye please.\n\n*Pending Bills*\n{bills}{payHint}',
-  'Bhaiya namaste 🙏\nKaafi baar yaad dila chuka hu, ab please aaj hi kuchh na kuchh payment kar dijiye. *{amount}* baaki hai.',
-];
-export function rigorousStep(i) { const n = RIGOROUS.length; return i < n ? i : 1 + ((i - n) % (n - 1)); }
-// A firm tone — for customers you marked "Firm" (or whose reminders you made firmer yourself). Direct, still respectful.
-export const FIRM_VARIANTS = [
-  'Namaste Bhaiya 🙏\n*{amount}* ka payment {age} se pending hai. Kai baar yaad dila chuke hain — ab ise aur nahi rok sakte.\nKripya is hafte poora payment clear kar dijiye.\n\n*Pending Bills*\n{bills}{payHint}',
-  'Bhaiya namaste 🙏\nAapka *{amount}* abhi tak baaki hai. Aaj-kal mein payment karwa dijiye, nahi to aage ka maal bhejna mushkil hoga.\n\n*Pending Bills*\n{bills}{payHint}',
-  'Namaste Bhaiya 🙏\nPayment ke liye yeh hamara aakhri yaad dilana hai — *{amount}* ({age} se) pending hai.\nTurant payment karke screenshot bhej dijiye, ya aaj hi phone par baat kar lijiye.\n\n*Pending Bills*\n{bills}{payHint}',
-];
+// never sent, not even from a line you once typed
+export const HARSH = /\b(aakhri|akhri|antim|last reminder|last time|last baar|warna|nahi to|legal|court|notice|aur nahi rok|kitni baar)\b|maal (band|rok)|supply (band|rok)|maal bhej\w* mushkil/i;
+const PUSHY = /\b(turant|fauran|aaj hi|immediately|urgent|jaldi se jaldi)\b|kai baar/i;      // left out for a customer set to Gentle
+const ASKS = /\b(please|plz|pls|kripya|dijiye|dijiyega|dekhiye|dekhiyega|dekh|bhej|karwa|kara|kijiye|kariye)\b/i;
+// A time period typed into one message ("5 mahine se", "2 saal ho gaye") is that customer's on that day: it is kept as
+// {age} and worked out again from their own bills every time, never copied as typed.
+export const unfixAge = l => String(l).replace(/\d+\s*\+?\s*(mahin[ae]|din|saal|months?|days?)(?=\s*(se\b|ho\s+(gaye|gaya|chuk)))/gi, '{age}');
+// How long the money has been pending: the age of the bill by which half the balance is that old or older. A small old
+// leftover does not make the whole amount "old". null when that half is an opening balance with no bill date.
+export function pendingDays(bills) {
+  const half = bills.reduce((a, b) => a + b.remaining, 0) / 2, dated = b => b.date >= '2000';
+  const order = [...bills].sort((a, b) => dated(a) - dated(b) || b.daysSince - a.daysSince);
+  let sum = 0;
+  for (const b of order) { sum += b.remaining; if (sum >= half) return dated(b) ? b.daysSince : null; }
+  return null;
+}
+const LONG = /kaafi (din|samay)|bahut (din|samay)/i;                       // "for a long time": not for a young bill
+const PERSONAL = /kai baar|har baar|pichhl|bolte|bola|kaha|promise/i;      // says something about one customer's past
+const skeleton = t => String(t).toLowerCase().replace(/₹[\d,]+|\{\w+\}|\d+/g, '#').replace(/[^a-z#]+/g, ' ').replace(/\s+/g, ' ').trim();
+const hash = t => [...String(t)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 11);
+// the first line of the pool, from `seed` on, that was not in the last messages to this customer
+function pick(pool, seed, sent) {
+  if (!pool.length) return null;
+  for (let i = 0; i < pool.length; i++) { const l = pool[(seed + i) % pool.length]; if (!sent.some(t => t.includes(skeleton(l)))) return l; }
+  return pool[seed % pool.length];
+}
+
+export function paymentLevel(cand) {
+  if (cand.tone === 'gentle' || cand.tone === 'firm') return cand.tone;
+  if (cand.stage === 'frequent') return (cand.round || 0) % 2 ? 'firm' : 'normal';
+  return cand.stage === 'weekly' ? 'normal' : 'gentle';
+}
+
+// cand: the calendar's payment item. Returns { lines, level }: the lines between the greeting and the bills.
+// Uses cand.recent (last texts sent), cand.since (paid / replied / lastDate / missed), cand.ownLines (your lines for
+// this customer) and cand.common (lines you wrote for two or more customers).
+export function composePayment(cand, vars) {
+  const level = paymentLevel(cand), round = cand.round || 0, seed = hash(cand.partyId || cand.name || '') + round;
+  const sent = (cand.recent || []).slice(-3).map(skeleton), last = sent.slice(-1);
+  const keep = l => /[\p{L}\p{N}]/u.test(l) && !HARSH.test(l) && !(level === 'gentle' && PUSHY.test(l));
+  const own = (cand.ownLines || []).map(unfixAge).filter(keep), common = (cand.common || []).filter(l => !PERSONAL.test(l)).map(unfixAge).filter(keep);
+  const isAmount = l => /\{(amount|overdue)\}/.test(l), isAsk = l => !isAmount(l) && ASKS.test(l) && !/order/i.test(l);
+  const days = vars.pendingDays;                                               // null: not known from the bills
+  const aged = l => (!l.includes('{age}') || days >= 45) && !(LONG.test(l) && days !== null && days < 45);
+  // your line for this customer comes first; if it went in the last message, another wording takes its turn
+  const slot = (kind, is) => own.filter(is).filter(aged).find(l => !last.some(t => t.includes(skeleton(l)))) || pick([...PAY_LINES[kind][level], ...common.filter(is)].filter(aged), seed, sent);
+  const since = cand.since || {}, out = [];
+  if (since.paid) out.push(pick(PAY_LINES.paid, seed, sent));
+  else if (since.missed) out.push(pick(PAY_LINES.missed, seed, sent));
+  else if (since.replied) out.push(pick(PAY_LINES.replied, seed, sent));
+  else if (since.lastDate && round % 3 === 1) out.push(pick(PAY_LINES.silent, seed, sent));
+  out.push(slot('amount', isAmount));
+  for (const l of own.filter(aged)) if (!isAmount(l) && !isAsk(l) && !last.some(t => t.includes(skeleton(l)))) out.push(l);
+  out.push(slot('ask', isAsk));
+  return { level, lines: [...new Set(out.filter(Boolean))].map(l => fill(l, vars)) };
+}
+
 export const SALES_VARIANTS = [
   'Namaste Bhaiya 🙏\nKaafi din ho gaye, *{lastItem}* ke baad koi order nahi aaya. Kuch chahiye ho to bataiye, stock taiyaar hai.',
   'Namaste Bhaiya 🙏\nNaye maal ki zarurat ho to bata dijiye, hum turant bhej denge.',
