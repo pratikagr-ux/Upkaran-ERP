@@ -18,7 +18,7 @@ export function loadConfig(env = process.env) {
     salesSharePct: n(env.SALES_SHARE_PCT, 40),             // calendar: this % of each day's messages are sales (P P S P S); unused slots go to the other side
     statusAnyTime: n(env.STATUS_ANY_TIME, 1), pauseStopsStatus: n(env.PAUSE_STOPS_STATUS, 0), pauseStopsReplies: n(env.PAUSE_STOPS_REPLIES, 1), maxPostsPerDay: n(env.MAX_POSTS_PER_DAY, 10), statusGapMinutes: n(env.STATUS_GAP_MINUTES, 30),     // Status posts: 0 per day turns them off
     dayPlan: env.DAY_PLAN !== '0',                           // 1 = build a daily list you approve; 0 = old behaviour (send straight from the ranked list)
-    listReadyHour: n(env.LIST_READY_HOUR, 18), autoApproveNext: n(env.AUTO_APPROVE_NEXT, 1), sendRefreshMinutes: n(env.SEND_REFRESH_MINUTES, 15),
+    listReadyHour: n(env.LIST_READY_HOUR, 18), autoApproveNext: n(env.AUTO_APPROVE_NEXT, 0), sendRefreshMinutes: n(env.SEND_REFRESH_MINUTES, 15),
     paymentGapDays: n(env.PAYMENT_GAP_DAYS, 15), salesGapDays: n(env.SALES_GAP_DAYS, 21), salesCycleDays: n(env.SALES_CYCLE_DAYS, 30),
     maxUnansweredPayment: n(env.MAX_UNANSWERED_PAYMENT, 6),    // after this many unanswered reminders, hand over to the owner
     // payment reminders speed up as the oldest unpaid bill gets older (days since invoice); never within N days of a payment

@@ -33,6 +33,8 @@ export const addDays = (ymd, n) => new Date(Date.parse(ymd + 'T00:00:00Z') + n *
 const dowOf = ymd => new Date(ymd + 'T00:00:00Z').getUTCDay();
 const later = (a, b) => (!a ? b : !b ? a : a > b ? a : b);
 const ymdOf = ts => ist(ts).ymd;
+// What an approved message said, ignoring figures: if the wording changes later (a template, a phrase, a season line) it needs your OK again
+const textSigOf = t => String(t || '').toLowerCase().replace(/[\d,.₹]+/g, '#').replace(/\s+/g, ' ').trim();
 const amountSigOf = c => c.kind === 'payment' ? `${Math.round(c.balance)}|${Math.round(c.overdueAmount)}` : '';
 
 export function limitOn(cfg, st, day, firstYmd) {
@@ -483,7 +485,12 @@ export function createCalendar({ cfg, st, save, event, brain, now, getErp, getBo
         if (s && s.amountSig !== it.amountSig && it.kind === 'payment' && !it.note) {
           it.tag = 'updated'; it.note = it.cand.balance < s.balance ? `Payment received — balance ${inr(s.balance)} → ${inr(it.cand.balance)}` : `Balance changed ${inr(s.balance)} → ${inr(it.cand.balance)}`;
         }
-        if (okKeys.has(it.key)) it.ok = true;
+        if (okKeys.has(it.key)) {
+          it.ok = true;
+          const sg = textSigOf(it.text);
+          if (s && s.textSig === undefined) s.textSig = sg;                           // approved before this rule existed: what shows now counts as approved
+          else if (s && s.textSig !== sg && s.amountSig === it.amountSig && !e && !it.customText) { it.ok = false; it.tag = 'reworded'; it.note ||= 'The wording changed since you approved it — read it and approve again'; }
+        }
         else if (day.approvedAt) { it.tag ||= 'new'; it.ok = !!cfg.autoApproveNext; }
         else it.ok = false;
         it.originLabel = it.origin === 'repeat' && it.kind === 'payment' ? STAGE_LABEL[it.cand.stage] || ORIGIN.repeat : ORIGIN[it.origin] || '';
@@ -523,11 +530,11 @@ export function createCalendar({ cfg, st, save, event, brain, now, getErp, getBo
       case 'approve': {
         ov.approvedAt = now(); const live = day.items.filter(i => i.status !== 'sent');
         ov.okKeys = [...new Set([...(ov.okKeys || []), ...live.filter(i => i.status === 'queued').map(i => i.key)])];
-        ov.snap = { ...(ov.snap || {}) }; for (const i of live) ov.snap[i.key] = { amountSig: i.amountSig, balance: i.cand?.balance || 0, name: i.name };
+        ov.snap = { ...(ov.snap || {}) }; for (const i of live) ov.snap[i.key] = { amountSig: i.amountSig, balance: i.cand?.balance || 0, name: i.name, textSig: textSigOf(i.text) };
         log('approved', `${fmtDate(a.day)} approved: ${live.length} message${live.length === 1 ? '' : 's'}`); break;
       }
       case 'unapprove': ov.approvedAt = null; ov.okKeys = []; log('unapproved', `${fmtDate(a.day)}: approval withdrawn`); break;
-      case 'approveItem': if (!it || it.status !== 'queued') return false; ov.okKeys = [...new Set([...(ov.okKeys || []), it.key])]; (ov.snap ||= {})[it.key] = { amountSig: it.amountSig, balance: it.cand?.balance || 0, name: it.name }; break;
+      case 'approveItem': if (!it || it.status !== 'queued') return false; ov.okKeys = [...new Set([...(ov.okKeys || []), it.key])]; (ov.snap ||= {})[it.key] = { amountSig: it.amountSig, balance: it.cand?.balance || 0, name: it.name, textSig: textSigOf(it.text) }; break;
       case 'skip': {
         if (!it || !['queued', 'review'].includes(it.status)) return false;
         // what to do instead: '' = just skip this day; '7' / '14' / '21' / '28' = move it that many days; 'date:YYYY-MM-DD'; 'stop'

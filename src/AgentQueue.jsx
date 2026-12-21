@@ -261,8 +261,8 @@ export default function AgentQueue({ shadow }) {
   const past = day.day < today;
   const dayPosts = postsOn(posts, day.day, today);
 
-  const approve = async () => {
-    const q = n(day, 'queued');
+  const approve = async count => {
+    const q = typeof count === 'number' ? count : n(day, 'queued');
     if (!window.confirm(`Approve ${q} message${q === 1 ? '' : 's'} for ${dayName(day.day, today)}, ${dateShort(day.day)}?${shadow ? '\n\nThe agent is in shadow mode: it will only record "would send".' : '\n\nThey go out one by one on that day, within your hours and limits. If a payment or sale comes in first, the list and messages update by themselves.'}`)) return;
     if (await send('approve', null, null, day.day)) toast('Approved — messages go out on ' + dateShort(day.day));
   };
@@ -283,7 +283,7 @@ export default function AgentQueue({ shadow }) {
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         {!dim && <span style={{ fontSize: 12, color: C.sub, minWidth: 18 }}>{idx + 1}.</span>}
         <PartyLink id={i.partyId} name={i.name} style={{ fontSize: 14 }} />{kindBadge(i.kind)}{statusBadge(i, day, mode)}
-        {i.tag === 'new' && <Badge v="Joined after approval" color="blue" />}{i.tag === 'updated' && <Badge v="Updated" color="blue" />}{i.edited && <Badge v="Your message" color="gray" />}
+        {i.tag === 'new' && <Badge v="Joined after approval" color="blue" />}{i.tag === 'reworded' && <Badge v="Wording changed" color="amber" />}{i.tag === 'updated' && <Badge v="Updated" color="blue" />}{i.edited && <Badge v="Your message" color="gray" />}
       </div>
       {(i.originLabel || i.movedFrom) && <div style={{ fontSize: 12, color: C.sub, margin: `3px 0 0 ${ind}px` }}>{i.originLabel}{i.movedFrom ? `${i.originLabel ? ' · ' : ''}moved from ${dateShort(i.movedFrom)} (that day was full or closed)` : ''}</div>}
       {infoLine(i) && <div style={{ fontSize: 12, color: C.sub, margin: `2px 0 0 ${ind}px` }}>{infoLine(i)}</div>}
@@ -393,6 +393,19 @@ export default function AgentQueue({ shadow }) {
       {waiting(day)} waiting · {sentItems.length} {mode === 'live' ? 'sent' : 'would-send'} · {gone.filter(i => i.status === 'skipped').length} skipped · {gone.filter(i => i.status === 'dropped').length} taken off{n(day, 'review') ? ` · ${n(day, 'review')} need your look` : ''} · limit {day.limit}{day.closed && day.day === today ? ' · sending hours are over for today' : ''}
       {dayPosts.length > 0 && ` · 📸 ${dayPosts.length} Status post${dayPosts.length === 1 ? '' : 's'}`}
     </div>}
+    {!past && !day.off && day.approvedAt && (() => {
+      const added = day.items.filter(i => i.status === 'queued' && i.tag === 'new'), reworded = day.items.filter(i => i.status === 'queued' && i.tag === 'reworded'), updated = day.items.filter(i => i.tag === 'updated' && i.status !== 'sent'), off = gone.filter(i => i.status === 'dropped');
+      if (!added.length && !reworded.length && !updated.length && !off.length) return null;
+      const line = (c, t, list) => list.length ? <div style={{ fontSize: 12, padding: '2px 0' }}><b style={{ color: c }}>{t}</b> {list.map(i => i.name).join(', ')}</div> : null;
+      return <div style={{ margin: '6px 0 8px', padding: '8px 10px', border: `1px solid ${added.length || reworded.length ? C.amber : C.bdr}`, borderRadius: 8, background: added.length || reworded.length ? '#FFFBEB' : C.bg }}>
+        <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 2 }}>Changes since you approved this day</div>
+        {line(C.amber, `Waiting for your OK — added (${added.length}):`, added)}
+        {line(C.amber, `Waiting for your OK — wording changed (${reworded.length}):`, reworded)}
+        {line(C.blue, `Figures updated, still approved (${updated.length}):`, updated)}
+        {off.length > 0 && <div style={{ fontSize: 12, padding: '2px 0' }}><b style={{ color: C.sub }}>Taken off ({off.length}):</b> {off.map(i => `${i.name} (${i.reason})`).join(' · ')}</div>}
+        {(added.length > 0 || reworded.length > 0) && <div style={{ marginTop: 6 }}><Btn size="sm" variant="success" onClick={() => approve(added.length + reworded.length)}>{`Approve these ${added.length + reworded.length} change${added.length + reworded.length === 1 ? '' : 's'}`}</Btn> <span style={{ fontSize: 11, color: C.sub }}>Nothing new goes out on this day until you do. Or approve them one by one below.</span></div>}
+      </div>;
+    })()}
     {!day.off && !live.length && !sentItems.length && <div style={{ padding: '14px 0', color: C.sub, fontSize: 13 }}>Nobody is lined up for this day{gone.length ? ' (everyone was skipped or taken off)' : ''}.</div>}
     {live.map((i, idx) => renderItem(i, idx))}
     {sentItems.length > 0 && <div style={{ marginTop: 6 }}>{sentItems.map((i, idx) => renderItem(i, live.length + idx))}</div>}

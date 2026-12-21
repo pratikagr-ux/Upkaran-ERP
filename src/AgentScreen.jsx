@@ -65,7 +65,7 @@ const LIMIT_FIELDS = [
   ['maxUnansweredPayment', 'Stop after this many unanswered reminders', 'then it asks you to call'],
   ['maxPostsPerDay', 'Most Status posts a day', '100 = no limit (everything due goes out), 0 turns Status posts off'], ['statusGapMinutes', 'Minutes between Status posts', '0 = everything due goes out together'], ['statusAnyTime', 'Post Status at any hour or day', '1 = always open, 0 = only in business hours'],
   ['pauseStopsStatus', 'Pause also stops Status posts', '0 = no, Status posts keep going while messages are paused · 1 = yes'], ['pauseStopsReplies', 'Pause also stops automatic replies to customers', '1 = yes · 0 = replies (QR, account, bills…) keep going while reminders are paused'],
-  ['autoApproveNext', 'A customer who joins an approved day is approved too', '1 = yes, 0 = it waits for your approval'],
+  ['autoApproveNext', 'A customer who joins an approved day is approved too', '0 = it waits for your approval (default), 1 = it goes out without asking'],
   ['sendRefreshMinutes', 'Re-read payments before sending if data is older than (min)', 'smaller = fresher, more data use'],
 ];
 const newRule = () => ({ id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: 'New rule', enabled: true, action: 'reply', notify: false, keywords: [], reply: '' });

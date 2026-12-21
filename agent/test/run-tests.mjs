@@ -625,6 +625,16 @@ await t('calendar: someone joining an approved day is approved (setting on) or w
     const joined = calDay(b).items.find(i => i.tag === 'new'); ok(joined, 'someone joined'); eq(joined.ok, !!auto);
   }
 });
+await t('calendar: a message whose wording changed after you approved it waits for your OK again (figures changing alone does not)', async () => {
+  const b = await planBuild(); await act(b, 'approve'); const k = keyOf(b, 'Alpha Traders');
+  ok(calDay(b).items.every(i => i.ok), 'approved'); eq(calDay(b).items.filter(i => i.tag === 'reworded').length, 0, 'unchanged wording stays approved');
+  b.store.st.cal.days[TODAY].snap[k].textSig = 'something else entirely';          // as if the template had been different when you approved it
+  b.agent.calendar.rebuild(); const it = calDay(b).items.find(i => i.key === k);
+  eq([it.tag, it.ok, it.status], ['reworded', false, 'queued']); ok(/wording changed/i.test(it.note));
+  ok(calDay(b).items.filter(i => i.key !== k).every(i => i.ok), 'the others are untouched');
+  await act(b, 'approveItem', k); const again = calDay(b).items.find(i => i.key === k); eq([again.ok, again.tag || null], [true, null]);
+});
+await t('calendar: new joiners wait for your OK by default', async () => { const { DEFAULT_LIMITS } = await import('../../src/agentRules.mjs'); eq(DEFAULT_LIMITS.autoApproveNext, 0); });
 await t('calendar: actions for past days and unknown actions are ignored', async () => {
   const b = await planBuild(); const k = keyOf(b, 'Alpha Traders');
   eq(await b.agent.applyPlanActions([{ op: 'skip', key: k, day: '2026-12-01' }, { op: 'explode', key: k, day: TODAY }]), 0);

@@ -57,7 +57,7 @@ export const DEFAULT_LIMITS = {
   payWeeklyFromDays: 30, payWeeklyGapDays: 7, payFrequentFromDays: 90, payFrequentGapDays: 2, afterPaymentDays: 15, chatQuietDays: 3,
   thankYou: 1, noteReplies: 1, standingOn: 1, thankOfferPct: 50, readScreenshots: 1, dispatchMsg: 1, receivedCheckDays: 2, polls: 1, albums: 1, waLabels: 1, catalog: 0, goodPayerSlow: 1, monthlyStatement: 0,
   lighterGapDays: 15, introGapDays: 30, cycleNudge: 1, leadReplies: 0, maxCards: 4, slowDays: 60,
-  maxPostsPerDay: 10, statusGapMinutes: 30, statusAnyTime: 1, pauseStopsStatus: 0, pauseStopsReplies: 1, listReadyHour: 18, autoApproveNext: 1, sendRefreshMinutes: 15,
+  maxPostsPerDay: 10, statusGapMinutes: 30, statusAnyTime: 1, pauseStopsStatus: 0, pauseStopsReplies: 1, listReadyHour: 18, autoApproveNext: 0, sendRefreshMinutes: 15,
 };
 // Hard ceilings: whatever is typed in the app, the agent never goes outside these.
 export const LIMIT_RANGES = {
