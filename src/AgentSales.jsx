@@ -13,7 +13,7 @@ import { supabase } from './supabaseClient.js';
 import { state, save } from './store.js';
 import { Btn, Badge, useIsMobile } from './App.jsx';
 import { shrinkImage } from './AgentPosts.jsx';
-import { DEFAULT_AUDIENCE, sanitizeSettings } from './agentRules.mjs';
+import { DEFAULT_AUDIENCE, sanitizeSettings, stripRates } from './agentRules.mjs';
 import { DEFAULT_SALES_TEMPLATES, SALES_TEMPLATE_LABELS, fillT, displayName, cardUnits, variantLabel, variantLines } from './salesKit.mjs';
 
 const card = { background: C.surf, border: `1px solid ${C.bdr}`, borderRadius: 10, padding: 16, marginBottom: 14 };
@@ -74,9 +74,9 @@ export function ProductCards({ toast, slowDays = 60, noRates = new Set(), inTab 
   };
   const postStatus = async it => {
     const s = await DB.getSession(); if (!s) { toast('Sign in again first', 'error'); return; }
-    const caption = fillT(DEFAULT_SALES_TEMPLATES.card, { itemName: displayName(it), desc: it.waDesc || '', rateLine: it.group ? '\n' + variantLines(null, it) : '' }).trim();
-    const { error } = await supabase.from('agent_posts').insert({ user_id: s.user.id, caption, image_url: it.photos[0], item_id: leadOf(it).id, audience: DEFAULT_AUDIENCE, status: 'draft' });
-    toast(error ? error.message : 'Status post drafted — approve it under Status posts', error ? 'error' : undefined);
+    const caption = stripRates(fillT(DEFAULT_SALES_TEMPLATES.card, { itemName: displayName(it), desc: it.waDesc || '', rateLine: it.group ? '\n' + variantLines(null, it) : '' }).trim());   // daily-set posts go without rates
+    const { error } = await supabase.from('agent_posts').insert({ user_id: s.user.id, caption, image_url: it.photos[0], item_id: leadOf(it).id, audience: { ...DEFAULT_AUDIENCE, roles: [...DEFAULT_AUDIENCE.roles], set: 'main' }, repeat: { days: [1, 2, 3, 4, 5, 6, 0], time: '09:00' }, active: true, status: 'draft' });
+    toast(error ? error.message : 'Drafted in the daily set — approve it under Status posts', error ? 'error' : undefined);
   };
 
   return <div style={card}>
@@ -146,7 +146,7 @@ export function ProductCards({ toast, slowDays = 60, noRates = new Set(), inTab 
               <Btn size="sm" variant="ghost" onClick={() => setEdit(null)}>Cancel</Btn>
               {isReady(it) && !fresh && <Btn size="sm" variant="secondary" onClick={() => { if (window.confirm(`Announce ${displayName(it)} as a new arrival? For the next 14 days, customers who buy ${it.cat} get its photo (in place of their next check-in, after you approve the day).`)) { store(leadOf(it).id, { waNewUntil: ymdIn(14) }); setEdit(null); toast('Announced — it will appear in the calendar'); } }}>📣 Announce as new arrival</Btn>}
               {fresh && <Btn size="sm" variant="ghost" onClick={() => { store(it.group ? it.memberIds : it.id, { waNewUntil: undefined }); setEdit(null); }}>Stop new-arrival messages</Btn>}
-              {isReady(it) && <Btn size="sm" variant="secondary" onClick={() => postStatus(it)}>📸 Draft a Status post</Btn>}
+              {isReady(it) && <Btn size="sm" variant="secondary" onClick={() => postStatus(it)}>📸 Draft a daily Status post</Btn>}
             </div>
           </div>}
         </div>; })}

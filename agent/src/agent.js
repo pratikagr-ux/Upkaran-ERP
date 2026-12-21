@@ -1218,6 +1218,23 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       event({ ts: now(), type: 'escalation', name: '+' + phone, phone, text, note: 'Catalogue order', intent: 'order' });
       await notifyOwner(`🛒 Order from +${phone} (not in your parties):\n${text}\nPlease reply to them yourself.`); save(); return { action: 'lead-catalogue-order' };
     }
+    if (!party && media === 'photo' && getMedia && cfg.readScreenshots !== 0 && !cart) {   // a payment screenshot from a number that is not in your parties (they paid from a relative's / shop phone)
+      let buf = null, r = null; try { buf = await getMedia(); r = amountFromText(await readImage(buf)); } catch { /* alert without a reading */ }
+      if (r) {
+        const nums = [r.amount, ...(r.alts || [])];
+        const hits = erp.state.parties.filter(p => !p.test && nums.some(n => Math.abs(erp.getCustomerBal(p.id) - n) < 1));
+        const L = ((st.leads ||= {})[phone] ||= { phone, first: ts, texts: [], greeted: 0, alerts: 0 });
+        L.texts.push({ ts, text: String(shownIn).slice(0, 300) }); L.texts = L.texts.slice(-10); L.last = ts; L.done = false;
+        if (hits.length === 1) {
+          const m = hits[0]; await keepProof(m, { media, getMedia: async () => buf, ts, id });
+          await notifyOwner(`📎 +${phone} (not in your parties) sent a payment screenshot reading ${inr(r.amount)}.\nThat is exactly what *${m.name}* owes, so it is probably theirs.`);
+          const ok = await proposePayment(m, { text: String(r.amount), ts, why: `A screenshot from +${phone} (not saved under ${m.name}) reads ${inr(r.amount)}, which is their exact balance.` });
+          event({ ts: now(), type: 'decision', name: m.name, intent: 'lead-payment-match', note: `Screenshot from +${phone} reads ${inr(r.amount)} = ${m.name}'s balance` });
+          save(); return { action: 'lead-payment-match', proposed: !!ok };
+        }
+        about = (about ? about + '\n' : '') + `Screenshot reads ${inr(r.amount)}` + (hits.length ? ` — the same as the balance of: ${hits.slice(0, 5).map(h => h.name).join(', ')}` : ' — no customer owes exactly that');
+      }
+    }
     if (!party && late) { await notifyOwner(`📨 +${phone} (not in your parties) wrote while the agent was off:\n${text || '[' + media + ']'}\nPlease reply yourself.`); save(); return { action: 'late-lead' }; }
     if (!party) { const r = await handleLead({ phone, text, ts, shownIn, about }); save(); return r; }   // not in your parties: tell you (or the new-number flow)
     if (!media && receivedReply(phone, party, text)) return quiet('received');

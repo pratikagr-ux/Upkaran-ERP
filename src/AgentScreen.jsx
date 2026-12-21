@@ -63,7 +63,7 @@ const LIMIT_FIELDS = [
   ['cycleNudge', 'Regular customers: message at their own usual order time', '1 = yes (e.g. orders every 20 days → day 18)'], ['introGapDays', 'Never bought: introduction every (days)', '0 = never'],
   ['maxCards', 'Product photos per reply', ''], ['slowDays', 'Slow stock: no sale or purchase for (days)', ''], ['leadReplies', 'Answer new numbers (not in parties, not in your phone)', '0 = only tell me (no reply) · 1 = namaste + photos without rates'], ['salesSharePct', 'Sales share of each day\'s messages (%)', '40 = 2 of every 5; unused slots go to payment'], ['minBalance', 'Skip balances below (₹)', ''], ['smallLeftover', 'Small old leftover (₹)', 'an old bill below this and under 10% of the balance doesn\'t make reminders faster'],
   ['maxUnansweredPayment', 'Stop after this many unanswered reminders', 'then it asks you to call'],
-  ['maxPostsPerDay', 'Most Status posts a day', '0 turns Status posts off'], ['statusGapMinutes', 'Minutes between Status posts', '0 = everything due goes out together'], ['statusAnyTime', 'Post Status at any hour or day', '1 = always open, 0 = only in business hours'],
+  ['maxPostsPerDay', 'Most Status posts a day', '100 = no limit (everything due goes out), 0 turns Status posts off'], ['statusGapMinutes', 'Minutes between Status posts', '0 = everything due goes out together'], ['statusAnyTime', 'Post Status at any hour or day', '1 = always open, 0 = only in business hours'],
   ['pauseStopsStatus', 'Pause also stops Status posts', '0 = no, Status posts keep going while messages are paused · 1 = yes'], ['pauseStopsReplies', 'Pause also stops automatic replies to customers', '1 = yes · 0 = replies (QR, account, bills…) keep going while reminders are paused'],
   ['autoApproveNext', 'A customer who joins an approved day is approved too', '1 = yes, 0 = it waits for your approval'],
   ['sendRefreshMinutes', 'Re-read payments before sending if data is older than (min)', 'smaller = fresher, more data use'],
@@ -390,7 +390,7 @@ export default function AgentModule() {
           color={!control?.heartbeat_at ? C.sub : !running ? C.red : hb?.paused ? C.amber : C.green}
           sub={control?.heartbeat_at ? `${hb?.mode ? hb.mode.toUpperCase() + ' · ' : ''}seen ${ago(control.heartbeat_at)}` : 'start it on the Mac'} />
         <StatCard label="Today" value={hb ? `${hb.today.payment + hb.today.sales} / ${hb.limitToday}` : '—'} color={C.blue}
-          sub={hb ? `${hb.today.payment} payment · ${hb.today.sales} sales · ${hb.today.replies} replies${hb.postLimit ? ` · ${hb.postsToday || 0}/${hb.postLimit} posts` : ''}` : 'new conversations / daily limit'} />
+          sub={hb ? `${hb.today.payment} payment · ${hb.today.sales} sales · ${hb.today.replies} replies${hb.postLimit ? ` · ${hb.postsToday || 0}${hb.postLimit >= 100 ? '' : '/' + hb.postLimit} posts` : ''}` : 'new conversations / daily limit'} />
         <div onClick={() => setTab('inbox')} style={{ cursor: 'pointer' }} title="Open Inbox"><StatCard label="Needs you" value={esc.length} color={esc.length ? C.red : C.green} sub={esc.length ? 'customer replies to handle' : 'nothing waiting'} /></div>
         <StatCard label="Lined up" value={hb ? hb.candidates.payment + hb.candidates.sales : '—'} color={C.purple}
           sub={hb ? `${hb.candidates.payment} overdue · ${hb.candidates.sales} sales check-ins` : ''} />

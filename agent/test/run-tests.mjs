@@ -1689,6 +1689,15 @@ await t('proofs: a photo from a party is noted in the ERP once, with what could 
   eq(saved.length, 1); eq([saved[0].partyId, saved[0].amount, saved[0].refs], ['A', 5000, ['429912345678']]);
 });
 
+await t('proofs: a screenshot from an unsaved number whose amount is exactly one customer\'s balance is matched to them, never answered', async () => {
+  const saved = [], erp0 = await loadErp(rows()), A = erp0.state.parties.find(x => x.id === 'A'), bal = Math.round(erp0.getCustomerBal('A'));
+  const erpWriter = { update: async (key, change) => { if (key !== 'data:paymentProofs') return true; const next = change(saved); if (!next) return false; saved.splice(0, saved.length, ...next); return true; } };
+  const store = openState(tmp()), transport = createFakeTransport(), cfg = cfgBase(), clock = { t: TUE_11 };
+  const agent = createAgent({ cfg, loadRows: async () => rows(), loadErp, transport, brain: createBrain({ cfg, erp: erp0, client: null }), store, erpWriter, now: () => clock.t, rnd: () => 0.5,
+    readImage: async () => 'Payment successful ₹' + bal.toLocaleString('en-IN') + ' UPI transaction ID 429912345678' });
+  const r = await agent.handleInbound({ phone: '919800000042', text: '', media: 'photo', id: 'u1', ts: TUE_11, getMedia: async () => Buffer.from('x') });
+  ok(bal > 100, 'test needs a balance'); eq(r.action, 'lead-payment-match'); eq(saved.map(x => [x.partyId, x.amount]), [['A', bal]]); eq(transport.sent.filter(m => m.phone === '919800000042').length, 0, 'nothing sent to the unknown number'); ok(transport.sent.length >= 1, 'you are told');
+});
 await t('drafts: screenshots not yet in the books wait for approval, with bank, amount and balance filled in', async () => {
   const { paymentDrafts, draftEntries, accountFromText } = await import('../../src/paymentProofs.mjs');
   eq([accountFromText('Paid to MAHAMAYA Traders'), accountFromText('to Upkaran'), accountFromText('Washing machine'), accountFromText('Mahamaya Upkaran')], ['mm', 'upkaran', null, null]);
