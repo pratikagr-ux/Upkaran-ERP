@@ -6739,7 +6739,9 @@ function EditTxnModal({txn,onClose,onSaved}) {
     : txn.type==='party_payment' ? {id:'party_receipt',label:'Party Payment / Receipt',dir:'in',party:'customer'}
     : txn.type==='receipt' ? {id:'other_receipt',label:'Other Receipt',dir:'in',party:null}
     : (allCats.find(c=>c.id===txn.category) || {id:txn.category,label:getCatLabel(txn.category),dir:'out',party:null});
-  const lockCategory = !!txn.partyId;
+  // A transfer keeps being a transfer: without this, saving any edit turned it into a plain payment and the
+  // destination account silently stopped receiving the money (an 80,000 cash drop on 20 Dec).
+  const lockCategory = !!txn.partyId || txn.type==='transfer';
   const candidateCats = lockCategory ? [origMeta] : allCats.filter(c=>c.party===null&&c.id!=='transfer');
   const [categoryId,setCategoryId]=useState(origMeta.id);
   const catMeta = allCats.find(c=>c.id===categoryId) || origMeta;
@@ -6776,7 +6778,7 @@ function EditTxnModal({txn,onClose,onSaved}) {
       {lockCategory
         ? <div style={{fontSize:12,color:C.sub,background:'#F9FAFB',padding:'8px 12px',borderRadius:7,border:`1px solid ${C.bdr}`}}>
             Category: <b style={{color:C.txt}}>{origMeta.label}</b>{txn.partyName?<> — linked to <b style={{color:C.txt}}>{txn.partyName}</b></>:''}
-            <div style={{fontSize:11,color:C.muted,marginTop:2}}>Party-linked entries keep their category — delete and re-enter to change the party.</div>
+            <div style={{fontSize:11,color:C.muted,marginTop:2}}>{txn.type==='transfer'?'Transfers keep their type — delete and re-enter to change the accounts.':'Party-linked entries keep their category — delete and re-enter to change the party.'}</div>
           </div>
         : <div>
             <label style={{fontSize:11,fontWeight:700,color:C.sub,textTransform:'uppercase',letterSpacing:.5,display:'block',marginBottom:4}}>Category</label>

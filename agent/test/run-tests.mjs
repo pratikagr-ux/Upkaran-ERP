@@ -1590,6 +1590,10 @@ await t('books: money entries that do not tie up are caught', async () => {
   eq(titles(await audit(d => { d.txns.push({ id: 'e', date: '', amount: 10, account: 'cash', type: 'payment', category: 'office', createdAt: '2026-12-04T00:00:00Z' }); })), ['Entry without a date']);
   ok(titles(await audit(d => { d.txns.push({ id: 'e', date: '2026-12-05', amount: 9000, account: 'cash', type: 'payment', category: 'office' }); })).includes('Cash went below zero'));
 });
+await t('books: a transfer that was saved as a payment is caught (the cash drop of 20 Dec)', async () => {
+  eq(titles(await audit(d => { d.txns.push({ id: 'x1', date: '2026-12-05', amount: 100, account: 'od', toAccount: 'cash', type: 'payment', category: 'transfer', createdAt: '2026-12-05T00:00:00Z' }); })), ['Transfer saved as a payment']);
+  eq(titles(await audit(d => { d.txns.push({ id: 'x1', date: '2026-12-05', amount: 100, account: 'od', toAccount: 'cash', type: 'transfer', createdAt: '2026-12-05T00:00:00Z' }); })), []);
+});
 await t('books: bills that do not add up, repeats, below zero stock, missing bills', async () => {
   eq(titles(await audit(d => { d.sales[0].total = 999; d.payments[0].amount = d.txns[0].amount = 999; })), ['Sale total differs from its lines']);
   ok(titles(await audit(d => { d.sales.push({ ...d.sales[0], id: 'S2' }); d.items[0].stock = -1; })).includes('Same sale bill twice?'));

@@ -76,6 +76,7 @@ export function auditBooks(data, { today, accounts = [], ignored = [] } = {}) {
     if (!isDate(t.date)) add('money', 'error', `txn:${t.id}:nodate`, 'Entry without a date', `${t.payee || t.partyName || 'Entry'} · ${inr(t.amount)} (${t.account}) has no date, so it is missing from monthly profit and expense reports.`, null);
     else if (t.date > today) add('money', 'error', `txn:${t.id}:future`, 'Entry dated in the future', `${t.payee || t.partyName || 'Entry'} · ${inr(t.amount)} is dated ${dmy(t.date)}.`, t.date);
     if (t.type === 'transfer' && (!t.toAccount || t.toAccount === t.account)) add('money', 'error', `txn:${t.id}:transfer`, 'Transfer with no destination', `${inr(t.amount)} on ${dmy(t.date)} left ${t.account} but did not arrive anywhere else.`, t.date);
+    if (t.type !== 'transfer' && t.toAccount) add('money', 'error', `txn:${t.id}:nottransfer`, 'Transfer saved as a payment', `${inr(t.amount)} on ${dmy(t.date)} from ${t.account} names ${t.toAccount} as its destination but is not a transfer, so ${t.toAccount} never received it.`, t.date);
     if (t.type === 'payment' && !t.partyId && !t.category) add('money', 'warn', `txn:${t.id}:nocat`, 'Expense without a category', `${t.payee || 'Expense'} · ${inr(t.amount)} on ${dmy(t.date)}.`, t.date);
   }
   check('money', 'Cash/bank entries checked (date, party, category)', txns.length);
