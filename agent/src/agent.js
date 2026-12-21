@@ -1166,8 +1166,14 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     return r && { ...r, account: proof.account };
   }
 
-  async function handleInbound({ phone, text = '', ts = now(), fromMe = false, media = null, statusReply = null, quoted = null, selfChat = false, id = null, poll = null, cart = null, getMedia = null }) {
+  async function handleInbound({ phone, text = '', ts = now(), fromMe = false, media = null, statusReply = null, quoted = null, selfChat = false, id = null, poll = null, cart = null, getMedia = null, late = false }) {
     let tapped = null, cartCards = null;
+    if (id) {                                                       // the same message can reach us twice (live, then again after a reconnect)
+      const seen = (st.seenIn ||= {});
+      if (seen[id]) return { action: 'duplicate' };
+      seen[id] = ts;
+      const ids = Object.keys(seen); if (ids.length > 800) for (const k of ids.sort((a, b) => seen[a] - seen[b]).slice(0, ids.length - 600)) delete seen[k];
+    }
     if (cart) {                                                     // a cart from your WhatsApp catalogue: an order, in words
       const byPid = new Map(Object.entries(st.catalog?.items || {}).map(([cid, m]) => [m.pid, cid]));
       const lines = (cart.items || []).map(x => { const c = book && byPid.has(x.productId) ? book.byId.get(byPid.get(x.productId)) : null; return { c, name: c ? displayName(c) : x.name || 'item', qty: x.qty || 1 }; });
@@ -1212,6 +1218,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       event({ ts: now(), type: 'escalation', name: '+' + phone, phone, text, note: 'Catalogue order', intent: 'order' });
       await notifyOwner(`🛒 Order from +${phone} (not in your parties):\n${text}\nPlease reply to them yourself.`); save(); return { action: 'lead-catalogue-order' };
     }
+    if (!party && late) { await notifyOwner(`📨 +${phone} (not in your parties) wrote while the agent was off:\n${text || '[' + media + ']'}\nPlease reply yourself.`); save(); return { action: 'late-lead' }; }
     if (!party) { const r = await handleLead({ phone, text, ts, shownIn, about }); save(); return r; }   // not in your parties: tell you (or the new-number flow)
     if (!media && receivedReply(phone, party, text)) return quiet('received');
     for (const ph of partyPhones(party)) st.unanswered[ph] = 0;   // a reply from any of their numbers counts
@@ -1224,7 +1231,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       event({ ts: now(), type: 'decision', name: party.name, intent: 'sales: catalogue order', note: String(text).slice(0, 120) });
       save(); return { action: 'handled', intent: r.intent, escalated: !!r.escalated, sales: true };
     }
-    if (media && !text && (media === 'photo' || media === 'document')) {   // most often a payment screenshot: already recorded → confirm it
+    if (!late && media && !text && (media === 'photo' || media === 'document')) {   // most often a payment screenshot: already recorded → confirm it
       const conf = confirmRecentPayment(party);
       if (conf) {
         const can = canReply({ phone, now: now(), cfg, st, test: !!party.test });
@@ -1233,7 +1240,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
         save(); return { action: 'handled', intent: 'paid_confirmed', escalated: false };
       }
     }
-    if (media && !text) {                                     // a photo / PDF / voice note: most often a payment screenshot — for you to check (no reply)
+    if (media && (!text || late)) {                           // a photo / PDF / voice note: most often a payment screenshot — for you to check (no reply)
       st.escalations.push({ ts, partyId: party.id, name: party.name, phone, text: shownIn, note: `Sent a ${media} — maybe a payment screenshot; please check`, done: false });
       event({ ts: now(), type: 'escalation', partyId: party.id, name: party.name, phone, text: shownIn, note: `Sent a ${media} — maybe a payment screenshot; please check`, intent: 'media' });
       if (media === 'photo' || media === 'document') st.lastShot = { partyId: party.id, ts: now(), ymd: ist(ts).ymd };
@@ -1242,6 +1249,13 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       await notifyOwner(`📎 ${party.name} (+${phone}) sent a ${media}. Please check WhatsApp.${about ? '\n' + about : ''}${cand.balance ? `\nOutstanding: ${inr(cand.balance)}` : ''}${media === 'photo' || media === 'document' ? '\n\n' + bankHint(party) + (erpWriter ? `\n\nIf it is a payment, record it here in "message yourself": *upkaran <amount>* or *mm <amount>* (cash / ashi too) — e.g. *mm 5000*` : '') : ''}`);
       if (media === 'photo' || media === 'document') await proposePayment(party, { text: shotText, ts, into: shot?.account || null, why: `${party.name} sent a ${media}${shotText ? ' (amount read from the screenshot — please check it)' : ''}.` });
       save(); return { action: 'handled', intent: 'media', escalated: true };
+    }
+    if (late) {                                               // written while the agent was off: no automatic answer to an old message — you are told
+      const when = ist(ts).ymd + ' ' + new Date(ts).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
+      st.escalations.push({ ts, partyId: party.id, name: party.name, phone, text: shownIn, note: 'Wrote while the agent was off — please reply yourself', done: false });
+      event({ ts: now(), type: 'escalation', partyId: party.id, name: party.name, phone, text: shownIn, note: 'Wrote while the agent was off', intent: 'late' });
+      await notifyOwner(`📨 ${party.name} (+${phone}) wrote while the agent was off (${when}):\n${text}\nPlease reply yourself.`);
+      save(); return { action: 'handled', intent: 'late', escalated: true };
     }
     const d = await brain.decideReply({ cand, history: st.convos[phone] || [], inbound: text, now: now() });
     // sales talk ("gas stove", "more", a model name, "10 pc", "2" on a Status) — unless the message is about payment, a dispute, stop…

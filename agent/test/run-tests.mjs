@@ -797,6 +797,15 @@ await t('a photo from a customer goes to you (maybe a payment screenshot) with a
   const b = await planBuild(NEW_PACE, xRows()); await b.agent.handleInbound({ phone: '919877777777', text: '', media: 'photo', ts: TUE_11 });
   ok(/payment screenshot/.test(b.store.st.escalations.at(-1).note)); eq(b.transport.sent.filter(m => m.phone === '919877777777').length, 0, 'no holding line');
 });
+await t('messages that arrived while the agent was off (late) are not lost: a screenshot reaches you, text is never auto-answered, repeats are ignored', async () => {
+  const b = await planBuild(NEW_PACE, xRows()), ph = '919877777777', n0 = b.transport.sent.filter(m => m.phone === ph).length;
+  await b.agent.handleInbound({ phone: ph, text: '', media: 'photo', ts: TUE_11 - 3600000, id: 'L1', late: true });
+  ok(/payment screenshot/.test(b.store.st.escalations.at(-1).note), 'late screenshot goes to you');
+  const n1 = b.store.st.escalations.length;
+  await b.agent.handleInbound({ phone: ph, text: '', media: 'photo', ts: TUE_11 - 3600000, id: 'L1', late: true }); eq(b.store.st.escalations.length, n1, 'the same message twice');
+  await b.agent.handleInbound({ phone: ph, text: 'kal bhej do 10 piece', ts: TUE_11 - 7200000, id: 'L2', late: true });
+  ok(/Wrote while the agent was off/.test(b.store.st.escalations.at(-1).note), 'late text goes to you'); eq(b.transport.sent.filter(m => m.phone === ph).length, n0, 'nothing sent to the customer');
+});
 await t('"Mark handled" in the app releases a held customer', async () => {
   const b = await planBuild(NEW_PACE, xRows()); await b.agent.handleInbound({ phone: '919877777777', text: 'discount chahiye', ts: TUE_11 - 4 * 864e5 }); b.agent.calendar.rebuild(); ok(!names(b).includes('Xena Steel'));
   await b.agent.applyPlanActions([{ op: 'handled', key: '919877777777' }]); ok(b.agent.calendar.view.days.some(d => d.items.some(i => i.partyId === 'X')));

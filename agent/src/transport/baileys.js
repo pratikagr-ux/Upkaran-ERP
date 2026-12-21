@@ -80,9 +80,12 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
       if (!onInbound) return;
       for (const m of messages) {
         const fromMe = !!m.key.fromMe;
-        if (type !== 'notify') continue;                            // only new messages (not history, not this device's own sends)
-        if (fromMe && sentIds.has(m.key.id)) continue;              // the agent's own send
         const ts = Number(m.messageTimestamp || 0) * 1000 || Date.now();
+        // 'append' = what WhatsApp held for us while the agent was off or offline. Customer messages from the last week still count
+        // (a payment screenshot sent overnight); they are marked late so nothing is auto-answered hours or days afterwards.
+        const late = type === 'append' && !fromMe && Date.now() - ts <= 7 * 86400000;
+        if (type !== 'notify' && !late) continue;                   // otherwise only new messages (not history, not this device's own sends)
+        if (fromMe && sentIds.has(m.key.id)) continue;              // the agent's own send
         if (fromMe && Date.now() - ts > 10 * 60000) continue;       // your own messages: only ones typed just now
         let jid = m.key.remoteJid || '';
         if (jid.endsWith('@lid') && String(m.key.remoteJidAlt || '').endsWith('@s.whatsapp.net')) jid = m.key.remoteJidAlt;   // WhatsApp's privacy IDs: use the phone-number form when it is given
@@ -101,12 +104,13 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
           if (!vote) { log('a poll answer could not be read'); continue; }
           const picked = (vote.selectedOptions || []).map(b => Buffer.from(b).toString('hex'));
           const option = P.options.find(o => picked.includes(hashOf(o)));
-          if (option) onInbound({ phone, text: '', ts, fromMe: false, media: null, id: m.key.id || null, poll: { id: pid, option } });
+          if (option) if (late) continue;                                // a poll tap from while we were off: the answer would arrive out of context
+          onInbound({ phone, text: '', ts, fromMe: false, media: null, id: m.key.id || null, poll: { id: pid, option } });
           continue;
         }
         if (msg.orderMessage) {                                      // a cart sent from your WhatsApp catalogue
           if (fromMe) continue;
-          const o = msg.orderMessage, base = { phone, text: String(o.message || '').trim(), ts, fromMe: false, media: null, id: m.key.id || null };
+          const o = msg.orderMessage, base = { phone, text: String(o.message || '').trim(), ts, fromMe: false, media: null, id: m.key.id || null, ...(late ? { late: true } : {}) };
           const cart = { orderId: o.orderId || null, count: +o.itemCount || 0, items: [] };
           Promise.resolve(o.orderId && o.token ? sock.getOrderDetails(o.orderId, o.token) : null)
             .then(d => { cart.items = ((d && d.products) || []).map(p => ({ productId: p.id, name: p.name, qty: +p.quantity || 1 })); })
@@ -127,7 +131,7 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
         const quoted = !statusReply && q ? { id: ci.stanzaId || null, text: String(qText).slice(0, 1000) } : null;
         // a photo can be downloaded later (to read the amount of a payment screenshot)
         const getMedia = kindKey === 'imageMessage' && !fromMe ? () => baileysMod.downloadMediaMessage(m, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage }) : null;
-        onInbound({ phone, text, ts, fromMe, media, id: m.key.id || null, ...(selfChat ? { selfChat: true } : {}), ...(statusReply ? { statusReply } : {}), ...(quoted ? { quoted } : {}), ...(getMedia ? { getMedia } : {}) });
+        onInbound({ phone, text, ts, fromMe, media, id: m.key.id || null, ...(late ? { late: true } : {}), ...(selfChat ? { selfChat: true } : {}), ...(statusReply ? { statusReply } : {}), ...(quoted ? { quoted } : {}), ...(getMedia ? { getMedia } : {}) });
       }
     });
   }
