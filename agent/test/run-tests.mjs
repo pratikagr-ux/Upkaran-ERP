@@ -1725,6 +1725,23 @@ await t('proofs: a screenshot from an unsaved number whose amount is exactly one
   const r = await agent.handleInbound({ phone: '919800000042', text: '', media: 'photo', id: 'u1', ts: TUE_11, getMedia: async () => Buffer.from('x') });
   ok(bal > 100, 'test needs a balance'); eq(r.action, 'lead-payment-match'); eq(saved.map(x => [x.partyId, x.amount]), [['A', bal]]); eq(transport.sent.filter(m => m.phone === '919800000042').length, 0, 'nothing sent to the unknown number'); ok(transport.sent.length >= 1, 'you are told');
 });
+await t('unsaved number\'s screenshot: "this is received from <party>, save that number under that party" re-aims the proposal; ok records it, moves the screenshot and keeps the number', async () => {
+  const R = rows(), had0 = (R['data:payments'] || []).length, erp0 = await loadErp(R), bal = Math.round(erp0.getCustomerBal('A'));
+  const erpWriter = { update: async (key, change) => { const next = change(R[key] || []); if (!next) return false; R[key] = next; return true; } };
+  const store = openState(tmp()), transport = createFakeTransport(), cfg = cfgBase(), clock = { t: TUE_11 };
+  const agent = createAgent({ cfg, loadRows: async () => R, loadErp, transport, brain: createBrain({ cfg, erp: erp0, client: null }), store, erpWriter, now: () => clock.t, rnd: () => 0.5,
+    readImage: async () => 'Payment successful ₹' + bal.toLocaleString('en-IN') + ' UPI transaction ID 429912345678' });
+  const own = cfg.ownerPhone, me = text => agent.handleInbound({ phone: own, text, ts: clock.t, fromMe: true, selfChat: true });
+  await agent.handleInbound({ phone: '919800000042', text: '', media: 'photo', id: 'u9', ts: TUE_11, getMedia: async () => Buffer.from('x') });
+  ok(bal > 100 && /Alpha Traders/.test(transport.sent.at(-1).text), 'proposed for the party whose balance matches');
+  let r = await me('This is received from Beta Stores\nSave that number under that party'); eq(r.action, 'self-pay-check');
+  ok(/Beta Stores/.test(transport.sent.at(-2).text) && /also saved under Beta Stores/.test(transport.sent.at(-1).text), transport.sent.at(-2).text);
+  const had = (R['data:payments'] || []).length; eq(had, had0, 'nothing recorded before ok');
+  r = await me('ok'); eq(r.action, 'self-pay-saved');
+  eq((R['data:payments'] || []).length, had + 1); eq([R['data:payments'][0].partyId, R['data:payments'][0].amount], ['B', bal]);
+  const b = R['data:parties'].find(x => x.id === 'B'); eq([b.phone, b.phone2], ['9822222222', '9800000042']);
+  eq((R['data:paymentProofs'] || []).map(x => x.partyId), ['B'], 'the screenshot now belongs to Beta Stores');
+});
 await t('drafts: screenshots not yet in the books wait for approval, with bank, amount and balance filled in', async () => {
   const { paymentDrafts, draftEntries, accountFromText } = await import('../../src/paymentProofs.mjs');
   eq([accountFromText('Paid to MAHAMAYA Traders'), accountFromText('to Upkaran'), accountFromText('Washing machine'), accountFromText('Mahamaya Upkaran')], ['mm', 'upkaran', null, null]);

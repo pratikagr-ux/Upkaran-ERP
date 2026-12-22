@@ -513,6 +513,27 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     const latest = P && Q ? (Q.ts > P.ts ? 'pay' : 'order') : Q ? 'pay' : P ? 'order' : null;   // "ok" answers the last read-back
     if (latest && /^(ok|okay|haan|han|yes|save|confirm|done|theek|thik)\b/.test(lo)) return latest === 'pay' ? savePay(Q, say) : saveOrder(P, say);
     if (latest && /^(cancel|no|nahi|nhi|chhodo|drop)\b/.test(lo)) { if (latest === 'pay') st.pendingPay = null; else st.pendingOrder = null; save(); await say('❌ Dropped. Nothing was saved.'); return { action: 'self-cancel' }; }
+    if (Q && latest === 'pay' && !/\d{3,}/.test(t)) {          // a payment is waiting for your ok: "this is received from <party>", "save that number under that party"
+      const wantsSave = /\b(save|add|store)\b[^\n]*\bnumber\b|\bnumber\b[^\n]*\b(save|add|store)\b/i.test(t);
+      const from = t.split('\n').map(x => x.match(/(?:^|\b)(?:from|se)\s+(.+)$/i)).find(Boolean);
+      if (from) {
+        const partyText = from[1].replace(/\s+(?:in|into)\s+(?:cash|mm|upkaran|ashi)\b.*$/i, '').replace(/[.!]+$/, '').trim();
+        await refresh(true);
+        const f = findParty(partyText); if (!f.party) { await say(f.msg); return { action: 'self-unclear' }; }
+        const keep = { fromPhone: Q.fromPhone, proofId: Q.proofId, proofParty: Q.proofParty, savePhone: !!(Q.savePhone || wantsSave) };
+        const res = await askPay({ cmd: 'pay', account: Q.account, amount: Q.amount, ymd: Q.ymd, linkTxnId: null }, f.party, say, { lead: `Changed — this payment is from *${f.party.name}*.`, ttl: Q.ttl });
+        if (st.pendingPay) { Object.assign(st.pendingPay, keep); save(); }
+        if (keep.savePhone && keep.fromPhone) await say(`When you reply *ok*, +${keep.fromPhone} is also saved under ${f.party.name}.`);
+        else if (keep.savePhone) await say('I do not have a number for this payment to save.');
+        return res;
+      }
+      if (wantsSave) {
+        if (!Q.fromPhone) { await say('I do not have a number for this payment to save.'); return { action: 'self-unclear' }; }
+        st.pendingPay.savePhone = true; save();
+        const who = (erp.state.parties || []).find(x => x.id === Q.partyId);
+        await say(`👍 When you reply *ok*, +${Q.fromPhone} is also saved under ${who ? who.name : 'that party'}.`); return { action: 'self-pay-save-number' };
+      }
+    }
     if (/^(order|sales order|so)\b/i.test(t)) {
       await refresh(true);
       const r = orderParse(t);
@@ -562,13 +583,13 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
   // ── an order you post in the dispatch group: saved as a pending Sales Order straight away (no read-back). Only what you post
   //    yourself counts; a post that is not clearly an order is ignored; one that is an order but not fully readable is not saved and
   //    you are told what was unclear. The group already has it, so it is not posted back there (the other numbers still get it).
-  async function handleGroupOrder({ group, text }) {
+  async function handleGroupOrder({ group, text, late = false }) {
     const oa = cfg.orderAlerts || {};
     const t = String(text || '').trim(), lines = t.split(/\n|;/).map(x => x.trim()).filter(Boolean);
     if (oa.on === false || oa.fromGroup === false || lines.length < 2 || /DISPATCH ORDER/i.test(t)) return { action: 'group-chatter' };
     await refresh(true);
     const r = orderParse(t);
-    if (!((r.party || r.partyAlts.length) && r.lines.length)) return { action: 'group-chatter' };      // talk in the group, not an order
+    if (!((r.party && (r.lines.length || r.unmatched.length)) || (r.partyAlts.length && r.lines.length))) return { action: 'group-chatter' };      // talk in the group, not an order
     if (!erpWriter) { await notifyOwner(`🧾 You posted an order in ${group}, but the agent cannot write to the ERP here — please enter it in the app.`); return { action: 'group-order-failed' }; }
     if (!orderReady(r)) { await notifyOwner(`🧾 You posted an order in ${group}, but I could not read all of it — nothing was saved:\n${describeParsed(r, inr)}\n\nPost it again with the ❓ lines fixed, or send it here as "order …".`); return { action: 'group-order-unclear' }; }
     const P = { partyId: r.party.id, transport: r.transport, bilty: r.bilty, lines: r.lines.map(l => ({ itemId: l.item.id, qty: l.qty, rate: l.rate })) };
@@ -583,7 +604,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     catch (e) { delete st.orderFrom[order.id]; save(); await notifyOwner('⚠️ Could not save the order you posted in ' + group + ': ' + (e.message || e) + '\nNothing was saved — please enter it in the app.'); return { action: 'group-order-failed' }; }
     save();
     event({ ts: now(), type: 'order', name: party.name, note: `Sales Order ${order.id} saved from ${group} — ${inr(total)}` });
-    await notifyOwner(`✅ Saved from ${group}: Sales Order for *${party.name}* — ${inr(total)}${transportName ? ' · ' + transportName : ''}.\n${describeParsed(r, inr).split('\n').filter(x => x.startsWith('•')).join('\n')}\nIt is in the ERP under Orders (pending).`);
+    await notifyOwner(`✅ Saved from ${group}${late ? ' (read late — the agent was offline when you posted it)' : ''}: Sales Order for *${party.name}* — ${inr(total)}${transportName ? ' · ' + transportName : ''}.\n${describeParsed(r, inr).split('\n').filter(x => x.startsWith('•')).join('\n')}\nIt is in the ERP under Orders (pending).`);
     await refresh(true); await sendOrderAlerts();
     return { action: 'group-order-saved', orderId: order.id };
   }
@@ -775,11 +796,20 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       await say(`⚠️ The Accounts entry was saved but the customer payment record was not — open Accounts in the app and fix ${party.name}'s ${inr(amount)}.`);
       return { action: 'self-pay-failed' };
     }
+    let savedNo = '';
+    if (Q.proofId && Q.proofParty && Q.proofParty !== party.id) {                       // the screenshot belongs to the party you named
+      try { await erpWriter.update('data:paymentProofs', list => (Array.isArray(list) ? list : []).map(x => x.id === Q.proofId ? { ...x, partyId: party.id, partyName: party.name } : x)); } catch { /* the payment itself is saved */ }
+    }
+    if (Q.savePhone && Q.fromPhone && !partyPhones(party).includes(Q.fromPhone)) {      // their other number, kept as a second number
+      const ten = Q.fromPhone.slice(-10);
+      try { if (await erpWriter.update('data:parties', list => (Array.isArray(list) ? list : []).map(x => x.id === party.id ? (x.phone ? { ...x, phone2: [x.phone2, ten].filter(Boolean).join(', ') } : { ...x, phone: ten }) : x))) savedNo = ten; } catch { /* told below */ }
+      if (!savedNo) await say(`⚠️ The payment is saved, but I could not save the number +${Q.fromPhone} under ${party.name} — please add it in the app.`);
+    }
     st.pendingPay = null; save();
     event({ ts: now(), type: 'decision', name: party.name, intent: 'payment-recorded', note: `${inr(amount)} into ${ACC_NAME[account]} recorded from WhatsApp` });
     await refresh(true);
     const bal = Math.max(0, erp.getCustomerBal(party.id));
-    await say(`✅ Recorded: *${inr(amount)}* from *${party.name}* into ${ACC_NAME[account]} (${fmtDate(date)}). Balance now *${inr(bal)}*.${date >= addDays(ist(now()).ymd, -3) ? '\nThey get the thank-you with the new balance in about 20 minutes.' : ''}`);
+    await say(`✅ Recorded: *${inr(amount)}* from *${party.name}* into ${ACC_NAME[account]} (${fmtDate(date)}). Balance now *${inr(bal)}*.${savedNo ? `\n📞 +91${savedNo} is now saved as another number of ${party.name}.` : ''}${date >= addDays(ist(now()).ymd, -3) ? '\nThey get the thank-you with the new balance in about 20 minutes.' : ''}`);
     return { action: 'self-pay-saved', txnId };
   }
 
@@ -1250,7 +1280,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       if (!said || P.phone !== phone) { event({ ts: now(), type: 'decision', name: '+' + phone, intent: 'poll-unknown', note: `Tapped "${poll.option}" on a poll the agent does not know` }); return { action: 'poll-unknown' }; }
       text = said; tapped = poll.option;
     }
-    if (orderGroup) return handleGroupOrder({ group: orderGroup, text });
+    if (orderGroup) return handleGroupOrder({ group: orderGroup, text, late });
     if (selfChat) return handleSelfChat({ phone, text });
     if (fromMe) return handleOwnMessage({ phone, text, ts, media, id });
     if (cfg.ownerPhone && phone === cfg.ownerPhone) { await ownerCommand(text); return { action: 'owner-command' }; }
@@ -1294,6 +1324,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
           const m = hits[0]; await keepProof(m, { media, getMedia: async () => buf, ts, id });
           await notifyOwner(`📎 +${phone} (not in your parties) sent a payment screenshot reading ${inr(r.amount)}.\nThat is exactly what *${m.name}* owes, so it is probably theirs.`);
           const ok = await proposePayment(m, { text: String(r.amount), ts, why: `A screenshot from +${phone} (not saved under ${m.name}) reads ${inr(r.amount)}, which is their exact balance.` });
+          if (ok && st.pendingPay && st.pendingPay.partyId === m.id) { st.pendingPay.fromPhone = phone; st.pendingPay.proofId = 'PRF-' + (id || ts) + '-' + m.id; st.pendingPay.proofParty = m.id; save(); }
           event({ ts: now(), type: 'decision', name: m.name, intent: 'lead-payment-match', note: `Screenshot from +${phone} reads ${inr(r.amount)} = ${m.name}'s balance` });
           save(); return { action: 'lead-payment-match', proposed: !!ok };
         }

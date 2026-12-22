@@ -90,16 +90,18 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
         // 'append' = what WhatsApp held for us while the agent was off or offline. Customer messages from the last week still count
         // (a payment screenshot sent overnight); they are marked late so nothing is auto-answered hours or days afterwards.
         const late = type === 'append' && !fromMe && Date.now() - ts <= 7 * 86400000;
-        if (type !== 'notify' && !late) continue;                   // otherwise only new messages (not history, not this device's own sends)
+        const ownLate = type === 'append' && fromMe && Date.now() - ts <= 3 * 3600000;   // what you wrote in the last 3 hours while the agent was offline
+        if (type !== 'notify' && !late && !ownLate) continue;                   // otherwise only new messages (not history, not this device's own sends)
         if (fromMe && sentIds.has(m.key.id)) continue;              // the agent's own send
-        if (fromMe && Date.now() - ts > 10 * 60000) continue;       // your own messages: only ones typed just now
+        if (fromMe && !ownLate && Date.now() - ts > 10 * 60000) { log('your message was not read: it reached the agent ' + Math.round((Date.now() - ts) / 60000) + ' min late'); continue; }       // your own messages: only ones typed just now
         let jid = m.key.remoteJid || '';
         if (jid.endsWith('@lid') && String(m.key.remoteJidAlt || '').endsWith('@s.whatsapp.net')) jid = m.key.remoteJidAlt;   // WhatsApp's privacy IDs: use the phone-number form when it is given
         const ownLid = String(sock?.user?.lid || '').split(':')[0].split('@')[0];
         const selfChat = fromMe && (jid.endsWith('@lid') ? !!ownLid && jid.split('@')[0].split(':')[0] === ownLid : jid.endsWith('@s.whatsapp.net') && phoneOfJid(jid) === ownPhone());
+        if (ownLate && !jid.endsWith('@g.us')) { log('your message in a chat reached the agent ' + Math.round((Date.now() - ts) / 60000) + ' min late and was not acted on'); continue; }   // a late "ok" could confirm the wrong thing
         if (fromMe && jid.endsWith('@g.us') && watchedGroups.length) {   // something you wrote in a group the agent watches (the dispatch group): passed on as a group order
           const gt = m.message?.conversation || m.message?.extendedTextMessage?.text || '';
-          if (gt) groupNameOf(jid).then(name => { if (name) onInbound({ phone: ownPhone(), text: gt, ts, fromMe: true, media: null, id: m.key.id || null, orderGroup: name }); }).catch(e => log('group lookup failed', e.message));
+          if (gt) groupNameOf(jid).then(name => { if (name) onInbound({ phone: ownPhone(), text: gt, ts, fromMe: true, media: null, id: m.key.id || null, orderGroup: name, ...(ownLate ? { late: true } : {}) }); }).catch(e => log('group lookup failed', e.message));
           continue;
         }
         if (!selfChat && !jid.endsWith('@s.whatsapp.net')) continue;   // ignore other groups, broadcasts and chats we cannot map to a phone number

@@ -30,7 +30,13 @@ const erpWriter = !cfg.exportFile && cfg.supabaseUrl && cfg.serviceKey ? createE
 const agent = createAgent({ cfg, loadRows, loadErp, transport, brain, store, erpWriter, log });
 log(`agent starting — mode=${cfg.mode}, AI=${brain.hasAI ? cfg.model : 'off (using your templates)'}, paused=${store.st.paused}`);
 
-if (transport) await transport.start(m => agent.handleInbound(m).catch(e => log('inbound error', e.message)));
+if (transport) await transport.start(async m => {
+  const where = m.selfChat ? '"message yourself"' : m.orderGroup ? 'group ' + m.orderGroup : null;      // what YOU write is traced, so a silent one can be found
+  const first = String(m.text || '').split('\n')[0].slice(0, 20);
+  if (where) log(`you wrote in ${where}: "${first}" (${String(m.text || '').split('\n').length} line(s))`);
+  try { const r = await agent.handleInbound(m); if (where) log(`  handled: ${r && r.action}`); }
+  catch (e) { log('inbound error', e.message); }
+});
 const loop = async () => {
   try { const r = await agent.tick(); if (r.action === 'sent') log(`${cfg.mode === 'live' ? 'sent' : 'would send'} ${r.kind} message to ${r.to} (${r.source})`); }
   catch (e) { log('tick error:', e.message); }
