@@ -13,6 +13,7 @@ import { createStanding, STANCE_LABEL } from './standing.js';
 import { createSalesDesk, recordEnquiry } from './salesDesk.js';
 import { sanitizeSales, understandSales, matchProducts, matchCategory, fillT, displayName, isNotNow, variantLabel, variantLines } from '../../src/salesKit.mjs';
 import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync, existsSync, renameSync } from 'node:fs';
 import { normText } from '../../src/agentRules.mjs';
 import { parseOrderText, describeParsed, orderReady, matchParty } from '../../src/orderText.mjs';
 import { parseCommand, amountIn } from './selfCommands.js';
@@ -87,6 +88,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
   function applySettings(raw, announce = true) {
     const s = sanitizeSettings(raw);
     Object.assign(cfg, s.limits); cfg.alertPhone = s.alertPhone || ''; cfg.orderAlerts = s.orderAlerts; cfg.statusAudiences = s.statusAudiences; cfg.stickers = s.stickers; salesCfg = s.sales; if (erp) { book = createSalesBook({ erp, cfg, sales: salesCfg, todayYmd: ist(now()).ymd, enquiries: st.enquiries || [] }); brain.setSalesBook?.(book); } brain.setRules?.(s.rules); brain.setInstructions?.(s.instructions); brain.setPayInfo?.(s.payInfo);
+    transport?.watchOrderGroups?.(s.orderAlerts && s.orderAlerts.on !== false && s.orderAlerts.fromGroup !== false ? s.orderAlerts.groups : []);
     st.settings = raw; if (announce) { dirty = true; event({ ts: now(), type: 'settings', note: 'settings updated from the app' }); save(); }   // limits may change the calendar: re-plan at the next check
   }
   if (st.settings) applySettings(st.settings, false);
@@ -233,6 +235,24 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       const w = { id: it.id, name: displayName(it).slice(0, 190), description: desc(it), photo: it.photos[0] };
       return { ...w, sig: createHash('sha1').update([w.name, w.description, w.photo].join('\n')).digest('hex').slice(0, 16) };
     });
+  }
+  // One-off photo posts into a WhatsApp group: drop a file `group-queue.json` in the state folder —
+  //   [{ "group": "November Catalogue", "posts": [{ "image": "<photo url>", "caption": "..." }] }]
+  // The agent sends them (a few seconds apart, one batch per check) and renames the file to `group-queue.done.json`.
+  async function sendGroupQueue() {
+    if (cfg.mode !== 'live' || !transport.sendToGroup) return;
+    const dir = String(cfg.stateDir).replace(/\/?$/, '/'), file = dir + 'group-queue.json'; if (!existsSync(file)) return;
+    let jobs; try { jobs = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { event({ ts: now(), type: 'send-failed', error: 'group queue: ' + e.message }); renameSync(file, dir + 'group-queue.bad.json'); return; }
+    const results = [];
+    for (const j of jobs) for (const [i, p] of (j.posts || []).entries()) {
+      if (p.sent) continue;
+      try { const image = p.image ? await photoBuf(p.image) : null; if (p.image && !image) throw new Error('photo not readable');
+        await transport.sendToGroup(j.group, p.caption || '', image); p.sent = now(); event({ ts: now(), type: 'group-post', group: j.group, note: String(p.caption || '').split('\n')[0].slice(0, 80) });
+        await new Promise(r => setTimeout(r, 4000 + Math.floor(rnd() * 4000)));
+      } catch (e) { p.error = String(e.message || e).slice(0, 160); event({ ts: now(), type: 'send-failed', error: 'group post: ' + p.error }); results.push(p.error); break; }
+    }
+    writeFileSync(file, JSON.stringify(jobs, null, 1));
+    if (jobs.every(j => (j.posts || []).every(p => p.sent))) renameSync(file, dir + 'group-queue.done.json');
   }
   async function syncCatalog(max = 6) {
     if (!cfg.catalog || cfg.mode !== 'live' || !book || !transport.catalogSave || now() - catalogAt < 15 * 60000) return { action: 'skip' };
@@ -400,9 +420,10 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       if (!o.id || st.orderSeen[o.id]) continue;
       st.orderSeen[o.id] = now();
       if (first || !o.createdAt || now() - Date.parse(o.createdAt) > 86400000) continue;     // first run: what is already there counts as sent
-      st.orderQueue.push({ orderId: o.id, at: now(), done: [] });
+      st.orderQueue.push({ orderId: o.id, at: now(), done: [...(st.orderFrom?.[o.id]?.done || [])] });
     }
     for (const [id, t] of Object.entries(st.orderSeen)) if (now() - t > 120 * 86400000) delete st.orderSeen[id];
+    for (const [id, f] of Object.entries(st.orderFrom || {})) if (now() - f.at > 3 * 86400000) delete st.orderFrom[id];
     save();
   }
   const mergeBundled = items => { const out = []; for (const l of items || []) { if (l.bundledJaali && out.length) { const p = out[out.length - 1]; p.rate = (p.rate || 0) + (l.rate || 0); p.amount = (p.amount ?? p.qty * p.rate) + (l.amount ?? l.qty * l.rate); } else out.push({ ...l }); } return out; };
@@ -469,6 +490,15 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     '📒 *balance Mahaveer* — balance, unpaid bills, last payment, notes',
     '⏸ *hold Mahaveer 7 din* (or *till 15 dec*) · *stop Mahaveer* · *unhold Mahaveer* — their reminders and check-ins',
     '⚙️ *status* · *pause* / *resume* (all customer messages) · *help*'].join('\n\n');
+  // ── an order typed as words (self chat "order …", or posted in the dispatch group): party line, item lines, optional transport line
+  const transportNames = () => { const S = erp.state; return [...new Set([...(S.orders || []).map(o => o.transport), ...Object.values(S.partyTransport || {}), ...(S.parties || []).filter(p => p.type === 'transporter').map(p => p.name)].map(x => String(x || '').replace(/\s+/g, ' ').trim()).filter(Boolean))]; };
+  function orderParse(t) {
+    const S = erp.state, freq = {};
+    for (const x of S.sales || []) for (const l of x.items || []) if (l.itemId) freq[l.itemId] = (freq[l.itemId] || 0) + (+l.qty || 1);
+    return parseOrderText(t, { parties: S.parties.filter(p => p.type !== 'supplier' && p.type !== 'transporter'), items: (S.items || []).filter(it => it.active !== false), freq, transports: transportNames(),
+      prevItemIds: p => new Set((erp.getPrevItems(p.name) || []).map(x => x.item && x.item.id)),
+      rateFor: (p, it) => p ? erp.getBestRate(p.name, it.internal || '', it.customer || '', it.sale, it.id) : +it.sale || 0 });
+  }
   async function handleSelfChat({ phone, text }) {
     const t = String(text || '').trim(), lo = t.toLowerCase();
     const say = msg => deliver({ phone, text: msg, kind: 'owner' });
@@ -485,11 +515,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     if (latest && /^(cancel|no|nahi|nhi|chhodo|drop)\b/.test(lo)) { if (latest === 'pay') st.pendingPay = null; else st.pendingOrder = null; save(); await say('❌ Dropped. Nothing was saved.'); return { action: 'self-cancel' }; }
     if (/^(order|sales order|so)\b/i.test(t)) {
       await refresh(true);
-      const S = erp.state, freq = {};
-      for (const x of S.sales || []) for (const l of x.items || []) if (l.itemId) freq[l.itemId] = (freq[l.itemId] || 0) + (+l.qty || 1);
-      const r = parseOrderText(t, { parties: S.parties.filter(p => p.type !== 'supplier' && p.type !== 'transporter'), items: (S.items || []).filter(it => it.active !== false), freq,
-        prevItemIds: p => new Set((erp.getPrevItems(p.name) || []).map(x => x.item && x.item.id)),
-        rateFor: (p, it) => p ? erp.getBestRate(p.name, it.internal || '', it.customer || '', it.sale, it.id) : +it.sale || 0 });
+      const r = orderParse(t);
       if (!orderReady(r)) { st.pendingOrder = null; save(); await say(`🧾 Not clear yet:\n${describeParsed(r, inr)}\n\nSend the order again with the ❓ lines fixed (the party's name + city, the item's name, a quantity).`); return { action: 'self-order-unclear' }; }
       st.pendingOrder = { ts: now(), partyId: r.party.id, transport: r.transport, bilty: r.bilty, lines: r.lines.map(l => ({ itemId: l.item.id, qty: l.qty, rate: l.rate })) }; save();
       const oa = cfg.orderAlerts || {}, to = [...(oa.groups || []), ...(oa.phones || []).map(x => '+' + x)];
@@ -502,19 +528,28 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     if (c) return runCommand(c, say);
     return { action: 'self' };                                   // your own notes: left alone
   }
-  async function saveOrder(P, say) {
-    if (!erpWriter) { await say('The agent cannot write to the ERP here (no cloud connection). Please enter it in the app.'); return { action: 'self-order-failed' }; }
-    await refresh(true);
+  // the ERP order for a read-back (party id, lines, transport); null when the party or an item is gone
+  function buildOrder(P) {
     const S = erp.state, party = S.parties.find(p => p.id === P.partyId);
     const items = P.lines.map(l => { const it = (S.items || []).find(x => x.id === l.itemId); if (!it) return null;
       return { itemId: it.id, itemName: it.internal || it.name || '', customerName: erp.getItemCustomerName(it.id, it.customer || it.internal || ''), dispatchName: it.dispatchName || it.internal || '',
         qty: l.qty, rate: l.rate, amount: l.qty * l.rate, ...(['Infrared', 'Induction Cooker'].includes(it.cat) ? { warranty: 'no warranty' } : {}),
         availability: (it.stock || 0) < l.qty ? 'outOfStock' : 'available', linkedPoId: null }; });
-    if (!party || items.some(x => !x)) { st.pendingOrder = null; save(); await say('The party or an item is no longer in the ERP — nothing saved.'); return { action: 'self-order-failed' }; }
-    const transportName = P.transport || (S.partyTransport || {})[party.id] || (erp.getTopTransportersForCity(party.city) || [])[0] || '';
+    if (!party || items.some(x => !x)) return null;
+    const sameT = (a, b) => String(a).toLowerCase().replace(/\s+/g, ' ').trim() === String(b).toLowerCase().replace(/\s+/g, ' ').trim();
+    const typed = P.transport ? (transportNames().find(x => sameT(x, P.transport)) || P.transport) : '';          // spelled as the ERP already has it
+    const transportName = typed || (S.partyTransport || {})[party.id] || (erp.getTopTransportersForCity(party.city) || [])[0] || '';
     const total = items.reduce((a, l) => a + l.amount, 0);
     const order = { id: 'ORD' + now().toString(36).toUpperCase(), date: ist(now()).ymd, partyId: party.id, partyName: party.name, transport: transportName, bilty: P.bilty || '',
       freightMode: 'topay', freightAmt: 0, freightAddToInv: false, creditDays: party.credit || 30, items, total, status: 'pending', createdAt: new Date(now()).toISOString(), via: 'whatsapp' };
+    return { order, party, total, transportName };
+  }
+  async function saveOrder(P, say) {
+    if (!erpWriter) { await say('The agent cannot write to the ERP here (no cloud connection). Please enter it in the app.'); return { action: 'self-order-failed' }; }
+    await refresh(true);
+    const B = buildOrder(P);
+    if (!B) { st.pendingOrder = null; save(); await say('The party or an item is no longer in the ERP — nothing saved.'); return { action: 'self-order-failed' }; }
+    const { order, party, total, transportName } = B;
     try { await erpWriter.addOrder(order); }
     catch (e) { await say('⚠️ Could not save the order: ' + (e.message || e) + '\nNothing was saved — reply *ok* to try again.'); return { action: 'self-order-failed' }; }
     st.pendingOrder = null; save();
@@ -522,6 +557,35 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     await say(`✅ Saved: Sales Order for *${party.name}* — ${inr(total)}${transportName ? ' · ' + transportName : ''}. It is in the ERP under Orders (pending).`);
     await refresh(true); await sendOrderAlerts();
     return { action: 'self-order-saved', orderId: order.id };
+  }
+
+  // ── an order you post in the dispatch group: saved as a pending Sales Order straight away (no read-back). Only what you post
+  //    yourself counts; a post that is not clearly an order is ignored; one that is an order but not fully readable is not saved and
+  //    you are told what was unclear. The group already has it, so it is not posted back there (the other numbers still get it).
+  async function handleGroupOrder({ group, text }) {
+    const oa = cfg.orderAlerts || {};
+    const t = String(text || '').trim(), lines = t.split(/\n|;/).map(x => x.trim()).filter(Boolean);
+    if (oa.on === false || oa.fromGroup === false || lines.length < 2 || /DISPATCH ORDER/i.test(t)) return { action: 'group-chatter' };
+    await refresh(true);
+    const r = orderParse(t);
+    if (!((r.party || r.partyAlts.length) && r.lines.length)) return { action: 'group-chatter' };      // talk in the group, not an order
+    if (!erpWriter) { await notifyOwner(`🧾 You posted an order in ${group}, but the agent cannot write to the ERP here — please enter it in the app.`); return { action: 'group-order-failed' }; }
+    if (!orderReady(r)) { await notifyOwner(`🧾 You posted an order in ${group}, but I could not read all of it — nothing was saved:\n${describeParsed(r, inr)}\n\nPost it again with the ❓ lines fixed, or send it here as "order …".`); return { action: 'group-order-unclear' }; }
+    const P = { partyId: r.party.id, transport: r.transport, bilty: r.bilty, lines: r.lines.map(l => ({ itemId: l.item.id, qty: l.qty, rate: l.rate })) };
+    const B = buildOrder(P);
+    if (!B) { await notifyOwner(`🧾 You posted an order in ${group}, but the party or an item is no longer in the ERP — nothing was saved.`); return { action: 'group-order-failed' }; }
+    const { order, party, total, transportName } = B;
+    const sig = o => (o.items || []).map(l => l.itemId + 'x' + l.qty).sort().join(',');
+    const dup = (erp.state.orders || []).find(o => o.partyId === party.id && o.status !== 'cancelled' && (!o.createdAt || now() - Date.parse(o.createdAt) < 48 * 3600000) && sig(o) === sig(order));
+    if (dup) { await notifyOwner(`🧾 The order you posted in ${group} for *${party.name}* is already in the ERP (${dup.id}) — not saved twice.`); return { action: 'group-order-duplicate', orderId: dup.id }; }
+    (st.orderFrom ||= {})[order.id] = { done: ['g:' + group], at: now() };
+    try { await erpWriter.addOrder(order); }
+    catch (e) { delete st.orderFrom[order.id]; save(); await notifyOwner('⚠️ Could not save the order you posted in ' + group + ': ' + (e.message || e) + '\nNothing was saved — please enter it in the app.'); return { action: 'group-order-failed' }; }
+    save();
+    event({ ts: now(), type: 'order', name: party.name, note: `Sales Order ${order.id} saved from ${group} — ${inr(total)}` });
+    await notifyOwner(`✅ Saved from ${group}: Sales Order for *${party.name}* — ${inr(total)}${transportName ? ' · ' + transportName : ''}.\n${describeParsed(r, inr).split('\n').filter(x => x.startsWith('•')).join('\n')}\nIt is in the ERP under Orders (pending).`);
+    await refresh(true); await sendOrderAlerts();
+    return { action: 'group-order-saved', orderId: order.id };
   }
 
   // ── the other "message yourself" commands (see selfCommands.js): follow-up, photos, payment, note, balance, hold
@@ -805,7 +869,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     if (cfg.mode === 'off') return { action: 'off' };
     if (tickRunning) return { action: 'busy' };
     tickRunning = true;
-    try { return await serial(async () => { await refresh(); await sendThanks(); await sendOffers(); await sendDispatch(); await sendOrderAlerts(); await checkPhotos(); await syncLabels(); await syncCatalog(); return cfg.dayPlan ? tickPlan() : tickDirect(); }); } finally { tickRunning = false; }
+    try { return await serial(async () => { await refresh(); await sendThanks(); await sendOffers(); await sendDispatch(); await sendOrderAlerts(); await checkPhotos(); await syncLabels(); await syncCatalog(); await sendGroupQueue(); return cfg.dayPlan ? tickPlan() : tickDirect(); }); } finally { tickRunning = false; }
   }
 
   // The normal way: send today's approved part of the calendar, re-checked against the latest data just before each message.
@@ -1166,7 +1230,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
     return r && { ...r, account: proof.account };
   }
 
-  async function handleInbound({ phone, text = '', ts = now(), fromMe = false, media = null, statusReply = null, quoted = null, selfChat = false, id = null, poll = null, cart = null, getMedia = null, late = false }) {
+  async function handleInbound({ phone, text = '', ts = now(), fromMe = false, media = null, statusReply = null, quoted = null, selfChat = false, id = null, poll = null, cart = null, getMedia = null, late = false, orderGroup = null }) {
     let tapped = null, cartCards = null;
     if (id) {                                                       // the same message can reach us twice (live, then again after a reconnect)
       const seen = (st.seenIn ||= {});
@@ -1186,6 +1250,7 @@ export function createAgent({ cfg, loadRows, loadErp, transport, brain, store, e
       if (!said || P.phone !== phone) { event({ ts: now(), type: 'decision', name: '+' + phone, intent: 'poll-unknown', note: `Tapped "${poll.option}" on a poll the agent does not know` }); return { action: 'poll-unknown' }; }
       text = said; tapped = poll.option;
     }
+    if (orderGroup) return handleGroupOrder({ group: orderGroup, text });
     if (selfChat) return handleSelfChat({ phone, text });
     if (fromMe) return handleOwnMessage({ phone, text, ts, media, id });
     if (cfg.ownerPhone && phone === cfg.ownerPhone) { await ownerCommand(text); return { action: 'owner-command' }; }

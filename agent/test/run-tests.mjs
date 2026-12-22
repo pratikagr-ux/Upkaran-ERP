@@ -1182,6 +1182,23 @@ await t('order via WhatsApp "message yourself": read back, "ok" saves it in the 
   r = await me('order xyz unknown\nblah 2'); eq(r.action, 'self-order-unclear'); ok(/Not clear yet/.test(b.transport.sent.at(-1).text));
   await me('help'); ok(/Agent commands/.test(b.transport.sent.at(-1).text));
 });
+await t('an order you post in the dispatch group is saved as a Sales Order by itself (not posted back to that group); chatter, unclear and repeated posts are not', async () => {
+  let orders = []; const saved = [];
+  const b = await build({ cfg: cfgBase({ ...SP, dayPlan: true }), rowsFn: orderRows(() => orders), erpWriter: { addOrder: async o => { saved.push(o); orders = [o, ...orders]; return true; } } });
+  await b.agent.tick(); b.agent.applySettings({ orderAlerts: { groups: ['Upkaran Dispatch Group'], phones: ['9329102358'] } });
+  const own = b.cfg.ownerPhone, G = 'Upkaran Dispatch Group', post = (text, id) => b.agent.handleInbound({ phone: own, text, ts: b.clock.t, fromMe: true, id, orderGroup: G });
+  let r = await post('Regular Ramesh\nprestige 3b 4 @900\nSamta Roadways', 'g1'); eq(r.action, 'group-order-saved'); eq(saved.length, 1);
+  const o = saved[0]; eq(o.partyId, 'R'); eq(o.status, 'pending'); eq(o.transport, 'Samta Roadways'); eq(o.items.map(l => [l.itemId, l.qty, l.rate]), [['G2', 4, 900]]);
+  ok(!b.transport.sent.some(m => m.group === G), 'not posted back into the group it came from');
+  ok(b.transport.sent.some(m => m.phone === '919329102358' && /DISPATCH ORDER/.test(m.text)), 'the number still gets the dispatch message');
+  ok(b.transport.sent.some(m => m.phone === own && /Saved from Upkaran Dispatch Group/.test(m.text) && /Regular Ramesh/.test(m.text)), 'you are told in "message yourself"');
+  r = await post('Regular Ramesh\nprestige 3b 4 @900\nSamta Roadways', 'g2'); eq(r.action, 'group-order-duplicate'); eq(saved.length, 1, 'the same order again is not saved twice');
+  r = await post('ok bhai\nkal aa jana', 'g3'); eq(r.action, 'group-chatter'); r = await post('Regular Ramesh ka maal gaya', 'g4'); eq(r.action, 'group-chatter');
+  r = await post('Regular Ramesh\nprestige 3b', 'g5'); eq(r.action, 'group-order-unclear'); eq(saved.length, 1); ok(/nothing was saved/.test(b.transport.sent.at(-1).text), b.transport.sent.at(-1).text);
+  r = await post('*DISPATCH ORDER*\nParty: Regular Ramesh\n• Prestige 3B x 4 pcs', 'g6'); eq(r.action, 'group-chatter');
+  b.agent.applySettings({ orderAlerts: { groups: [G], phones: [], fromGroup: false } });
+  r = await post('Regular Ramesh\nhawkins 5l 2', 'g7'); eq(r.action, 'group-chatter'); eq(saved.length, 1, 'switched off: nothing is read');
+});
 const { parseCommand, parseWhen } = await import('../src/selfCommands.js');
 await t('"message yourself" words: follow-up / photos / payment / note / balance / hold, dates forward (kal = tomorrow) and back for money (kal = yesterday)', () => {
   const T = '2026-12-06', P = s => parseCommand(s, { todayYmd: T });
@@ -1774,6 +1791,18 @@ await t('pausing stops reminders and sales, but Status posts keep going unless S
   ok(!canPostStatus({ now: TUE_11, cfg: { ...c, pauseStopsStatus: 1 }, st: paused }).ok && !canPostStatus({ now: TUE_11, cfg: { ...c, pauseStopsStatus: 1 }, st: fromApp }).ok, 'setting: the pause covers Status posts');
   ok(!canReply({ phone: '9811111111', now: TUE_11, cfg: c, st: paused }).ok, 'replies stop by default');
   ok(canReply({ phone: '9811111111', now: TUE_11, cfg: { ...c, pauseStopsReplies: 0 }, st: paused }).ok, 'setting: replies keep going');
+});
+
+await t('a photo queue file posts into the named WhatsApp group once, then is marked done', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gq-')) + '/';
+  const b = await build({ cfg: cfgBase({ stateDir: dir }) });
+  b.transport.groups = ['November Catalogue']; const orig = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer });
+  fs.writeFileSync(dir + 'group-queue.json', JSON.stringify([{ group: 'November Catalogue', posts: [{ image: 'http://x/a.jpg', caption: '*Card A*' }, { image: 'http://x/b.jpg', caption: '*Card B*' }] }]));
+  try { await b.agent.tick(); await b.agent.tick(); } finally { globalThis.fetch = orig; }
+  const g = b.transport.sent.filter(m => m.group === 'November Catalogue');
+  ok(g.length === 2 && g[0].text === '*Card A*' && g[1].text === '*Card B*', JSON.stringify(g));
+  ok(!fs.existsSync(dir + 'group-queue.json') && fs.existsSync(dir + 'group-queue.done.json'), 'queue file marked done');
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

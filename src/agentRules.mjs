@@ -146,7 +146,7 @@ export function sanitizeSettings(raw) {
   // every new Sales Order goes to these WhatsApp groups (by name; the linked number must be in them) and numbers
   const oa = r.orderAlerts && typeof r.orderAlerts === 'object' ? r.orderAlerts : {};
   const list = v => (Array.isArray(v) ? v : String(v || '').split(/[,\n]/)).map(x => String(x).trim()).filter(Boolean);
-  const orderAlerts = { on: oa.on !== false, groups: [...new Set(list(oa.groups).map(g => g.slice(0, 80)))].slice(0, 5), phones: [...new Set(list(oa.phones).map(normPhone).filter(Boolean))].slice(0, 5), photoCheck: oa.photoCheck !== false };
+  const orderAlerts = { on: oa.on !== false, groups: [...new Set(list(oa.groups).map(g => g.slice(0, 80)))].slice(0, 5), phones: [...new Set(list(oa.phones).map(normPhone).filter(Boolean))].slice(0, 5), photoCheck: oa.photoCheck !== false, fromGroup: oa.fromGroup !== false };
   return { limits: out, rules, instructions: String(r.instructions || '').slice(0, 3000), payInfo, alertPhone, orderAlerts, sales: sanitizeSales(r.sales), statusAudiences: sanitizeAudiences(r.statusAudiences), stickers: sanitizeStickers(r.stickers) };
 }
 

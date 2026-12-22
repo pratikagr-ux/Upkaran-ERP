@@ -86,9 +86,14 @@ export function parseOrderText(text, ctx) {
   const out = { party: null, partyAlts: [], partyText: '', lines: [], unmatched: [], transport: '', bilty: '' };
   if (!all.length) return out;
   const rest = [];
+  const knownT = new Set((ctx.transports || []).map(x => norm(x).trim()).filter(Boolean));
+  // a line after the party that names a transport with no label ("Mahamaya transport", "Samta Roadways"): no digits, and either a
+  // transport word or a transport already used in the ERP
+  const isTransport = l => !/\d/.test(l) && (/\b(transport|transporter|tpt|roadways|roadlines|road\s+lines|logistics|cargo|carriers?|travels|garage)\b/i.test(l) || knownT.has(norm(l).trim()));
   for (const l of all) {
     const tr = l.match(/^(?:transport|tpt|trans|by)\s*[:\-]?\s*(.+)$/i); if (tr) { out.transport = tr[1].trim(); continue; }
     const lr = l.match(/^(?:lr|bilty|builty|gr)\s*(?:no\.?|number)?\s*[:\-]?\s*(\S+)$/i); if (lr) { out.bilty = lr[1].trim(); continue; }
+    if (rest.length && !out.transport && isTransport(l)) { out.transport = l.trim(); continue; }
     rest.push(l);
   }
   // the party: the first line (without "order", "party:"), unless it reads like an item

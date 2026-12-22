@@ -33,7 +33,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 export function createBaileysTransport({ authDir = path.join(here, '../../auth'), onStatus = () => {}, log = console.log } = {}) {
-  let sock = null, onInbound = null, stopped = false, ready = false, groupCache = null;
+  let sock = null, onInbound = null, stopped = false, ready = false, groupCache = null, watchedGroups = [];
   const sentIds = new Set();                        // messages the agent itself sent (so they are not mistaken for ones you typed)
   const remember = r => { const id = r?.key?.id; if (id) { sentIds.add(id); if (sentIds.size > 2000) sentIds.delete(sentIds.values().next().value); } };
   const MEDIA = { imageMessage: 'photo', documentMessage: 'document', documentWithCaptionMessage: 'document', audioMessage: 'voice note', videoMessage: 'video', stickerMessage: null };
@@ -75,6 +75,12 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
         else if (!stopped) { onStatus('reconnecting'); setTimeout(() => connect().catch(e => log('reconnect failed', e.message)), 5000); }
       }
     });
+    // the groups whose posts are read as orders (names as in Settings → New sales orders); a group id is looked up once per 10 minutes
+    const groupNameOf = async jid => {
+      if (!groupCache || Date.now() - groupCache.at > 10 * 60000 || !groupCache.list.some(g => g.id === jid)) groupCache = { at: Date.now(), list: Object.values(await sock.groupFetchAllParticipating()).map(g => ({ id: g.id, subject: String(g.subject || '') })) };
+      for (const name of watchedGroups) { const { group } = findGroup(groupCache.list, name); if (group && group.id === jid) return name; }
+      return null;
+    };
     const ownPhone = () => (sock?.user?.id ? phoneOfJid(String(sock.user.id).split(':')[0] + '@s.whatsapp.net') : null);
     sock.ev.on('messages.upsert', ({ messages, type }) => {
       if (!onInbound) return;
@@ -91,7 +97,12 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
         if (jid.endsWith('@lid') && String(m.key.remoteJidAlt || '').endsWith('@s.whatsapp.net')) jid = m.key.remoteJidAlt;   // WhatsApp's privacy IDs: use the phone-number form when it is given
         const ownLid = String(sock?.user?.lid || '').split(':')[0].split('@')[0];
         const selfChat = fromMe && (jid.endsWith('@lid') ? !!ownLid && jid.split('@')[0].split(':')[0] === ownLid : jid.endsWith('@s.whatsapp.net') && phoneOfJid(jid) === ownPhone());
-        if (!selfChat && !jid.endsWith('@s.whatsapp.net')) continue;   // ignore groups, broadcasts and chats we cannot map to a phone number
+        if (fromMe && jid.endsWith('@g.us') && watchedGroups.length) {   // something you wrote in a group the agent watches (the dispatch group): passed on as a group order
+          const gt = m.message?.conversation || m.message?.extendedTextMessage?.text || '';
+          if (gt) groupNameOf(jid).then(name => { if (name) onInbound({ phone: ownPhone(), text: gt, ts, fromMe: true, media: null, id: m.key.id || null, orderGroup: name }); }).catch(e => log('group lookup failed', e.message));
+          continue;
+        }
+        if (!selfChat && !jid.endsWith('@s.whatsapp.net')) continue;   // ignore other groups, broadcasts and chats we cannot map to a phone number
         const phone = selfChat ? ownPhone() : phoneOfJid(jid);
         const msg = m.message || {};
         if (msg.pollUpdateMessage) {                                 // a tap on one of our polls: which option (none = they took the vote back)
@@ -219,15 +230,16 @@ export function createBaileysTransport({ authDir = path.join(here, '../../auth')
       return r?.key?.id || null;                                   // replies to this Status quote this id
     },
     // a WhatsApp group the linked number is in, by its name (exact, else the only one containing it)
-    async sendToGroup(name, text) {
+    async sendToGroup(name, text, image = null) {
       if (!sock || !ready) throw new Error('WhatsApp is not connected');
       if (!groupCache || Date.now() - groupCache.at > 10 * 60000) groupCache = { at: Date.now(), list: Object.values(await sock.groupFetchAllParticipating()).map(g => ({ id: g.id, subject: String(g.subject || '') })) };
       const { group: g, many } = findGroup(groupCache.list, name);
       if (!g) throw new Error(many ? `more than one group matches "${name}"` : `this WhatsApp number is not in a group called "${name}"`);
       await sleep(1000 + Math.random() * 2000);
-      remember(await sock.sendMessage(g.id, { text }));
+      remember(await sock.sendMessage(g.id, image ? { image, caption: text } : { text }));
       return g.subject;
     },
+    watchOrderGroups(names) { watchedGroups = (names || []).filter(Boolean); },
     knownContacts: () => [...contacts], isSavedContact: ph => saved.has(ph), savedCount: () => saved.size,
     async stop() { stopped = true; try { sock?.end?.(); } catch {} },
   };
